@@ -31,5 +31,7 @@
 
 ## 里程碑纪律
 
-当前处于 **Pre-M0**。没有 `go.mod` 之前不要引入代码脚手架；
-M0 完成后才允许开始 `mygo` 画布相关实现（M1）。
+**M0（文档内核、统一命令总线与存储层）已完成，当前进入 M1（`mygo` 线框画布 MVP）。**
+`internal/document` / `internal/command` / `internal/storage` 已定型：画布与检查器
+只能经命令总线提交修改，不得绕过总线直接改 AST；GUI 代码放 `internal/gui/`，
+入口放 `cmd/wishframe/`，继续保持纯 Go 零 cgo。
