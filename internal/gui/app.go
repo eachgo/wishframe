@@ -1,0 +1,648 @@
+package gui
+
+import (
+	"fmt"
+	"path/filepath"
+	"strconv"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/eachgo/wishframe/internal/document"
+	"github.com/eachgo/wishframe/internal/storage"
+)
+
+// 窗口与三栏尺寸。
+const (
+	AppWindowWidth  = 1440
+	AppWindowHeight = 900
+	AppWindowMinW   = 1080
+	AppWindowMinH   = 680
+
+	paneLeftWidth  = 268.0
+	paneRightWidth = 320.0
+)
+
+// 面板与控件样式。线框工具自己也要保持克制：只用主题的层级与边框，
+// 让注意力留在画布上。
+var (
+	rootStyle  = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Direction(s.Vertical), s.Background(s.Palette.Background))
+	toolbarSty = s.Of(s.Width(s.Fill), s.Padding(8, 6), s.Gap(8), s.Align(s.Center), s.Background(s.Palette.Surface))
+	bodySty    = s.Of(s.Grow(1), s.Width(s.Fill), s.Direction(s.Horizontal), s.MinHeight(0))
+
+	paneSty      = s.Of(s.Height(s.Fill), s.Direction(s.Vertical), s.Padding(10), s.Gap(6), s.Background(s.Palette.Surface))
+	paneHeadSty  = s.Of(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+	paneMutedSty = s.Of(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+	sectionSty   = s.Of(s.Direction(s.Vertical), s.Gap(6))
+	fieldSty     = s.Of(s.Direction(s.Vertical), s.Gap(3))
+	rowSty       = s.Of(s.Direction(s.Horizontal), s.Gap(6), s.Align(s.Center))
+	scrollSty    = s.Of(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
+	outlineRowOK = s.Of(s.Padding(2, 3), s.Radius(4), s.Cursor(s.CursorPointer))
+)
+
+// WorkspaceSnapshot 是三栏工作区一次重绘所需的全部状态的不可变快照。
+// 所有面板都只读它，绝不直接读状态机，从而保证同一帧内各栏看到的是同一份数据。
+type WorkspaceSnapshot struct {
+	Doc      *document.Document
+	Revision int64
+	PageID   string
+	PageName string
+	Page     *document.Page
+
+	Names []string
+
+	Selected     string
+	SelectedNode *document.Node
+
+	Draft       *DragDraft
+	Guides      []Guide
+	GridOn      bool
+	GridSize    float64
+	VP          ViewportTransform
+	Highlighted []string
+
+	OpenCounts          map[string]int
+	PageAnnotationCount int
+
+	Dirty bool
+	Path  string
+}
+
+// RenderState 把快照转换成画布绘制输入。
+func (w *WorkspaceSnapshot) RenderState() RenderState {
+	if w == nil {
+		return RenderState{}
+	}
+	rs := RenderState{
+		Page:            w.Page,
+		Viewport:        w.VP,
+		SelectedID:      w.Selected,
+		Guides:          w.Guides,
+		GridOn:          w.GridOn,
+		GridSize:        w.GridSize,
+		Highlighted:     w.Highlighted,
+		OpenAnnotations: w.OpenCounts,
+		PageAnnotations: w.PageAnnotationCount,
+	}
+	if w.Draft != nil {
+		draft := *w.Draft
+		rs.Draft = &draft
+	}
+	return rs
+}
+
+// buildSnapshot 从控制器取出一次性快照。
+func buildSnapshot(c *Controller) *WorkspaceSnapshot {
+	doc := c.Document()
+	snap := &WorkspaceSnapshot{
+		Doc:         doc,
+		Revision:    c.Revision(),
+		PageID:      c.PageID(),
+		Selected:    c.SelectedNodeID(),
+		Guides:      c.Guides(),
+		GridOn:      c.GridEnabled(),
+		GridSize:    c.GridSize(),
+		VP:          c.Viewport(),
+		Highlighted: c.HighlightedNodeIDs(),
+		OpenCounts:  make(map[string]int),
+		Dirty:       c.Dirty(),
+		Path:        c.Path(),
+	}
+	if page, ok := doc.FindPage(snap.PageID); ok {
+		snap.Page = page
+		snap.PageName = page.Name
+		if snap.Selected != "" {
+			snap.SelectedNode, _ = page.FindNode(snap.Selected)
+		}
+	}
+	for i := range doc.Pages {
+		snap.Names = append(snap.Names, doc.Pages[i].Name)
+	}
+	for _, a := range doc.Annotations {
+		if a.Status != document.StatusOpen {
+			continue
+		}
+		if a.Target.NodeID != "" {
+			snap.OpenCounts[a.Target.NodeID]++
+			continue
+		}
+		if snap.Page != nil && a.Target.PageID == snap.Page.ID {
+			snap.PageAnnotationCount++
+		}
+	}
+	if draft, ok := c.Dragging(); ok {
+		snap.Draft = &draft
+	}
+	return snap
+}
+
+// App 是 mygo 窗口的三栏工作区：左侧大纲与控件托盘，中央画布，
+// 右侧检查器与批注。所有文档修改都转发给 Controller，再由命令总线提交。
+type App struct {
+	ctl *Controller
+
+	snap *ui.Signal[*WorkspaceSnapshot]
+
+	// 大纲内联改名
+	renaming    *ui.Signal[string]
+	renameDraft *ui.Signal[string]
+
+	// 检查器草稿
+	nameDraft    *ui.Signal[string]
+	geoDrafts    [4]*ui.Signal[string] // x, y, w, h
+	propDrafts   map[string]*ui.Signal[string]
+	propDisabled *ui.Signal[bool]
+	propChecked  *ui.Signal[bool]
+
+	// 批注输入
+	annotKind *ui.Signal[string]
+	annotBody *ui.Signal[string]
+
+	// 顶部与底部状态
+	pageChoice *ui.Signal[string]
+	gridOn     *ui.Signal[bool]
+	msg        *ui.Signal[string]
+
+	// 打开 / 另存为 的路径对话框
+	pathOpen  *ui.Signal[bool]
+	pathMode  *ui.Signal[string]
+	pathDraft *ui.Signal[string]
+
+	// 画布右键钉批注的对话框
+	pinOpen   *ui.Signal[bool]
+	pinTarget *ui.Signal[string]
+	pinKind   *ui.Signal[string]
+	pinBody   *ui.Signal[string]
+
+	// 画布交互的瞬时状态（不参与渲染）
+	panning bool
+	lastX   float64
+	lastY   float64
+
+	// 画布尺寸（由 Draw 捕获）与首帧自适应缩放
+	canvasW    float64
+	canvasH    float64
+	needFit    bool
+	fitPending ViewportTransform
+	fitTries   int
+
+	canvas ui.Element
+}
+
+const (
+	pathModeOpen = "open"
+	pathModeSave = "save"
+)
+
+// NewApp 创建三栏工作区。file 非空时直接加载该原型文件。
+func NewApp(file string) (*App, error) {
+	a := NewAppWithController(NewDefaultController(storage.NewJSONFileStore()))
+	if file != "" {
+		if err := a.ctl.Open(file); err != nil {
+			return nil, err
+		}
+	}
+	return a, nil
+}
+
+// NewAppWithController 以给定控制器创建应用，便于测试注入内存状态。
+func NewAppWithController(c *Controller) *App {
+	if c == nil {
+		c = NewDefaultController(storage.NewJSONFileStore())
+	}
+	a := &App{
+		ctl:          c,
+		snap:         ui.NewSignalFunc[*WorkspaceSnapshot](nil, nil),
+		renaming:     ui.NewSignal(""),
+		renameDraft:  ui.NewSignal(""),
+		nameDraft:    ui.NewSignal(""),
+		propDrafts:   make(map[string]*ui.Signal[string]),
+		propDisabled: ui.NewSignal(false),
+		propChecked:  ui.NewSignal(false),
+		annotKind:    ui.NewSignal(string(document.AnnotationIntent)),
+		annotBody:    ui.NewSignal(""),
+		pageChoice:   ui.NewSignal(""),
+		gridOn:       ui.NewSignal(false),
+		msg:          ui.NewSignal(""),
+		pathOpen:     ui.NewSignal(false),
+		pathMode:     ui.NewSignal(pathModeOpen),
+		pathDraft:    ui.NewSignal(""),
+		pinOpen:      ui.NewSignal(false),
+		pinTarget:    ui.NewSignal(""),
+		pinKind:      ui.NewSignal(string(document.AnnotationIntent)),
+		pinBody:      ui.NewSignal(""),
+	}
+	for _, f := range []string{
+		propLabel, propText, propPlaceholder, propItems, propColumns,
+		propRef, propActiveTab, propDirection, propRatio,
+	} {
+		a.propDrafts[f] = ui.NewSignal("")
+	}
+	for i := range a.geoDrafts {
+		a.geoDrafts[i] = ui.NewSignal("")
+	}
+
+	a.needFit = true
+	a.ctl.OnChange(a.refresh)
+	a.refresh()
+	return a
+}
+
+// Controller 暴露状态机，供入口与测试使用。
+func (a *App) Controller() *Controller { return a.ctl }
+
+// Title 返回窗口标题，未保存时标注"未命名"。
+func (a *App) Title() string {
+	snap := a.snap.Peek()
+	if snap == nil {
+		return "Wishframe"
+	}
+	name := "未命名"
+	if snap.Path != "" {
+		name = filepath.Base(snap.Path)
+	}
+	if snap.Dirty {
+		name += " •"
+	}
+	return "Wishframe — " + name
+}
+
+// refresh 重建快照并同步检查器草稿。它在状态机通知时运行（不在响应式作用域内），
+// 因此可以安全地写信号。
+func (a *App) refresh() {
+	snap := buildSnapshot(a.ctl)
+	a.snap.Set(snap)
+
+	a.gridOn.Set(snap.GridOn)
+	if snap.PageName != "" {
+		a.pageChoice.Set(snap.PageName)
+	}
+	if n := snap.SelectedNode; n != nil {
+		a.nameDraft.Set(n.Name)
+		a.geoDrafts[0].Set(FormatNumber(n.Rect.X))
+		a.geoDrafts[1].Set(FormatNumber(n.Rect.Y))
+		a.geoDrafts[2].Set(FormatNumber(n.Rect.W))
+		a.geoDrafts[3].Set(FormatNumber(n.Rect.H))
+		for f, sig := range a.propDrafts {
+			sig.Set(PropTextValue(n, f))
+		}
+		a.propDisabled.Set(n.Props != nil && n.Props.Disabled)
+		a.propChecked.Set(n.Props != nil && n.Props.Checked)
+	}
+}
+
+// notify 在底部状态栏显示一条提示。
+func (a *App) notify(format string, args ...any) {
+	a.msg.Set(fmt.Sprintf(format, args...))
+}
+
+// ── 视图 ────────────────────────────────────────────────────────────────────
+
+// View 是三栏工作区的视图函数，交给 ui.View 使用。
+func (a *App) View() {
+	ui.Column().Style(rootStyle).Children(func() {
+		a.toolbar()
+		ui.Row().Style(bodySty).Children(func() {
+			a.outlinePane()
+			ui.Divider()
+			a.canvasPane()
+			ui.Divider()
+			a.inspectorPane()
+		})
+		a.statusline()
+	})
+	a.dialogs()
+
+	// 全局快捷键：与工具栏按钮调用同一批动作。
+	ui.Shortcut(ui.Cmd, ui.KeyZ, a.undo)
+	ui.Shortcut(ui.Cmd, ui.KeyY, a.redo)
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ, a.redo)
+	ui.Shortcut(ui.Cmd, ui.KeyS, a.save)
+	ui.Shortcut(0, ui.KeyF2, a.renameSelected)
+	ui.Shortcut(0, ui.KeyDelete, a.deleteSelected)
+	ui.Shortcut(ui.Cmd, ui.KeyG, func() { a.ctl.ToggleGrid() })
+}
+
+func (a *App) toolbar() {
+	ui.Row().Style(toolbarSty).Children(func() {
+		ui.Button("新建").OnClick(a.newDocument)
+		ui.Button("打开…").OnClick(func() { a.openPathDialog(pathModeOpen) })
+		ui.Button("保存").OnClick(a.save)
+		ui.Button("另存为…").OnClick(func() { a.openPathDialog(pathModeSave) })
+
+		ui.Text("页面").Style(paneMutedSty)
+		ui.Select(a.pageChoice, a.pageNames()).OnChange(a.switchPage)
+
+		ui.Button("撤销").Disabled(func() bool { return !a.ctl.CanUndo() }).OnClick(a.undo)
+		ui.Button("重做").Disabled(func() bool { return !a.ctl.CanRedo() }).OnClick(a.redo)
+
+		ui.Checkbox(a.gridOn, "网格").OnChange(func() { a.ctl.SetGridEnabled(a.gridOn.Peek()) })
+		ui.Button("适应窗口").OnClick(func() {
+			a.fitNow()
+			a.notify("已适应窗口")
+		})
+		ui.Button("100%").OnClick(func() {
+			a.ctl.SetViewport(IdentityTransform())
+			a.notify("缩放已复位为 100%%")
+		})
+
+		ui.Spacer()
+		ui.Text(a.headline).Style(paneMutedSty)
+	})
+}
+
+// headline 组装右侧状态指示：修订号、脏标记与智能体连接占位。
+// 作为绑定使用，必须用 Get 订阅快照信号。
+func (a *App) headline() string {
+	snap := a.snap.Get()
+	if snap == nil {
+		return "rev – · agent: offline"
+	}
+	dirty := ""
+	if snap.Dirty {
+		dirty = " · 未保存"
+	}
+	return fmt.Sprintf("rev %d%s · agent: offline", snap.Revision, dirty)
+}
+
+func (a *App) pageNames() []string {
+	if snap := a.snap.Get(); snap != nil {
+		return snap.Names
+	}
+	return nil
+}
+
+func (a *App) statusline() {
+	ui.Row().Style(s.Of(s.Width(s.Fill), s.Padding(8, 4), s.Gap(12), s.Background(s.Palette.Surface))).Children(func() {
+		ui.Text(a.statusText).Style(paneMutedSty)
+		ui.Spacer()
+		ui.Text(a.message).Style(paneMutedSty)
+	})
+}
+
+func (a *App) statusText() string {
+	snap := a.snap.Get()
+	if snap == nil {
+		return ""
+	}
+	path := snap.Path
+	if path == "" {
+		path = "（未保存）"
+	}
+	return fmt.Sprintf("当前文件：%s · 缩放 %s%%", path, strconv.Itoa(int(snap.VP.Normalized().Zoom*100+0.5)))
+}
+
+func (a *App) message() string { return a.msg.Get() }
+
+// ── 动作 ────────────────────────────────────────────────────────────────────
+
+func (a *App) newDocument() {
+	a.ctl.Reset(NewDefaultDocument())
+	a.renaming.Set("")
+	a.fitNow()
+	a.notify("已新建空白 main_window 文档")
+}
+
+// fitNow 用上一次 Layout 得到的画布尺寸把整页放进窗口。
+func (a *App) fitNow() {
+	if a.canvasW > 1 && a.canvasH > 1 {
+		a.ctl.FitToPage(a.canvasW, a.canvasH)
+		return
+	}
+	a.needFit = true
+}
+
+func (a *App) switchPage() {
+	name := a.pageChoice.Peek()
+	snap := a.snap.Peek()
+	if snap == nil {
+		return
+	}
+	for i := range snap.Doc.Pages {
+		if snap.Doc.Pages[i].Name == name || snap.Doc.Pages[i].ID == name {
+			if err := a.ctl.SetPage(snap.Doc.Pages[i].ID); err != nil {
+				a.notify("%v", err)
+			}
+			return
+		}
+	}
+}
+
+func (a *App) undo() {
+	if _, err := a.ctl.Undo(); err != nil {
+		a.notify("无可撤销：%v", err)
+		return
+	}
+	a.notify("已撤销")
+}
+
+func (a *App) redo() {
+	if _, err := a.ctl.Redo(); err != nil {
+		a.notify("无可重做：%v", err)
+		return
+	}
+	a.notify("已重做")
+}
+
+func (a *App) save() {
+	if err := a.ctl.Save(); err != nil {
+		if err == ErrNoPath {
+			a.openPathDialog(pathModeSave)
+			return
+		}
+		a.notify("保存失败：%v", err)
+		return
+	}
+	a.notify("已保存到 %s", a.ctl.Path())
+}
+
+func (a *App) openPathDialog(mode string) {
+	a.pathMode.Set(mode)
+	a.pathDraft.Set(a.ctl.Path())
+	a.pathOpen.Set(true)
+}
+
+func (a *App) commitPathDialog() {
+	path := a.pathDraft.Peek()
+	if path == "" {
+		a.notify("请填写文件路径")
+		return
+	}
+	var err error
+	if a.pathMode.Peek() == pathModeOpen {
+		err = a.ctl.Open(path)
+		a.fitNow()
+	} else {
+		err = a.ctl.SaveAs(path)
+	}
+	if err != nil {
+		a.notify("%v", err)
+		return
+	}
+	a.pathOpen.Set(false)
+	a.notify("已%s %s", map[string]string{pathModeOpen: "打开", pathModeSave: "保存到"}[a.pathMode.Peek()], path)
+}
+
+func (a *App) renameSelected() {
+	snap := a.snap.Peek()
+	if snap == nil || snap.Selected == "" {
+		a.notify("先选中一个部件再改名")
+		return
+	}
+	a.startRename(snap.Selected)
+}
+
+func (a *App) startRename(nodeID string) {
+	snap := a.snap.Peek()
+	if snap == nil {
+		return
+	}
+	if n, ok := snap.Page.FindNode(nodeID); ok {
+		a.renameDraft.Set(n.Name)
+		a.renaming.Set(nodeID)
+	}
+}
+
+func (a *App) commitRename(nodeID string) {
+	name := a.renameDraft.Peek()
+	a.renaming.Set("")
+	if _, err := a.ctl.RenameNode(nodeID, name); err != nil {
+		if err != ErrNoChange {
+			a.notify("改名失败：%v", err)
+		}
+	}
+}
+
+func (a *App) deleteSelected() {
+	if _, err := a.ctl.DeleteSelected(); err != nil {
+		a.notify("删除失败：%v", err)
+		return
+	}
+	a.notify("已删除部件")
+}
+
+func (a *App) commitName() {
+	if _, err := a.ctl.RenameSelected(a.nameDraft.Peek()); err != nil {
+		if err != ErrNoChange {
+			a.notify("改名失败：%v", err)
+		}
+		return
+	}
+	a.notify("已改名")
+}
+
+func (a *App) commitGeometry() {
+	var rect document.Rect
+	vals := make([]float64, 4)
+	for i, sig := range a.geoDrafts {
+		v, err := ParseNumber(sig.Peek())
+		if err != nil {
+			a.notify("%v", err)
+			return
+		}
+		vals[i] = v
+	}
+	rect = document.Rect{X: vals[0], Y: vals[1], W: vals[2], H: vals[3]}
+	if _, err := a.ctl.UpdateSelectedGeometry(rect); err != nil {
+		if err != ErrNoChange {
+			a.notify("几何未更新：%v", err)
+		}
+	}
+}
+
+func (a *App) commitProp(field string) {
+	sig := a.propDrafts[field]
+	if sig == nil {
+		return
+	}
+	if _, err := a.ctl.SetSelectedPropText(field, sig.Peek()); err != nil {
+		a.notify("属性未更新：%v", err)
+	}
+}
+
+func (a *App) commitPropBool(field string, on bool) {
+	if _, err := a.ctl.SetSelectedPropBool(field, on); err != nil {
+		a.notify("属性未更新：%v", err)
+	}
+}
+
+func (a *App) addAnnotationTo(nodeID string, kind, body string) {
+	if nodeID == "" {
+		a.notify("先选中一个部件再钉批注")
+		return
+	}
+	if _, err := a.ctl.AddNodeAnnotation(nodeID, document.AnnotationKind(kind), body); err != nil {
+		a.notify("批注未添加：%v", err)
+		return
+	}
+	a.annotBody.Set("")
+	a.pinBody.Set("")
+	a.notify("已钉入批注")
+}
+
+func (a *App) toggleAnnotation(id string) {
+	if _, err := a.ctl.ToggleAnnotationStatus(id); err != nil {
+		a.notify("批注状态未更新：%v", err)
+	}
+}
+
+// ── 对话框 ──────────────────────────────────────────────────────────────────
+
+func (a *App) dialogs() {
+	ui.Dialog(a.pathOpen, func(panel ui.Element) {
+		panel.Style(s.Of(s.Padding(16), s.Gap(10), s.Direction(s.Vertical), s.Width(520)))
+		ui.Text(a.pathTitle).Style(paneHeadSty)
+		ui.Text("输入 *.wishframe.json 的路径；保存会原子写盘。").Style(paneMutedSty)
+		ui.TextInput(a.pathDraft).
+			Placeholder("testdata/sample.wishframe.json").
+			OnSubmit(a.commitPathDialog).
+			Label("文件路径")
+		ui.Row().Style(rowSty).Children(func() {
+			ui.PrimaryButton("确定").OnClick(a.commitPathDialog)
+			ui.Button("取消").OnClick(func() { a.pathOpen.Set(false) })
+		})
+	})
+
+	ui.Dialog(a.pinOpen, func(panel ui.Element) {
+		panel.Style(s.Of(s.Padding(16), s.Gap(10), s.Direction(s.Vertical), s.Width(480)))
+		ui.Text("钉一条批注").Style(paneHeadSty)
+		ui.Row().Style(rowSty).Children(func() {
+			ui.Text("类型").Style(paneMutedSty)
+			ui.Select(a.pinKind, annotationKindValues())
+		})
+		ui.TextArea(a.pinBody).
+			Placeholder("这条部件要表达什么意图、约束或疑问？").
+			Label("批注正文").
+			Style(s.Of(s.Height(96)))
+		ui.Row().Style(rowSty).Children(func() {
+			ui.PrimaryButton("钉入批注").OnClick(func() {
+				a.addAnnotationTo(a.pinTarget.Peek(), a.pinKind.Peek(), a.pinBody.Peek())
+				a.pinOpen.Set(false)
+			})
+			ui.Button("取消").OnClick(func() { a.pinOpen.Set(false) })
+		})
+	})
+}
+
+func (a *App) pathTitle() string {
+	if a.pathMode.Peek() == pathModeOpen {
+		return "打开原型文件"
+	}
+	return "另存为"
+}
+
+func annotationKindValues() []string {
+	out := make([]string, 0, len(AllAnnotationKinds))
+	for _, k := range AllAnnotationKinds {
+		out = append(out, string(k))
+	}
+	return out
+}
+
+// openPinDialog 在画布右键时钉批注：先选中目标部件，再弹出输入框。
+func (a *App) openPinDialog(nodeID string) {
+	a.ctl.Select(nodeID)
+	a.pinTarget.Set(nodeID)
+	a.pinBody.Set("")
+	a.pinOpen.Set(true)
+}

@@ -458,6 +458,18 @@ func (c *Controller) SetViewport(v ViewportTransform) {
 	c.notify()
 }
 
+// FitToPage 把当前页整页放进 boxW×boxH 的视口并居中。
+func (c *Controller) FitToPage(boxW, boxH float64) {
+	page, ok := c.Page()
+	if !ok {
+		return
+	}
+	c.SetViewport(FitTransform(page, boxW, boxH, FitPadding))
+}
+
+// FitPadding 是"适应窗口"时页面四周留出的边距（屏幕 DIP）。
+const FitPadding = 36.0
+
 // SetHighlighted 设置需要高亮的部件 ID（M2 智能体变更高亮），传 nil 清空。
 func (c *Controller) SetHighlighted(ids []string) {
 	c.mu.Lock()
@@ -742,8 +754,7 @@ func (c *Controller) AddWidget(kind document.NodeKind) (command.Event, error) {
 	}
 
 	w, h := defaultSize(kind)
-	offset := 16 + float64(len(parent.Children)%6)*14
-	rect := document.Rect{X: parent.Rect.X + offset, Y: parent.Rect.Y + offset, W: w, H: h}
+	rect := placeInParent(parent, w, h)
 
 	node := &document.Node{
 		ID:    doc.NextNodeID(),
@@ -776,17 +787,25 @@ func (c *Controller) AddWidget(kind document.NodeKind) (command.Event, error) {
 // RenameSelected 修改选中部件的语义名。重名会返回总线给出的明确错误，
 // 检查器据此原地提示，文档保持不变。
 func (c *Controller) RenameSelected(name string) (command.Event, error) {
+	c.mu.RLock()
+	sel := c.selected
+	c.mu.RUnlock()
+	if sel == "" {
+		return command.Event{}, ErrNoSelection
+	}
+	return c.RenameNode(sel, name)
+}
+
+// RenameNode 按 ID 改名，供大纲树的内联改名使用（不必先选中）。
+func (c *Controller) RenameNode(nodeID, name string) (command.Event, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return command.Event{}, errors.New("gui: name cannot be empty")
 	}
 	c.mu.RLock()
-	sel, pageID := c.selected, c.pageID
+	pageID := c.pageID
 	c.mu.RUnlock()
-	if sel == "" {
-		return command.Event{}, ErrNoSelection
-	}
-	node, _, err := c.lookupNode(sel)
+	node, _, err := c.lookupNode(nodeID)
 	if err != nil {
 		return command.Event{}, err
 	}
@@ -799,7 +818,7 @@ func (c *Controller) RenameSelected(name string) (command.Event, error) {
 		Ops: []command.Op{{
 			Type:   command.OpRename,
 			PageID: pageID,
-			NodeID: sel,
+			NodeID: nodeID,
 			Name:   name,
 		}},
 	})
@@ -910,7 +929,21 @@ func (c *Controller) Open(path string) error {
 	if err != nil {
 		return err
 	}
-	bus := command.NewBus(doc)
+	c.replaceDocument(command.NewBus(doc), path)
+	return nil
+}
+
+// Reset 用一份新文档替换当前文档（新建），路径与脏标记一并清空。
+func (c *Controller) Reset(doc *document.Document) {
+	if doc == nil {
+		doc = NewDefaultDocument()
+	}
+	c.replaceDocument(command.NewBus(doc), "")
+}
+
+// replaceDocument 换掉底层总线并保持事件订阅不断：Open 与 Reset 共用。
+func (c *Controller) replaceDocument(bus *command.Bus, path string) {
+	doc := bus.Document()
 
 	c.mu.Lock()
 	oldUnsubs := make([]func(), 0, len(c.busUnsub))
@@ -948,7 +981,6 @@ func (c *Controller) Open(path string) error {
 	c.mu.Unlock()
 
 	c.notify()
-	return nil
 }
 
 // Save 把当前文档写回已知路径。
@@ -1003,6 +1035,56 @@ func (c *Controller) nodeName(nodeID string) string {
 		return node.Name
 	}
 	return nodeID
+}
+
+// placeInParent 在父容器里挑一个尽量不与已有兄弟重叠的位置：
+// 先叠放到最下方兄弟之下，再试最右侧兄弟之右，都放不下才回到左上角
+// 并按 18px 级联错开——保证新插入的部件永远看得见、抓得住。
+func placeInParent(parent *document.Node, w, h float64) document.Rect {
+	const pad, gap, cascade = 12.0, 8.0, 18.0
+	if parent == nil {
+		return document.Rect{X: pad, Y: pad, W: w, H: h}
+	}
+	left := parent.Rect.X + pad
+	top := parent.Rect.Y + pad
+	right := left
+	bottom := top
+	for _, c := range parent.Children {
+		if r := c.Rect.X + c.Rect.W; r > right {
+			right = r
+		}
+		if b := c.Rect.Y + c.Rect.H; b > bottom {
+			bottom = b
+		}
+	}
+	limitX := parent.Rect.X + parent.Rect.W
+	limitY := parent.Rect.Y + parent.Rect.H
+
+	// 1) 叠在已有内容下方。
+	if y := bottom + gap; y+h <= limitY {
+		return document.Rect{X: left, Y: y, W: w, H: h}
+	}
+	// 2) 摆在已有内容右侧。
+	if x := right + gap; x+w <= limitX {
+		return document.Rect{X: x, Y: top, W: w, H: h}
+	}
+	// 3) 回到左上角级联错开，并夹紧在父容器内。
+	x := left + float64(len(parent.Children)%6)*cascade
+	y := top + float64(len(parent.Children)%3)*cascade
+	if x+w > limitX {
+		x = maxFloat(limitX-w, parent.Rect.X)
+	}
+	if y+h > limitY {
+		y = maxFloat(limitY-h, parent.Rect.Y)
+	}
+	return document.Rect{X: x, Y: y, W: w, H: h}
+}
+
+func maxFloat(a, b float64) float64 {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 // siblingsOf 返回与 nodeID 同级的节点（不含自身），供吸附使用。

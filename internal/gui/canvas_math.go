@@ -122,6 +122,30 @@ func (v *ViewportTransform) Reset() {
 	*v = IdentityTransform()
 }
 
+// FitTransform 计算"把整页放进 boxW×boxH 的视口"的视图变换：
+// 等比缩放（最多 100%，避免小页面被放大到失去比例感）、居中并留出 pad 边距。
+// 页面尺寸非法时返回 1:1。
+func FitTransform(page *document.Page, boxW, boxH, pad float64) ViewportTransform {
+	if page == nil || page.Viewport.W <= 0 || page.Viewport.H <= 0 || boxW <= 0 || boxH <= 0 {
+		return IdentityTransform()
+	}
+	availW := boxW - pad*2
+	availH := boxH - pad*2
+	if availW <= 0 || availH <= 0 {
+		availW, availH = boxW, boxH
+	}
+	zoom := math.Min(availW/page.Viewport.W, availH/page.Viewport.H)
+	if zoom > 1 {
+		zoom = 1
+	}
+	zoom = ViewportTransform{Zoom: zoom}.Normalized().Zoom
+	return ViewportTransform{
+		Zoom: zoom,
+		PanX: (boxW - page.Viewport.W*zoom) / 2,
+		PanY: (boxH - page.Viewport.H*zoom) / 2,
+	}
+}
+
 // rectContains 报告画布坐标点是否落在矩形内（左闭右开，与命中堆叠一致）。
 func rectContains(r document.Rect, x, y float64) bool {
 	return x >= r.X && x < r.X+r.W && y >= r.Y && y < r.Y+r.H

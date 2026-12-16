@@ -188,8 +188,8 @@ func TestDragSnapsToSiblingEdge(t *testing.T) {
 	moving := mustAddWidget(t, c, document.KindButton)
 	movingRect := mustNode(t, c, moving).Rect
 
-	// 把按钮拖到左边缘差 3 像素的位置：吸附后左边缘应与列表左边缘对齐。
-	targetX := leftRect.X
+	// 把按钮拖到"文本右边缘差 3 像素"的位置：吸附后左边缘应与文本右边缘对齐。
+	targetX := leftRect.X + leftRect.W
 	dx := targetX - movingRect.X - 3
 	if err := c.BeginDrag(moving, movingRect.X+10, movingRect.Y+10); err != nil {
 		t.Fatalf("BeginDrag: %v", err)

@@ -360,3 +360,33 @@ func TestComputeResizeSnapOnlyMovesDraggedEdge(t *testing.T) {
 		t.Fatalf("west resize = %+v, want X=400 right=600", got)
 	}
 }
+
+func TestFitTransformCentersPage(t *testing.T) {
+	page := &document.Page{Viewport: document.Viewport{W: 1280, H: 800}}
+	// 850x820 的画布放 1280x800 的页面：宽度是瓶颈，留 36 的边距。
+	got := FitTransform(page, 850, 820, 36)
+	wantZoom := (850.0 - 72) / 1280
+	if !nearly(got.Zoom, wantZoom) {
+		t.Fatalf("zoom = %g, want %g", got.Zoom, wantZoom)
+	}
+	if !nearly(got.PanX, (850-1280*wantZoom)/2) {
+		t.Fatalf("panX = %g, want centered", got.PanX)
+	}
+	if !nearly(got.PanY, (820-800*wantZoom)/2) {
+		t.Fatalf("panY = %g, want centered", got.PanY)
+	}
+
+	// 大画布放小页面时最多 100%，不放大。
+	big := FitTransform(page, 4000, 4000, 36)
+	if !nearly(big.Zoom, 1) {
+		t.Fatalf("zoom = %g, want 1 (never magnify)", big.Zoom)
+	}
+	if !nearly(big.PanX, (4000-1280)/2.0) {
+		t.Fatalf("panX = %g, want centered", big.PanX)
+	}
+
+	// 非法输入退回 1:1。
+	if !nearly(FitTransform(nil, 100, 100, 0).Zoom, 1) {
+		t.Fatal("nil page should give identity")
+	}
+}
