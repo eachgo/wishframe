@@ -11,11 +11,15 @@ Wishframe 是一款面向人类与 AI 智能体共同使用的低/中保真界�
 
 ## 当前状态
 
-**Pre-M0 · 架构讨论稿。** 尚无代码，仅有一份产品与技术规格说明书：
+**M0 已完成 · 内核、命令总线、JSON 存储就绪，进入 M1（`mygo` 线框画布 MVP）。**
+`gofmt` / `go build` / `go vet` / `go test -race ./...` 全绿，零第三方依赖、零 cgo。
 
-| 文档 | 内容 |
+| 文档 / 包 | 内容 |
 | :--- | :--- |
-| [`doc/spec.md`](doc/spec.md) | 产品定位、数据模型、GUI 规格、DevTools 协议、里程碑与待决事项 |
+| [`doc/spec.md`](doc/spec.md) | 产品定位、数据模型、GUI 规格、DevTools 协议、里程碑与待决事项（唯一事实来源） |
+| [`internal/document`](internal/document) | 语义文档模型、派生方位标签、diff 引擎 |
+| [`internal/command`](internal/command) | 统一命令总线、原子事务、共享撤销栈 |
+| [`internal/storage`](internal/storage) | `Store` 抽象与原子 JSON 单文件存储 |
 
 完整需求以 `doc/spec.md` 为唯一事实来源（single source of truth），本 README 只做导航。
 
@@ -23,31 +27,36 @@ Wishframe 是一款面向人类与 AI 智能体共同使用的低/中保真界�
 
 ```
 Wishframe/
-├── doc/                规格与设计文档
-│   └── spec.md
+├── .github/workflows/ci.yml  gofmt / build / vet / test -race
+├── doc/
+│   └── spec.md               规格与设计文档
+├── internal/
+│   ├── document/             语义树 AST、派生方位标签、diff 引擎
+│   ├── command/              统一命令总线、原子事务、共享撤销栈
+│   └── storage/              Store 抽象与原子 JSON 单文件存储
+├── testdata/
+│   └── sample.wishframe.json 完整合法的桌面端原型样例
+├── go.mod
 ├── README.md
-├── AGENTS.md           面向 AI 编码代理的仓库约定
+├── AGENTS.md                 面向 AI 编码代理的仓库约定
 ├── .gitignore
 ├── .gitattributes
 └── .editorconfig
 ```
 
-代码目录将随 M0（文档内核与命令总线）落地而出现，规划如下：
+M1（`mygo` 线框画布）起将新增：
 
 ```
 cmd/wishframe/           GUI 与 CLI 入口
-internal/document/       语义树 AST、布局计算、diff 引擎
-internal/command/        统一命令总线、事务、撤销栈
-internal/storage/        Storage 抽象（单文件 JSON / ZIP 归档）
-internal/bridge/         DevTools Bridge（JSON-RPC 2.0）
 internal/gui/            mygo 线框画布
+internal/bridge/         DevTools Bridge（JSON-RPC 2.0，M2）
 ```
 
 ## 路线图
 
 | 阶段 | 目标 |
 | :--- | :--- |
-| M0 | 文档内核与命令总线：数据结构、Undo 栈、Diff 引擎、Storage 抽象，`go test -race ./...` 全绿 |
+| M0 | ✅ 已完成 · 文档内核与命令总线：数据结构、Undo 栈、Diff 引擎、Storage 抽象，`go test -race ./...` 全绿 |
 | M1 | mygo 线框画布 MVP：三栏工作区、控件渲染、拖拽/吸附、部件命名、批注钉、本地读写 |
 | M2 | DevTools 协议与 CLI：本地 Bridge、`wf` 命令行、实时热更新与变更高亮 |
 | M3 | 动态 States、Row/Column 自动布局、MCP Server、定稿打包格式 |
