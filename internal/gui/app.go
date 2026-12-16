@@ -186,7 +186,8 @@ type App struct {
 	fitPending ViewportTransform
 	fitTries   int
 
-	canvas ui.Element
+	canvas    ui.Element
+	titleHook func(string)
 }
 
 const (
@@ -251,6 +252,10 @@ func NewAppWithController(c *Controller) *App {
 // Controller 暴露状态机，供入口与测试使用。
 func (a *App) Controller() *Controller { return a.ctl }
 
+// OnTitle 注册标题变化回调。入口在窗口建好后用它同步原生标题栏
+// （文件名与未保存标记会随改动变化）。
+func (a *App) OnTitle(fn func(string)) { a.titleHook = fn }
+
 // Title 返回窗口标题，未保存时标注"未命名"。
 func (a *App) Title() string {
 	snap := a.snap.Peek()
@@ -273,6 +278,9 @@ func (a *App) refresh() {
 	snap := buildSnapshot(a.ctl)
 	a.snap.Set(snap)
 
+	if a.titleHook != nil {
+		a.titleHook(a.Title())
+	}
 	a.gridOn.Set(snap.GridOn)
 	if snap.PageName != "" {
 		a.pageChoice.Set(snap.PageName)
@@ -331,7 +339,7 @@ func (a *App) toolbar() {
 		ui.Button("另存为…").OnClick(func() { a.openPathDialog(pathModeSave) })
 
 		ui.Text("页面").Style(paneMutedSty)
-		ui.Select(a.pageChoice, a.pageNames()).OnChange(a.switchPage)
+		ui.Select(a.pageChoice, a.pageNames).OnChange(a.switchPage)
 
 		ui.Button("撤销").Disabled(func() bool { return !a.ctl.CanUndo() }).OnClick(a.undo)
 		ui.Button("重做").Disabled(func() bool { return !a.ctl.CanRedo() }).OnClick(a.redo)

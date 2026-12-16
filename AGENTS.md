@@ -29,9 +29,24 @@
 - 所有文档修改必须经命令总线，GUI 与 Agent 共用同一入口；不要在 GUI 里直接改 AST。
 - 事务要么全部生效要么全部回滚；新增命令必须附带回滚测试。
 
+### GUI（`internal/gui`）额外约定
+
+- **mygo 只出现在 `internal/gui` 与 `cmd/`**：`internal/document`、`internal/command`、
+  `internal/storage` 保持零 GUI 依赖，M2 的 CLI 与 Bridge 才能复用同一内核。
+- **几何与吸附保持纯 Go**：`canvas_math.go` / `snap.go` 不 import mygo，
+  这样 `go test -race ./...` 在无显示器环境也能全量验证。
+- **拖拽/缩放只改本地预览**：过程中只更新 `DragDraft` 与 `SnapGuides`，
+  松手时提交**唯一一条** `OpMoveResize` 事务；不要为每个 pointer move 提交事务。
+- **UI 断言要有证据**：画布与工作区的改动用 `ui.NewTester`（无头）做像素或交互断言，
+  不要只靠“看起来对”。改了 `wireframe.go` 的绘制就要过 `wireframe_test.go`。
+- `p.Line` 只画轴对齐线段，斜线必须用 `strokeSeg`（内部走 `Path`），否则会退化成 1px 边线。
+- 提交 GUI 相关改动前建议多跑一条：`go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.13 vet ./...`。
+
 ## 里程碑纪律
 
-**M0（文档内核、统一命令总线与存储层）已完成，当前进入 M1（`mygo` 线框画布 MVP）。**
+**M0（文档内核、统一命令总线与存储层）、M1（`mygo` 线框画布 MVP）已完成，当前进入 M2
+（DevTools 协议与 CLI）。**
 `internal/document` / `internal/command` / `internal/storage` 已定型：画布与检查器
 只能经命令总线提交修改，不得绕过总线直接改 AST；GUI 代码放 `internal/gui/`，
-入口放 `cmd/wishframe/`，继续保持纯 Go 零 cgo。
+入口放 `cmd/wishframe/`，继续保持纯 Go 零 cgo。M2 的 Bridge 应订阅
+`command.Bus` 并用 `Controller.SetHighlighted` 驱动画布上的变更高亮。
