@@ -66,8 +66,9 @@ func TestNewDocumentDefaults(t *testing.T) {
 
 func TestAllNodeKindsCoverSpec(t *testing.T) {
 	want := []NodeKind{
-		"container", "split_pane", "tabs", "modal",
+		"container", "split_pane", "tabs", "modal", "card",
 		"button", "input", "textarea", "checkbox", "toggle", "select",
+		"segmented", "slider",
 		"text", "toolbar", "statusbar", "breadcrumb",
 		"list", "table", "tree",
 		"placeholder",

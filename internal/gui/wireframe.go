@@ -329,6 +329,14 @@ func drawKind(p *ui.Painter, n *document.Node, r ui.Rect, zoom float32, override
 		p.Border(r, wireInk, 1, 0)
 		drawTree(p, props, r, zoom)
 
+	case document.KindSegmented, document.KindSlider, document.KindCard:
+		// 新控件的专属线框在 M4 渲染阶段补齐；先保证"画得出、认得准"：
+		// 容器画带标题的边框，其余画带标签的空框。
+		p.Fill(r, wireFillSoft, 0)
+		p.Border(r, wireInk, 1, 0)
+		paintText(p, firstNonEmpty(override, props.Label, name), inset(r, 6*zoom, 4*zoom),
+			11, zoom, s.Regular, wireMuted, false, false)
+
 	case document.KindPlaceholder:
 		p.Fill(r, wireFillSoft, 0)
 		p.StrokeDashed(r, wireInk, 0, 1)

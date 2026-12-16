@@ -4,7 +4,7 @@ package document
 // 以便存储层在读盘的第一时间发现不兼容文件。
 const SchemaVersion = "0.1"
 
-// NodeKind 是语义控件类型，取值覆盖 doc/spec.md §3.3 列出的全部 18 种内置控件。
+// NodeKind 是语义控件类型，取值覆盖 doc/spec.md §3.3 列出的全部 21 种内置控件。
 type NodeKind string
 
 const (
@@ -13,14 +13,17 @@ const (
 	KindSplitPane NodeKind = "split_pane" // 可拖拽分栏
 	KindTabs      NodeKind = "tabs"       // 选项卡容器
 	KindModal     NodeKind = "modal"      // 弹窗容器
+	KindCard      NodeKind = "card"       // 卡片：带明确边界的容器（HMI/仪表盘常用）
 
 	// 基础交互
-	KindButton   NodeKind = "button"
-	KindInput    NodeKind = "input"
-	KindTextarea NodeKind = "textarea"
-	KindCheckbox NodeKind = "checkbox"
-	KindToggle   NodeKind = "toggle"
-	KindSelect   NodeKind = "select"
+	KindButton    NodeKind = "button"
+	KindInput     NodeKind = "input"
+	KindTextarea  NodeKind = "textarea"
+	KindCheckbox  NodeKind = "checkbox"
+	KindToggle    NodeKind = "toggle"
+	KindSelect    NodeKind = "select"
+	KindSegmented NodeKind = "segmented" // 分段控件（档位条/模式切换）
+	KindSlider    NodeKind = "slider"    // 滑杆/连续量输入
 
 	// 信息与导航
 	KindText       NodeKind = "text"
@@ -39,8 +42,9 @@ const (
 
 // AllNodeKinds 按类别顺序列出全部合法控件类型，供校验、控件托盘与文档生成复用。
 var AllNodeKinds = []NodeKind{
-	KindContainer, KindSplitPane, KindTabs, KindModal,
+	KindContainer, KindSplitPane, KindTabs, KindModal, KindCard,
 	KindButton, KindInput, KindTextarea, KindCheckbox, KindToggle, KindSelect,
+	KindSegmented, KindSlider,
 	KindText, KindToolbar, KindStatusbar, KindBreadcrumb,
 	KindList, KindTable, KindTree,
 	KindPlaceholder,
@@ -100,13 +104,45 @@ func (r Rect) Equal(o Rect) bool {
 	return r.X == o.X && r.Y == o.Y && r.W == o.W && r.H == o.H
 }
 
+// Justify 取值：主轴分布。空串等价于 JustifyStart。
+const (
+	JustifyStart        = "start"
+	JustifyCenter       = "center"
+	JustifyEnd          = "end"
+	JustifySpaceBetween = "space-between"
+	JustifySpaceEvenly  = "space-evenly"
+)
+
+// ValidJustify 报告主轴分布取值是否合法（空串合法，等于 start）。
+func ValidJustify(v string) bool {
+	switch v {
+	case "", JustifyStart, JustifyCenter, JustifyEnd, JustifySpaceBetween, JustifySpaceEvenly:
+		return true
+	}
+	return false
+}
+
+// ValidAlign 报告跨轴对齐取值是否合法（空串合法，等于 start）。
+func ValidAlign(v string) bool {
+	switch v {
+	case "", AlignStart, AlignCenter, AlignEnd, AlignStretch:
+		return true
+	}
+	return false
+}
+
 // Layout 描述容器的排布参数。rect 在 free 模式下是来源，在 row/column/grid
 // 模式下是计算结果。
+//
+// v2 增补：Justify 控制主轴分布（start/center/end/space-between/space-evenly），
+// Align 支持 stretch，Clip 表示容器按自身矩形裁剪超出部分。
 type Layout struct {
 	Mode    LayoutMode `json:"mode"`
 	Gap     float64    `json:"gap,omitempty"`
 	Padding float64    `json:"padding,omitempty"`
 	Align   string     `json:"align,omitempty"`
+	Justify string     `json:"justify,omitempty"`
+	Clip    bool       `json:"clip,omitempty"`
 }
 
 // Clone 深拷贝布局参数。
@@ -138,6 +174,22 @@ type NodeProps struct {
 	Ref         string   `json:"ref,omitempty"`         // 外部设计稿或 design.md 条目引用
 	Disabled    bool     `json:"disabled,omitempty"`
 	Checked     bool     `json:"checked,omitempty"`
+
+	// placeholder 的形状："" / rect / circle / capsule / irregular。
+	// irregular 表示异形（图表、仪表盘、自由插画），线框里画波浪轮廓。
+	Shape string `json:"shape,omitempty"`
+	// button 的图标与图文排布：
+	// Arrange 取 "" / text_only / icon_only / icon_left / icon_top；
+	// Icon 是图标名（线框里画成占位方块或简单字形）。
+	Icon    string `json:"icon,omitempty"`
+	Arrange string `json:"arrange,omitempty"`
+
+	// segmented：当前选中项下标（0 起）。
+	ActiveIndex int `json:"active_index,omitempty"`
+	// slider：当前值、下界、上界（Max <= Min 时按 Min+100 处理）。
+	Value float64 `json:"value,omitempty"`
+	Min   float64 `json:"min,omitempty"`
+	Max   float64 `json:"max,omitempty"`
 }
 
 // Clone 深拷贝属性（Items/Columns 切片独立）。
@@ -152,6 +204,186 @@ func (p *NodeProps) Clone() *NodeProps {
 	if p.Columns != nil {
 		cp.Columns = append([]string(nil), p.Columns...)
 	}
+	return &cp
+}
+
+// placeholder 的形状取值。空串等价于 rect。
+const (
+	ShapeRect      = "rect"
+	ShapeCircle    = "circle"
+	ShapeCapsule   = "capsule"
+	ShapeIrregular = "irregular"
+)
+
+// AllShapes 按线框风格列出占位符形状。
+var AllShapes = []string{ShapeRect, ShapeCircle, ShapeCapsule, ShapeIrregular}
+
+// ValidShape 报告占位符形状是否合法（空串合法，等于 rect）。
+func ValidShape(v string) bool {
+	switch v {
+	case "", ShapeRect, ShapeCircle, ShapeCapsule, ShapeIrregular:
+		return true
+	}
+	return false
+}
+
+// button 的图文排布取值。空串等价于 text_only。
+const (
+	ArrangeTextOnly = "text_only"
+	ArrangeIconOnly = "icon_only"
+	ArrangeIconLeft = "icon_left"
+	ArrangeIconTop  = "icon_top"
+)
+
+// AllArranges 按排布方式列出按钮的图文组合。
+var AllArranges = []string{ArrangeTextOnly, ArrangeIconOnly, ArrangeIconLeft, ArrangeIconTop}
+
+// ValidArrange 报告按钮图文排布是否合法（空串合法，等于 text_only）。
+func ValidArrange(v string) bool {
+	switch v {
+	case "", ArrangeTextOnly, ArrangeIconOnly, ArrangeIconLeft, ArrangeIconTop:
+		return true
+	}
+	return false
+}
+
+// ValidDirection 报告方向取值是否合法（空串合法）。
+func ValidDirection(v string) bool {
+	switch v {
+	case "", "horizontal", "vertical":
+		return true
+	}
+	return false
+}
+
+// Placement 的位置模式：流式（参与父容器 row/column/grid 排布）或叠层
+// （脱离流式排布，按父容器矩形做百分比/锚点定位）。
+const (
+	PlacementFlow    = "flow"
+	PlacementOverlay = "overlay"
+)
+
+// 尺寸模式：fixed（用 rect 的宽高）/ fill（按权重瓜分剩余空间）/ percent（父容器百分比）。
+const (
+	SizeFixed   = "fixed"
+	SizeFill    = "fill"
+	SizePercent = "percent"
+)
+
+// 9 点锚点。
+const (
+	AnchorTopLeft      = "top-left"
+	AnchorTopCenter    = "top-center"
+	AnchorTopRight     = "top-right"
+	AnchorCenterLeft   = "center-left"
+	AnchorCenter       = "center"
+	AnchorCenterRight  = "center-right"
+	AnchorBottomLeft   = "bottom-left"
+	AnchorBottomCenter = "bottom-center"
+	AnchorBottomRight  = "bottom-right"
+)
+
+// AllAnchors 按阅读顺序列出 9 个锚点，供校验、GUI 下拉与文档生成复用。
+var AllAnchors = []string{
+	AnchorTopLeft, AnchorTopCenter, AnchorTopRight,
+	AnchorCenterLeft, AnchorCenter, AnchorCenterRight,
+	AnchorBottomLeft, AnchorBottomCenter, AnchorBottomRight,
+}
+
+// ValidAnchor 报告锚点取值是否合法（空串合法，表示不使用锚点）。
+func ValidAnchor(v string) bool {
+	if v == "" {
+		return true
+	}
+	for _, a := range AllAnchors {
+		if a == v {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidPlacementPosition 报告位置模式是否合法（空串等于 flow）。
+func ValidPlacementPosition(v string) bool {
+	switch v {
+	case "", PlacementFlow, PlacementOverlay:
+		return true
+	}
+	return false
+}
+
+// ValidSizeMode 报告尺寸模式是否合法（空串等于 fixed）。
+func ValidSizeMode(v string) bool {
+	switch v {
+	case "", SizeFixed, SizeFill, SizePercent:
+		return true
+	}
+	return false
+}
+
+// PlacementSpec 描述节点相对父容器矩形的定位与尺寸。
+//
+// 它只在"有父容器"时有意义：页面根节点忽略自己的 Placement。
+// 单轴优先级：XPct/YPct > Anchor > 保留原 rect 坐标；三者都叠加 OffsetX/OffsetY。
+type PlacementSpec struct {
+	// Position 取 "" / flow / overlay。overlay 表示脱离流式排布。
+	Position string `json:"position,omitempty"`
+
+	// WMode / HMode 取 "" / fixed / fill / percent。
+	WMode string `json:"w_mode,omitempty"`
+	HMode string `json:"h_mode,omitempty"`
+	// WPct / HPct 是相对父容器宽高的百分比；允许 > 100 以实现贴边出血。
+	WPct *float64 `json:"w_pct,omitempty"`
+	HPct *float64 `json:"h_pct,omitempty"`
+	// Weight 是 fill 的权重；<= 0 时按 1 处理。
+	Weight float64 `json:"weight,omitempty"`
+
+	// MinW/MinH/MaxW/MaxH 夹紧计算结果，0 表示不限。
+	MinW float64 `json:"min_w,omitempty"`
+	MinH float64 `json:"min_h,omitempty"`
+	MaxW float64 `json:"max_w,omitempty"`
+	MaxH float64 `json:"max_h,omitempty"`
+
+	// Anchor 是 9 点锚点；XPct/YPct 是相对父容器宽高的百分比定位。
+	Anchor string   `json:"anchor,omitempty"`
+	XPct   *float64 `json:"x_pct,omitempty"`
+	YPct   *float64 `json:"y_pct,omitempty"`
+	// OffsetX / OffsetY 是在上述定位基础上叠加的像素偏移，允许负数。
+	OffsetX float64 `json:"offset_x,omitempty"`
+	OffsetY float64 `json:"offset_y,omitempty"`
+}
+
+// IsOverlay 报告该节点是否脱离流式排布（按父容器矩形定位）。
+func (p *PlacementSpec) IsOverlay() bool {
+	return p != nil && p.Position == PlacementOverlay
+}
+
+// Clone 深拷贝定位参数，含全部 *float64 指针。
+func (p *PlacementSpec) Clone() *PlacementSpec {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	cp.WPct = cloneFloatPtr(p.WPct)
+	cp.HPct = cloneFloatPtr(p.HPct)
+	cp.XPct = cloneFloatPtr(p.XPct)
+	cp.YPct = cloneFloatPtr(p.YPct)
+	return &cp
+}
+
+// EffectiveWeight 返回参与 fill 分配的权重：<= 0 时按 1 处理。
+func (p *PlacementSpec) EffectiveWeight() float64 {
+	if p == nil || p.Weight <= 0 {
+		return 1
+	}
+	return p.Weight
+}
+
+func cloneFloatPtr(v *float64) *float64 {
+	if v == nil {
+		return nil
+	}
+	cp := *v
 	return &cp
 }
 
@@ -175,15 +407,16 @@ func (s NodeState) Clone() NodeState {
 // Node 是语义部件树的一个节点。children 用指针切片，便于移动与重挂载；
 // 逻辑上仍是一棵严格的树（无环、ID 全局唯一）。
 type Node struct {
-	ID          string      `json:"id"`
-	Name        string      `json:"name"`
-	Kind        NodeKind    `json:"kind"`
-	Rect        Rect        `json:"rect"`
-	Layout      *Layout     `json:"layout,omitempty"`
-	Props       *NodeProps  `json:"props,omitempty"`
-	States      []NodeState `json:"states,omitempty"`
-	ActiveState string      `json:"active_state,omitempty"`
-	Children    []*Node     `json:"children,omitempty"`
+	ID          string         `json:"id"`
+	Name        string         `json:"name"`
+	Kind        NodeKind       `json:"kind"`
+	Rect        Rect           `json:"rect"`
+	Layout      *Layout        `json:"layout,omitempty"`
+	Placement   *PlacementSpec `json:"placement,omitempty"`
+	Props       *NodeProps     `json:"props,omitempty"`
+	States      []NodeState    `json:"states,omitempty"`
+	ActiveState string         `json:"active_state,omitempty"`
+	Children    []*Node        `json:"children,omitempty"`
 }
 
 // Clone 深拷贝节点及其整棵子树。
@@ -193,6 +426,7 @@ func (n *Node) Clone() *Node {
 	}
 	cp := *n
 	cp.Layout = n.Layout.Clone()
+	cp.Placement = n.Placement.Clone()
 	cp.Props = n.Props.Clone()
 	cp.States = cloneStates(n.States)
 	if n.Children != nil {

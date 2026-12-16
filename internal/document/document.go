@@ -156,6 +156,95 @@ func validateAnnotationTarget(a *Annotation, nodePage map[string]string, pageIDs
 	return nil
 }
 
+// validateNodeLayout 校验排布参数：模式、枚举、非负的 gap/padding。
+func validateNodeLayout(n *Node) error {
+	l := n.Layout
+	if l == nil {
+		return nil
+	}
+	if !l.Mode.Valid() {
+		return fmt.Errorf("document: node %q has invalid layout mode %q", n.ID, l.Mode)
+	}
+	if !ValidAlign(l.Align) {
+		return fmt.Errorf("document: node %q has invalid layout align %q", n.ID, l.Align)
+	}
+	if !ValidJustify(l.Justify) {
+		return fmt.Errorf("document: node %q has invalid layout justify %q", n.ID, l.Justify)
+	}
+	if l.Gap < 0 || l.Padding < 0 {
+		return fmt.Errorf("document: node %q has negative layout gap/padding %g/%g", n.ID, l.Gap, l.Padding)
+	}
+	return nil
+}
+
+// validateNodeProps 校验控件属性里的枚举与非法值。
+func validateNodeProps(n *Node) error {
+	p := n.Props
+	if p == nil {
+		return nil
+	}
+	if !ValidShape(p.Shape) {
+		return fmt.Errorf("document: node %q has invalid placeholder shape %q", n.ID, p.Shape)
+	}
+	if !ValidArrange(p.Arrange) {
+		return fmt.Errorf("document: node %q has invalid button arrange %q", n.ID, p.Arrange)
+	}
+	if !ValidDirection(p.Direction) {
+		return fmt.Errorf("document: node %q has invalid direction %q", n.ID, p.Direction)
+	}
+	if p.ActiveIndex < 0 {
+		return fmt.Errorf("document: node %q has negative active_index %d", n.ID, p.ActiveIndex)
+	}
+	if p.Max != 0 && p.Min > p.Max {
+		return fmt.Errorf("document: node %q has slider min %g above max %g", n.ID, p.Min, p.Max)
+	}
+	return nil
+}
+
+// validateNodePlacement 校验 PlacementSpec 的枚举与非法负值。
+func validateNodePlacement(n *Node) error {
+	pl := n.Placement
+	if pl == nil {
+		return nil
+	}
+	if !ValidPlacementPosition(pl.Position) {
+		return fmt.Errorf("document: node %q has invalid placement position %q", n.ID, pl.Position)
+	}
+	if !ValidSizeMode(pl.WMode) {
+		return fmt.Errorf("document: node %q has invalid placement w_mode %q", n.ID, pl.WMode)
+	}
+	if !ValidSizeMode(pl.HMode) {
+		return fmt.Errorf("document: node %q has invalid placement h_mode %q", n.ID, pl.HMode)
+	}
+	if !ValidAnchor(pl.Anchor) {
+		return fmt.Errorf("document: node %q has invalid anchor %q", n.ID, pl.Anchor)
+	}
+	if pl.Weight < 0 {
+		return fmt.Errorf("document: node %q has negative placement weight %g", n.ID, pl.Weight)
+	}
+	for name, v := range map[string]float64{
+		"min_w": pl.MinW, "min_h": pl.MinH, "max_w": pl.MaxW, "max_h": pl.MaxH,
+	} {
+		if v < 0 {
+			return fmt.Errorf("document: node %q has negative placement %s %g", n.ID, name, v)
+		}
+	}
+	if pl.MinW > 0 && pl.MaxW > 0 && pl.MaxW < pl.MinW {
+		return fmt.Errorf("document: node %q has placement max_w %g below min_w %g", n.ID, pl.MaxW, pl.MinW)
+	}
+	if pl.MinH > 0 && pl.MaxH > 0 && pl.MaxH < pl.MinH {
+		return fmt.Errorf("document: node %q has placement max_h %g below min_h %g", n.ID, pl.MaxH, pl.MinH)
+	}
+	for name, v := range map[string]*float64{
+		"w_pct": pl.WPct, "h_pct": pl.HPct, "x_pct": pl.XPct, "y_pct": pl.YPct,
+	} {
+		if v != nil && *v < 0 {
+			return fmt.Errorf("document: node %q has negative placement %s %g", n.ID, name, *v)
+		}
+	}
+	return nil
+}
+
 func validateTree(root *Node, pageID string, nodePage map[string]string) error {
 	names := make(map[string]struct{})
 	path := make(map[*Node]struct{})
@@ -192,8 +281,14 @@ func validateTree(root *Node, pageID string, nodePage map[string]string) error {
 		if n.Rect.W < 0 || n.Rect.H < 0 {
 			return fmt.Errorf("document: node %q has negative size %gx%g", n.ID, n.Rect.W, n.Rect.H)
 		}
-		if n.Layout != nil && !n.Layout.Mode.Valid() {
-			return fmt.Errorf("document: node %q has invalid layout mode %q", n.ID, n.Layout.Mode)
+		if err := validateNodeLayout(n); err != nil {
+			return err
+		}
+		if err := validateNodeProps(n); err != nil {
+			return err
+		}
+		if err := validateNodePlacement(n); err != nil {
+			return err
 		}
 		for _, c := range n.Children {
 			if err := walk(c); err != nil {
