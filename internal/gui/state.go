@@ -106,6 +106,10 @@ type Controller struct {
 	// 提交事务时，脏标记、选区与高亮也必须跟着走，GUI 才会实时刷新。
 	selfUnsub func()
 
+	// replaceMu 串行化 Open / Reset：换总线是多步操作（解绑旧订阅、换指针、
+	// 绑定新订阅），并发互换会漏掉解绑。
+	replaceMu sync.Mutex
+
 	busSubs  map[int]func(command.Event)
 	busUnsub map[int]func()
 	nextSub  int
@@ -176,17 +180,27 @@ func firstPageID(doc *document.Document) string {
 
 // ── 只读访问 ────────────────────────────────────────────────────────────────
 
+// currentBus 在锁保护下读取当前命令总线。
+//
+// c.bus 会被 Open / Reset 换成新总线，而 Bridge 的 HTTP 协程随时可能读它，
+// 因此除"已经持有 c.mu"的内部代码外，一律经这个辅助方法取总线。
+func (c *Controller) currentBus() *command.Bus {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.bus
+}
+
 // Bus 返回底层命令总线。
-func (c *Controller) Bus() *command.Bus { return c.bus }
+func (c *Controller) Bus() *command.Bus { return c.currentBus() }
 
 // Store 返回当前存储实现。
 func (c *Controller) Store() storage.Store { return c.store }
 
 // Document 返回当前文档的安全副本。
-func (c *Controller) Document() *document.Document { return c.bus.Document() }
+func (c *Controller) Document() *document.Document { return c.currentBus().Document() }
 
 // Revision 返回当前修订号。
-func (c *Controller) Revision() int64 { return c.bus.Revision() }
+func (c *Controller) Revision() int64 { return c.currentBus().Revision() }
 
 // Path 返回当前文件路径（未保存时为空）。
 func (c *Controller) Path() string {
@@ -267,8 +281,7 @@ func (c *Controller) Dragging() (DragDraft, bool) {
 
 // Page 返回当前页面（文档副本中的指针，只读）。
 func (c *Controller) Page() (*document.Page, bool) {
-	doc := c.bus.Document()
-	return doc.FindPage(c.PageID())
+	return c.Document().FindPage(c.PageID())
 }
 
 // SelectedNode 返回当前选中的部件（文档副本中的指针，只读）。
@@ -286,7 +299,7 @@ func (c *Controller) SelectedNode() (*document.Node, bool) {
 
 // AnnotationsFor 返回绑定到指定部件（nodeID 非空）或页面的批注副本。
 func (c *Controller) AnnotationsFor(nodeID, pageID string) []document.Annotation {
-	doc := c.bus.Document()
+	doc := c.Document()
 	out := make([]document.Annotation, 0, len(doc.Annotations))
 	for _, a := range doc.Annotations {
 		switch {
@@ -308,6 +321,7 @@ func (c *Controller) Subscribe(fn func(command.Event)) (unsubscribe func()) {
 		return func() {}
 	}
 	c.mu.Lock()
+	// 已持有写锁，直接读 c.bus（此时再调 currentBus 会自锁）。
 	id := c.nextSub
 	c.nextSub++
 	c.busSubs[id] = fn
@@ -393,7 +407,7 @@ func (c *Controller) Select(nodeID string) {
 
 // SetPage 切换当前页面并清空选择。
 func (c *Controller) SetPage(pageID string) error {
-	doc := c.bus.Document()
+	doc := c.Document()
 	page, ok := doc.FindPage(pageID)
 	if !ok {
 		return fmt.Errorf("gui: unknown page %q", pageID)
@@ -504,7 +518,12 @@ func (c *Controller) ClearHighlighted() { c.SetHighlighted(nil) }
 // 总线在释放自己的锁之后同步派发事件，订阅者会回到本控制器读状态。
 func (c *Controller) apply(tx command.Transaction) (command.Event, error) {
 	// 总线在返回前同步派发事件，onBusEvent 已经把脏标记、选区与高亮更新好了。
-	return c.bus.Apply(tx)
+	//
+	// 刻意不在持锁状态下调用 Apply：派发回调会回到本控制器取锁，
+	// 长时间持读锁会把 Open / Reset 卡住，反而更容易出问题。
+	// 代价是 Open/Reset 与编辑并发时，这次事务可能落在被替换掉的旧总线上，
+	// 属于可接受的取舍（此时用户正在换文档）。
+	return c.currentBus().Apply(tx)
 }
 
 // onBusEvent 是控制器对自身总线的订阅。
@@ -516,7 +535,7 @@ func (c *Controller) apply(tx command.Transaction) (command.Event, error) {
 // 该回调可能运行在 Bridge 的 HTTP 协程上，因此这里只碰 c.mu 保护的状态；
 // 通知观察者（GUI）时由 App 自己负责派发到主线程。
 func (c *Controller) onBusEvent(ev command.Event) {
-	doc := c.bus.Document()
+	doc := c.Document()
 
 	c.mu.Lock()
 	c.dirty = true
@@ -546,17 +565,17 @@ func (c *Controller) onBusEvent(ev command.Event) {
 
 // Undo 撤销最近一次事务（人类与智能体的修改共用同一个撤销栈）。
 func (c *Controller) Undo() (command.Event, error) {
-	return c.bus.Undo()
+	return c.currentBus().Undo()
 }
 
 // Redo 重做最近一次被撤销的事务。
 func (c *Controller) Redo() (command.Event, error) {
-	return c.bus.Redo()
+	return c.currentBus().Redo()
 }
 
 // CanUndo / CanRedo 报告撤销栈与重做栈是否可用。
-func (c *Controller) CanUndo() bool { return c.bus.CanUndo() }
-func (c *Controller) CanRedo() bool { return c.bus.CanRedo() }
+func (c *Controller) CanUndo() bool { return c.currentBus().CanUndo() }
+func (c *Controller) CanRedo() bool { return c.currentBus().CanRedo() }
 
 func (c *Controller) snapThreshold() float64 {
 	v := c.Viewport()
@@ -753,7 +772,7 @@ func (c *Controller) AddWidget(kind document.NodeKind) (command.Event, error) {
 	if !kind.Valid() {
 		return command.Event{}, fmt.Errorf("gui: invalid kind %q", kind)
 	}
-	doc := c.bus.Document()
+	doc := c.Document()
 	c.mu.RLock()
 	pageID, selID := c.pageID, c.selected
 	c.mu.RUnlock()
@@ -888,7 +907,7 @@ func (c *Controller) AddAnnotation(target document.AnnotationTarget, kind docume
 			return command.Event{}, fmt.Errorf("gui: unknown node %q", target.NodeID)
 		}
 	}
-	doc := c.bus.Document()
+	doc := c.Document()
 	ann := &document.Annotation{
 		ID:     doc.NextAnnotationID(),
 		Target: target,
@@ -918,7 +937,7 @@ func (c *Controller) AddNodeAnnotation(nodeID string, kind document.AnnotationKi
 
 // ToggleAnnotationStatus 在 open / resolved 之间切换批注状态。
 func (c *Controller) ToggleAnnotationStatus(annotationID string) (command.Event, error) {
-	doc := c.bus.Document()
+	doc := c.Document()
 	ann, ok := doc.FindAnnotation(annotationID)
 	if !ok {
 		return command.Event{}, fmt.Errorf("gui: unknown annotation %q", annotationID)
@@ -960,6 +979,9 @@ func (c *Controller) Reset(doc *document.Document) {
 
 // replaceDocument 换掉底层总线并保持事件订阅不断：Open 与 Reset 共用。
 func (c *Controller) replaceDocument(bus *command.Bus, path string) {
+	c.replaceMu.Lock()
+	defer c.replaceMu.Unlock()
+
 	doc := bus.Document()
 
 	c.mu.Lock()
@@ -1023,7 +1045,7 @@ func (c *Controller) SaveAs(path string) error {
 }
 
 func (c *Controller) writeTo(path string) error {
-	if err := c.store.Save(path, c.bus.Document()); err != nil {
+	if err := c.store.Save(path, c.Document()); err != nil {
 		return err
 	}
 	c.mu.Lock()

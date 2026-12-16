@@ -2,6 +2,10 @@ package gui
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,8 +43,11 @@ func TestLiveBridgeDrivesController(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ping: %v", err)
 	}
-	if ping.Revision != 0 || ping.PID != ping.PID || ping.PID <= 0 {
+	if ping.Revision != 0 || ping.PID <= 0 {
 		t.Fatalf("ping = %+v", ping)
+	}
+	if ping.FilePath != c.Path() {
+		t.Fatalf("ping.file_path = %q, want %q", ping.FilePath, c.Path())
 	}
 
 	summary, err := cl.Summary(ctx)
@@ -176,15 +183,16 @@ func TestLiveBridgeUpdatesToolbarStatus(t *testing.T) {
 	}
 	defer func() { _ = srv.Close() }()
 
-	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
+	// 只注册一次活动钩子，避免同一次请求被计两次。
 	srv.OnActivity(a.NoteBridgeActivity)
+
+	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
 	a.SetBridge(srv.Addr())
 	tt.Frame()
 	if !tt.HasText("agent: live") {
 		t.Fatalf("toolbar did not go live: %v", tt.Texts())
 	}
 
-	srv.OnActivity(a.NoteBridgeActivity)
 	cl := bridge.NewClient(srv.Discovery())
 	if _, err := cl.Ping(context.Background()); err != nil {
 		t.Fatalf("ping: %v", err)
@@ -200,5 +208,84 @@ func TestLiveBridgeUpdatesToolbarStatus(t *testing.T) {
 	}
 	if !tt.HasText("次调用") {
 		t.Fatalf("status bar did not show the counter: %v", tt.Texts())
+	}
+}
+
+// TestLiveBridgeConcurrentOpenAndReset 是并发回归测试：
+// Bridge 的 HTTP 协程持续读文档、提交事务，同时主协程反复 Open / Reset 换掉
+// 底层总线。这两种操作必须互不撕裂（无数据竞争、无 panic、无死锁）。
+//
+// 关注点只有一个：`-race` 干净。并发换文档期间某些事务落空是允许的
+// （用户正在切换文档），但不能出现状态错乱或崩溃。
+func TestLiveBridgeConcurrentOpenAndReset(t *testing.T) {
+	dir := t.TempDir()
+	onDisk := filepath.Join(dir, "swap.wishframe.json")
+	if err := storage.NewJSONFileStore().Save(onDisk, NewDefaultDocument()); err != nil {
+		t.Fatalf("seed document: %v", err)
+	}
+
+	c := NewDefaultController(storage.NewJSONFileStore())
+	_, cl := startLiveBridge(t, c)
+	ctx := context.Background()
+
+	// 后台：持续读文档并提交事务。
+	const readers = 4
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	var ops atomic.Int64
+	for i := 0; i < readers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if _, err := cl.Summary(ctx); err != nil {
+					t.Errorf("summary: %v", err)
+					return
+				}
+				if _, err := cl.Tree(ctx, ""); err != nil {
+					t.Errorf("tree: %v", err)
+					return
+				}
+				// 默认文档的根节点 ID 固定，变换文档后依然存在；
+				// 落空的事务（例如刚好撞上换文档）不算失败。
+				_, _ = cl.Apply(ctx, "concurrent rename", []command.Op{{
+					Type: command.OpRename, NodeID: "n_0001",
+					Name: fmt.Sprintf("root_%d", i),
+				}})
+				ops.Add(1)
+			}
+		}(i)
+	}
+
+	// 主协程：反复换文档，并给后台一点时间与每次切换交错。
+	for i := 0; i < 60; i++ {
+		if i%2 == 0 {
+			c.Reset(NewDefaultDocument())
+		} else if err := c.Open(onDisk); err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		// 同时读写控制器自身状态，确保快照构建与换文档并发时也安全。
+		_ = c.Document()
+		_ = c.Revision()
+		_, _ = c.Page()
+		_ = c.HighlightedNodeIDs()
+		time.Sleep(200 * time.Microsecond)
+	}
+
+	close(stop)
+	wg.Wait()
+	if ops.Load() == 0 {
+		t.Fatal("no bridge transaction was attempted")
+	}
+
+	// 换文档之后控制器仍然自洽：总线上至少还有一条可撤销记录或没有，
+	// 但文档必须能通过校验。
+	if err := c.Document().Validate(); err != nil {
+		t.Fatalf("document invalid after concurrent swaps: %v", err)
 	}
 }
