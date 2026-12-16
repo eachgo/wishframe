@@ -1,0 +1,732 @@
+package gui
+
+import (
+	"strconv"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/eachgo/wishframe/internal/document"
+)
+
+// 线框配色。刻意只用灰阶层级 + 主题强调色：容器越深灰底越实，
+// 文字始终取主题前景色保证对比度，不引入圆角、阴影、渐变等精细装饰。
+var (
+	wirePaper     = s.LightDark(s.RGB(255, 255, 255), s.RGB(27, 27, 29))
+	wireBackdrop  = s.LightDark(s.RGB(238, 238, 240), s.RGB(16, 16, 18))
+	wireFillSoft  = s.Palette.Text.Alpha(0.045)
+	wireFill      = s.Palette.Text.Alpha(0.08)
+	wireFillFirm  = s.Palette.Text.Alpha(0.14)
+	wireInk       = s.Palette.Text.Alpha(0.55)
+	wireInkStrong = s.Palette.Text.Alpha(0.85)
+	wireText      = s.Palette.Text
+	wireMuted     = s.Palette.TextMuted
+	wireGuide     = s.Palette.Accent
+	wireSelected  = s.Palette.Accent
+	wireHighlight = s.Palette.Warning
+	wireBadge     = s.Palette.Accent
+)
+
+// 线框绘制常量（画布坐标，绘制时乘以缩放）。
+const (
+	wireTitleBar   = 28.0 // modal 标题栏高度
+	wireTabHeight  = 26.0 // tabs 标签栏高度
+	wireRowHeight  = 24.0 // 列表/表格/树的行高
+	wireHeaderH    = 26.0 // 表格表头高度
+	wireCheckBox   = 14.0 // 勾选框边长
+	wireMinTextPx  = 4.5  // 缩得太小时干脆不画文字，避免糊成一团
+	wireGridMinPx  = 4.0  // 网格线间距小于此屏幕像素时不再绘制
+	wireBadgeSize  = 8.0  // 批注徽章半径（屏幕像素）
+	wireHandleHalf = HandleSize / 2
+)
+
+// RenderState 是画布绘制所需的全部只读输入快照。
+// App 每次重绘前从 Controller 取出，DrawCanvas 不会回头读状态机。
+type RenderState struct {
+	Page       *document.Page
+	Viewport   ViewportTransform
+	SelectedID string
+	Draft      *DragDraft
+	Guides     []Guide
+	GridOn     bool
+	GridSize   float64
+	// Highlighted 是需要在画布上打上变更高亮的部件 ID（M2 智能体变更）。
+	Highlighted []string
+	// OpenAnnotations 统计每个部件的未解决批注数，用于角标。
+	OpenAnnotations map[string]int
+	// PageAnnotations 是钉在页面坐标上的未解决批注数。
+	PageAnnotations int
+}
+
+// DrawCanvas 把整页线框画进 box（屏幕 DIP）。
+//
+// 绘制顺序与命中检测严格一致：页面底板 → 网格 → 节点（深度优先、兄弟按声明
+// 顺序，后者压在上面）→ 吸附参考线 → 变更高亮 → 选中框与 8 向手柄 → 批注角标。
+func DrawCanvas(p *ui.Painter, box ui.Rect, st RenderState) {
+	if p == nil || box.W <= 0 || box.H <= 0 {
+		return
+	}
+	vp := st.Viewport.Normalized()
+	z := float32(vp.Zoom)
+	// 画布内容以元素自身左上角为原点，再叠加平移量。
+	ox, oy := box.X, box.Y
+	panX, panY := float32(vp.PanX), float32(vp.PanY)
+
+	toScreen := func(r document.Rect) ui.Rect {
+		return ui.Rect{
+			X: ox + float32(r.X)*z + panX,
+			Y: oy + float32(r.Y)*z + panY,
+			W: float32(r.W) * z,
+			H: float32(r.H) * z,
+		}
+	}
+
+	p.Fill(box, wireBackdrop, 0)
+	p.Clip(box, 0, func() {
+		if st.Page == nil {
+			return
+		}
+		pageRect := toScreen(document.Rect{
+			X: 0, Y: 0, W: st.Page.Viewport.W, H: st.Page.Viewport.H,
+		})
+		p.Fill(pageRect, wirePaper, 0)
+		if st.GridOn && st.GridSize > 0 {
+			drawGrid(p, pageRect, float32(st.GridSize)*z)
+		}
+		p.Border(pageRect, wireInk, 1, 0)
+
+		if st.Page.Root != nil {
+			var badges []annotationBadge
+			drawNode(p, st, st.Page.Root, toScreen, z, &badges)
+			for _, b := range badges {
+				drawBadge(p, b)
+			}
+		}
+
+		drawGuides(p, st.Guides, vp, ox, oy)
+		drawHighlights(p, st.Highlighted, st.Page, toScreen)
+
+		if st.PageAnnotations > 0 {
+			drawBadge(p, annotationBadge{
+				x:     pageRect.X + pageRect.W - 4,
+				y:     pageRect.Y + 4,
+				count: st.PageAnnotations,
+			})
+		}
+
+		if st.SelectedID != "" {
+			if n, ok := st.Page.FindNode(st.SelectedID); ok {
+				r := toScreen(n.Rect)
+				if st.Draft != nil && st.Draft.NodeID == n.ID {
+					r = toScreen(st.Draft.Rect)
+				}
+				drawSelection(p, r)
+			}
+		}
+	})
+}
+
+// drawGrid 画可选网格。间距换算到屏幕后太密就自动跳过，避免糊成一片纯灰。
+func drawGrid(p *ui.Painter, page ui.Rect, step float32) {
+	if step < wireGridMinPx {
+		return
+	}
+	c := s.Palette.Text.Alpha(0.07)
+	for x := page.X + step; x < page.X+page.W-0.5; x += step {
+		p.Line(x, page.Y, x, page.Y+page.H, 1, c)
+	}
+	for y := page.Y + step; y < page.Y+page.H-0.5; y += step {
+		p.Line(page.X, y, page.X+page.W, y, 1, c)
+	}
+}
+
+// annotationBadge 是一个待绘制的批注角标。
+type annotationBadge struct {
+	x     float32
+	y     float32
+	count int
+}
+
+func drawBadge(p *ui.Painter, b annotationBadge) {
+	r := ui.Rect{X: b.x - wireBadgeSize, Y: b.y - wireBadgeSize, W: wireBadgeSize * 2, H: wireBadgeSize * 2}
+	p.Fill(r, wireBadge, wireBadgeSize)
+	p.Border(r, wirePaper, 1, wireBadgeSize)
+	label := strconv.Itoa(b.count)
+	if b.count > 9 {
+		label = "9+"
+	}
+	paintText(p, label, r, 10, 1, s.Bold, s.Palette.AccentText, true, false)
+}
+
+func drawNode(p *ui.Painter, st RenderState, n *document.Node, toScreen func(document.Rect) ui.Rect, zoom float32, badges *[]annotationBadge) {
+	if n == nil {
+		return
+	}
+	r := toScreen(n.Rect)
+	if st.Draft != nil && st.Draft.NodeID == n.ID {
+		r = toScreen(st.Draft.Rect)
+	}
+	if r.W > 0.5 && r.H > 0.5 {
+		drawKind(p, n, r, zoom)
+	}
+	for _, c := range n.Children {
+		drawNode(p, st, c, toScreen, zoom, badges)
+	}
+	if count := st.OpenAnnotations[n.ID]; count > 0 && r.W > 0.5 {
+		*badges = append(*badges, annotationBadge{x: r.X + r.W - 4, y: r.Y + 4, count: count})
+	}
+}
+
+// drawKind 按语义控件类型绘制线框本体。重点在"一眼认出是什么"，
+// 而不是复刻某个具体设计系统的外观。
+func drawKind(p *ui.Painter, n *document.Node, r ui.Rect, zoom float32) {
+	props := n.Props
+	if props == nil {
+		props = &document.NodeProps{}
+	}
+	name := n.Name
+
+	switch n.Kind {
+	case document.KindContainer:
+		p.Fill(r, wireFillSoft, 0)
+		p.Border(r, wireInk, 1, 0)
+		drawNameTag(p, name, r, zoom)
+
+	case document.KindSplitPane:
+		p.Fill(r, wireFillSoft, 0)
+		p.Border(r, wireInk, 1, 0)
+		drawSplitPane(p, props, r)
+
+	case document.KindTabs:
+		drawTabs(p, props, name, r, zoom)
+
+	case document.KindModal:
+		p.Fill(r, wirePaper, 0)
+		p.Border(r, wireInkStrong, 2, 0)
+		drawModal(p, props, name, r, zoom)
+
+	case document.KindButton:
+		fill, ink := wireFill, wireInkStrong
+		if props.Disabled {
+			fill = wireFillSoft
+			ink = wireInk
+			p.StrokeDashed(r, ink, 2, 1)
+		} else {
+			p.Border(r, ink, 1, 2)
+		}
+		p.Fill(r, fill, 2)
+		paintText(p, firstNonEmpty(props.Label, name), inset(r, 6*zoom, 2), 12, zoom, s.Medium, wireText, true, false)
+
+	case document.KindInput:
+		p.Fill(r, wirePaper, 0)
+		p.Border(r, wireInk, 1, 0)
+		paintText(p, firstNonEmpty(props.Placeholder, props.Text, props.Label), inset(r, 8*zoom, 2),
+			12, zoom, s.Regular, wireMuted, false, false)
+
+	case document.KindTextarea:
+		p.Fill(r, wirePaper, 0)
+		p.Border(r, wireInk, 1, 0)
+		paintText(p, firstNonEmpty(props.Placeholder, props.Text, props.Label), inset(r, 8*zoom, 5*zoom),
+			12, zoom, s.Regular, wireMuted, false, true)
+		// 右下角的缩放斜纹，暗示这是可拖拽的文本域。
+		grip := float32(wireCheckBox) * zoom / 2
+		for i := float32(0); i < 3; i++ {
+			strokeSeg(p, r.X+r.W-grip*(i+1), r.Y+r.H-1.5, r.X+r.W-1.5, r.Y+r.H-grip*(i+1), 1, wireInk)
+		}
+
+	case document.KindCheckbox:
+		box := float32(wireCheckBox) * zoom
+		boxRect := ui.Rect{X: r.X, Y: r.Y + (r.H-box)/2, W: box, H: box}
+		p.Fill(boxRect, wirePaper, 0)
+		p.Border(boxRect, wireInkStrong, 1, 0)
+		if props.Checked {
+			var chk ui.Path
+			chk.MoveTo(boxRect.X+box*0.18, boxRect.Y+box*0.55).
+				LineTo(boxRect.X+box*0.42, boxRect.Y+box*0.80).
+				LineTo(boxRect.X+box*0.85, boxRect.Y+box*0.20)
+			p.StrokePath(&chk, maxf(1.5, 1.8*zoom), wireInkStrong)
+		}
+		labelRect := ui.Rect{X: r.X + box + 6*zoom, Y: r.Y, W: maxf(0, r.W-box-6*zoom), H: r.H}
+		paintText(p, firstNonEmpty(props.Label, name), labelRect, 12, zoom, s.Regular, wireText, false, false)
+
+	case document.KindToggle:
+		trackH := minf(float32(20)*zoom, r.H)
+		trackW := trackH * 1.75
+		if trackW > r.W {
+			trackW = r.W
+		}
+		track := ui.Rect{X: r.X, Y: r.Y + (r.H-trackH)/2, W: trackW, H: trackH}
+		radius := track.H / 2
+		trackFill := wireFill
+		if props.Checked {
+			trackFill = wireInkStrong
+		}
+		p.Fill(track, trackFill, radius)
+		p.Border(track, wireInkStrong, 1, radius)
+		knobD := maxf(1, track.H-4*zoom)
+		knobX := track.X + 2*zoom
+		if props.Checked {
+			knobX = track.X + track.W - knobD - 2*zoom
+		}
+		knob := ui.Rect{X: knobX, Y: track.Y + 2*zoom, W: knobD, H: knobD}
+		p.Fill(knob, wirePaper, knobD/2)
+		p.Border(knob, wireInkStrong, 1, knobD/2)
+
+	case document.KindSelect:
+		p.Fill(r, wirePaper, 0)
+		p.Border(r, wireInk, 1, 0)
+		paintText(p, firstNonEmpty(props.Label, props.Placeholder), inset(r, 8*zoom, 2),
+			12, zoom, s.Regular, wireText, false, false)
+		cx := r.X + r.W - 14*zoom
+		cy := r.Y + r.H/2
+		strokeSeg(p, cx-4*zoom, cy-2*zoom, cx, cy+2*zoom, 1.4, wireInkStrong)
+		strokeSeg(p, cx, cy+2*zoom, cx+4*zoom, cy-2*zoom, 1.4, wireInkStrong)
+
+	case document.KindText:
+		paintText(p, firstNonEmpty(props.Text, props.Label, name), r, 13, zoom, s.Regular, wireText, false, true)
+
+	case document.KindToolbar:
+		p.Fill(r, wireFill, 0)
+		p.Border(r, wireInk, 1, 0)
+		drawToolbar(p, props, r, zoom)
+
+	case document.KindStatusbar:
+		p.Fill(r, wireFill, 0)
+		p.Border(r, wireInk, 1, 0)
+		drawStatusbar(p, props, r, zoom)
+
+	case document.KindBreadcrumb:
+		drawBreadcrumb(p, props, r, zoom)
+
+	case document.KindList:
+		p.Fill(r, wirePaper, 0)
+		p.Border(r, wireInk, 1, 0)
+		drawList(p, props, r, zoom)
+
+	case document.KindTable:
+		p.Fill(r, wirePaper, 0)
+		p.Border(r, wireInk, 1, 0)
+		drawTable(p, props, r, zoom)
+
+	case document.KindTree:
+		p.Fill(r, wirePaper, 0)
+		p.Border(r, wireInk, 1, 0)
+		drawTree(p, props, r, zoom)
+
+	case document.KindPlaceholder:
+		p.Fill(r, wireFillSoft, 0)
+		p.StrokeDashed(r, wireInk, 0, 1)
+		strokeSeg(p, r.X, r.Y, r.X+r.W, r.Y+r.H, 1, wireInk)
+		strokeSeg(p, r.X+r.W, r.Y, r.X, r.Y+r.H, 1, wireInk)
+		chipH := minf(18*zoom, r.H)
+		chip := ui.Rect{X: r.X + 4, Y: r.Y + r.H - chipH - 2, W: maxf(0, r.W-8), H: chipH}
+		p.Fill(chip, wirePaper, 0)
+		paintText(p, firstNonEmpty(props.Label, name), chip, 11, zoom, s.Medium, wireText, true, false)
+		if props.Ref != "" {
+			refH := minf(16*zoom, r.H)
+			refChip := ui.Rect{X: r.X + 4, Y: r.Y + 2, W: maxf(0, r.W-8), H: refH}
+			p.Fill(refChip, wirePaper, 0)
+			paintText(p, "ref: "+props.Ref, refChip, 10, zoom, s.Regular, wireMuted, false, false)
+		}
+	}
+}
+
+// ── 各控件细节 ──────────────────────────────────────────────────────────────
+
+func drawNameTag(p *ui.Painter, name string, r ui.Rect, zoom float32) {
+	if name == "" || r.W < 40*zoom {
+		return
+	}
+	tag := ui.Rect{X: r.X + 3*zoom, Y: r.Y + 1*zoom, W: maxf(0, r.W-6*zoom), H: 11 * zoom}
+	paintText(p, name, tag, 9, zoom, s.Medium, wireMuted, false, false)
+}
+
+func drawSplitPane(p *ui.Painter, props *document.NodeProps, r ui.Rect) {
+	ratio := props.Ratio
+	if ratio <= 0 || ratio >= 1 {
+		ratio = 0.3
+	}
+	if props.Direction == "vertical" {
+		y := r.Y + r.H*float32(ratio)
+		p.Line(r.X, y, r.X+r.W, y, 1, wireInkStrong)
+		drawDividerGrip(p, r.X+r.W/2, y, true)
+		return
+	}
+	x := r.X + r.W*float32(ratio)
+	p.Line(x, r.Y, x, r.Y+r.H, 1, wireInkStrong)
+	drawDividerGrip(p, x, r.Y+r.H/2, false)
+}
+
+func drawDividerGrip(p *ui.Painter, x, y float32, horizontal bool) {
+	grip := ui.Rect{X: x - 8, Y: y - 8, W: 16, H: 16}
+	p.Fill(grip, wirePaper, 2)
+	p.Border(grip, wireInkStrong, 1, 2)
+	for i := float32(-1); i <= 1; i++ {
+		if horizontal {
+			p.Line(x-3, y+i*2.5, x+3, y+i*2.5, 1, wireInkStrong)
+			continue
+		}
+		p.Line(x+i*2.5, y-3, x+i*2.5, y+3, 1, wireInkStrong)
+	}
+}
+
+func drawTabs(p *ui.Painter, props *document.NodeProps, name string, r ui.Rect, zoom float32) {
+	tabs := props.Items
+	if len(tabs) == 0 {
+		tabs = []string{firstNonEmpty(props.ActiveTab, "Tab 1"), "Tab 2"}
+	}
+	barH := minf(float32(wireTabHeight)*zoom, r.H)
+	p.Fill(ui.Rect{X: r.X, Y: r.Y + barH, W: r.W, H: maxf(0, r.H-barH)}, wireFillSoft, 0)
+	p.Border(r, wireInk, 1, 0)
+
+	active := props.ActiveTab
+	if active == "" {
+		active = tabs[0]
+	}
+	x := r.X + 1
+	drew := false
+	for _, label := range tabs {
+		w := textWidth(label, 11, zoom) + 20*zoom
+		if x+w > r.X+r.W-1 {
+			break
+		}
+		tabRect := ui.Rect{X: x, Y: r.Y + 1, W: w, H: maxf(0, barH-1)}
+		on := label == active
+		if on {
+			p.Fill(tabRect, wirePaper, 0)
+			p.Border(tabRect, wireInk, 1, 0)
+			// 抹掉激活标签的下边框，让它与内容区连通。
+			p.Line(tabRect.X+1, tabRect.Y+tabRect.H, tabRect.X+tabRect.W-1, tabRect.Y+tabRect.H, 1.5, wirePaper)
+		} else {
+			p.Fill(tabRect, wireFillSoft, 0)
+			p.Line(tabRect.X+tabRect.W, tabRect.Y, tabRect.X+tabRect.W, tabRect.Y+tabRect.H, 1, wireInk)
+		}
+		paintText(p, label, tabRect, 11, zoom, weightOf(on), wireText, true, false)
+		x += w
+		drew = true
+	}
+	if !drew && name != "" {
+		paintText(p, name, r, 11, zoom, s.Regular, wireMuted, true, false)
+	}
+}
+
+func drawModal(p *ui.Painter, props *document.NodeProps, name string, r ui.Rect, zoom float32) {
+	barH := minf(float32(wireTitleBar)*zoom, r.H)
+	bar := ui.Rect{X: r.X, Y: r.Y, W: r.W, H: barH}
+	p.Fill(bar, wireFill, 0)
+	p.Line(r.X, r.Y+barH, r.X+r.W, r.Y+barH, 1, wireInkStrong)
+	title := firstNonEmpty(props.Label, name, "Dialog")
+	paintText(p, title, ui.Rect{X: bar.X + 10*zoom, Y: bar.Y, W: maxf(0, bar.W-40*zoom), H: barH},
+		12, zoom, s.Semibold, wireText, false, false)
+	// 右上角的关闭叉。
+	cx := r.X + r.W - 14*zoom
+	cy := r.Y + barH/2
+	d := minf(4*zoom, barH/3)
+	strokeSeg(p, cx-d, cy-d, cx+d, cy+d, 1.4, wireInkStrong)
+	strokeSeg(p, cx+d, cy-d, cx-d, cy+d, 1.4, wireInkStrong)
+}
+
+func drawToolbar(p *ui.Painter, props *document.NodeProps, r ui.Rect, zoom float32) {
+	items := props.Items
+	if len(items) == 0 {
+		items = []string{"Action"}
+	}
+	x := r.X + 6*zoom
+	h := maxf(10, r.H-10*zoom)
+	y := r.Y + (r.H-h)/2
+	for _, label := range items {
+		w := textWidth(label, 11, zoom) + 14*zoom
+		if x+w > r.X+r.W-4 {
+			break
+		}
+		btn := ui.Rect{X: x, Y: y, W: w, H: h}
+		p.Fill(btn, wirePaper, 2)
+		p.Border(btn, wireInk, 1, 2)
+		paintText(p, label, btn, 11, zoom, s.Regular, wireText, true, false)
+		x += w + 6*zoom
+	}
+}
+
+func drawStatusbar(p *ui.Painter, props *document.NodeProps, r ui.Rect, zoom float32) {
+	items := props.Items
+	if len(items) == 0 {
+		items = []string{"Ready"}
+	}
+	pad := 8 * zoom
+	right := r.X + r.W - pad
+	for i := len(items) - 1; i >= 1; i-- {
+		w := textWidth(items[i], 10, zoom)
+		if right-w < r.X+pad {
+			break
+		}
+		paintText(p, items[i], ui.Rect{X: right - w, Y: r.Y, W: w, H: r.H}, 10, zoom, s.Regular, wireMuted, false, false)
+		right -= w + 12*zoom
+	}
+	paintText(p, items[0], ui.Rect{X: r.X + pad, Y: r.Y, W: maxf(0, right-r.X-pad), H: r.H},
+		10, zoom, s.Regular, wireText, false, false)
+}
+
+func drawBreadcrumb(p *ui.Painter, props *document.NodeProps, r ui.Rect, zoom float32) {
+	items := props.Items
+	if len(items) == 0 {
+		items = []string{"Home", "Section"}
+	}
+	x := r.X
+	for i, item := range items {
+		if i > 0 {
+			paintText(p, "›", ui.Rect{X: x, Y: r.Y, W: 14 * zoom, H: r.H}, 11, zoom, s.Regular, wireMuted, true, false)
+			x += 14 * zoom
+		}
+		w := textWidth(item, 12, zoom)
+		if x+w > r.X+r.W {
+			w = maxf(0, r.X+r.W-x)
+		}
+		if w <= 0 {
+			return
+		}
+		c := wireMuted
+		if i == len(items)-1 {
+			c = wireText
+		}
+		paintText(p, item, ui.Rect{X: x, Y: r.Y, W: w, H: r.H}, 12, zoom, weightOf(i == len(items)-1), c, false, false)
+		x += w + 4*zoom
+	}
+}
+
+func drawList(p *ui.Painter, props *document.NodeProps, r ui.Rect, zoom float32) {
+	items := props.Items
+	if len(items) == 0 {
+		items = []string{"Item 1", "Item 2", "Item 3"}
+	}
+	rowH := maxf(10, float32(wireRowHeight)*zoom)
+	y := r.Y
+	for i, item := range items {
+		if y+rowH > r.Y+r.H {
+			break
+		}
+		row := ui.Rect{X: r.X, Y: y, W: r.W, H: rowH}
+		if i%2 == 1 {
+			p.Fill(row, wireFillSoft, 0)
+		}
+		if i > 0 {
+			p.Line(r.X, y, r.X+r.W, y, 1, wireFill)
+		}
+		paintText(p, item, ui.Rect{X: row.X + 8*zoom, Y: row.Y, W: maxf(0, row.W-16*zoom), H: row.H},
+			11, zoom, s.Regular, wireText, false, false)
+		y += rowH
+	}
+}
+
+func drawTable(p *ui.Painter, props *document.NodeProps, r ui.Rect, zoom float32) {
+	cols := props.Columns
+	if len(cols) == 0 {
+		cols = []string{"Column A", "Column B", "Column C"}
+	}
+	headerH := minf(float32(wireHeaderH)*zoom, r.H)
+	header := ui.Rect{X: r.X, Y: r.Y, W: r.W, H: headerH}
+	p.Fill(header, wireFill, 0)
+	p.Line(r.X, r.Y+headerH, r.X+r.W, r.Y+headerH, 1, wireInkStrong)
+
+	colW := r.W / float32(len(cols))
+	for i, name := range cols {
+		x := r.X + colW*float32(i)
+		cell := ui.Rect{X: x, Y: header.Y, W: colW, H: headerH}
+		paintText(p, name, inset(cell, 6*zoom, 0), 11, zoom, s.Semibold, wireText, false, false)
+		if i > 0 {
+			p.Line(x, header.Y, x, r.Y+r.H, 1, wireFill)
+		}
+		// 表头分隔线用更实的灰，让表头和数据区一眼分开。
+		p.Line(x, header.Y, x, header.Y+headerH, 1, wireFillFirm)
+	}
+
+	rowH := maxf(10, float32(wireRowHeight)*zoom)
+	y := r.Y + headerH
+	for y+rowH <= r.Y+r.H {
+		p.Line(r.X, y, r.X+r.W, y, 1, wireFill)
+		y += rowH
+	}
+}
+
+func drawTree(p *ui.Painter, props *document.NodeProps, r ui.Rect, zoom float32) {
+	items := props.Items
+	if len(items) == 0 {
+		items = []string{"Root", "Child", "Leaf"}
+	}
+	rowH := maxf(10, float32(wireRowHeight)*zoom)
+	y := r.Y + 2*zoom
+	for i, item := range items {
+		if y+rowH > r.Y+r.H {
+			break
+		}
+		depth := i % 3 // 用 0/1/2 三档缩进展示层级与缩进导线
+		indent := float32(depth) * 14 * zoom
+		railX := r.X + 8*zoom + indent - 7*zoom
+		if depth > 0 {
+			p.Line(railX, y, railX, y+rowH, 1, wireFillFirm)
+		}
+		chevX := r.X + 8*zoom + indent
+		chevY := y + rowH/2
+		if depth < 2 {
+			p.Line(chevX, chevY-2.5*zoom, chevX+4*zoom, chevY, 1.2, wireInkStrong)
+			p.Line(chevX+4*zoom, chevY, chevX, chevY+2.5*zoom, 1.2, wireInkStrong)
+		}
+		paintText(p, item, ui.Rect{X: chevX + 10*zoom, Y: y, W: maxf(0, r.X+r.W-(chevX+10*zoom)-6*zoom), H: rowH},
+			11, zoom, s.Regular, wireText, false, false)
+		y += rowH
+	}
+}
+
+// ── 选中、手柄、参考线、高亮 ────────────────────────────────────────────────
+
+func drawSelection(p *ui.Painter, r ui.Rect) {
+	p.Border(r, wireSelected, 1.5, 0)
+	half := float32(wireHandleHalf)
+	for _, h := range AllHandles {
+		cx, cy := screenHandleAnchor(r, h)
+		sq := ui.Rect{X: cx - half, Y: cy - half, W: half * 2, H: half * 2}
+		p.Fill(sq, wirePaper, 1)
+		p.Border(sq, wireSelected, 1.5, 1)
+	}
+}
+
+func screenHandleAnchor(r ui.Rect, h Handle) (float32, float32) {
+	switch h {
+	case HandleNW:
+		return r.X, r.Y
+	case HandleN:
+		return r.X + r.W/2, r.Y
+	case HandleNE:
+		return r.X + r.W, r.Y
+	case HandleE:
+		return r.X + r.W, r.Y + r.H/2
+	case HandleSE:
+		return r.X + r.W, r.Y + r.H
+	case HandleS:
+		return r.X + r.W/2, r.Y + r.H
+	case HandleSW:
+		return r.X, r.Y + r.H
+	case HandleW:
+		return r.X, r.Y + r.H/2
+	}
+	return r.X + r.W/2, r.Y + r.H/2
+}
+
+func drawGuides(p *ui.Painter, guides []Guide, vp ViewportTransform, ox, oy float32) {
+	z := float32(vp.Normalized().Zoom)
+	px, py := ox+float32(vp.PanX), oy+float32(vp.PanY)
+	for _, g := range guides {
+		switch g.Orientation {
+		case GuideVertical:
+			x := float32(g.Position)*z + px
+			y0 := float32(g.Start)*z + py
+			y1 := float32(g.End)*z + py
+			p.Line(x, y0, x, y1, 1, wireGuide)
+			p.Line(x-3, y0, x+3, y0, 1, wireGuide)
+			p.Line(x-3, y1, x+3, y1, 1, wireGuide)
+		case GuideHorizontal:
+			y := float32(g.Position)*z + py
+			x0 := float32(g.Start)*z + px
+			x1 := float32(g.End)*z + px
+			p.Line(x0, y, x1, y, 1, wireGuide)
+			p.Line(x0, y-3, x0, y+3, 1, wireGuide)
+			p.Line(x1, y-3, x1, y+3, 1, wireGuide)
+		}
+	}
+}
+
+// drawHighlights 为智能体刚改动过的部件画一圈高亮轮廓与左上角叉标，
+// 人类据此一眼看出"哪里被改了"。
+func drawHighlights(p *ui.Painter, ids []string, page *document.Page, toScreen func(document.Rect) ui.Rect) {
+	if len(ids) == 0 || page == nil {
+		return
+	}
+	for _, id := range ids {
+		n, ok := page.FindNode(id)
+		if !ok {
+			continue
+		}
+		r := toScreen(n.Rect)
+		p.Border(r, wireHighlight, 2, 2)
+		tag := ui.Rect{X: r.X, Y: r.Y, W: 8, H: 8}
+		p.Fill(tag, wireHighlight, 0)
+		strokeSeg(p, r.X+1, r.Y+1, r.X+7, r.Y+7, 1.5, wirePaper)
+		strokeSeg(p, r.X+7, r.Y+1, r.X+1, r.Y+7, 1.5, wirePaper)
+	}
+}
+
+// strokeSeg 画一条任意方向的线段。
+//
+// p.Line 只会填充轴对齐的矩形，斜线必须走 Path：直接对斜线调用 p.Line
+// 会退化成一个 1px 的边线，看起来"什么都没画"。
+func strokeSeg(p *ui.Painter, x0, y0, x1, y1, width float32, c s.Color) {
+	var path ui.Path
+	path.MoveTo(x0, y0).LineTo(x1, y1)
+	p.StrokePath(&path, width, c)
+}
+
+// ── 文字工具 ────────────────────────────────────────────────────────────────
+
+// paintText 在 r 内绘制一段文字。size 是画布字号，乘以 zoom 得到屏幕字号；
+// 缩得太小时干脆不画，避免糊成一团。文字始终被裁剪在 r 之内。
+func paintText(p *ui.Painter, text string, r ui.Rect, size, zoom float32, weight s.Weight, c s.Color, center, wrap bool) {
+	if text == "" || r.W < 2 || r.H < 2 {
+		return
+	}
+	px := size * zoom
+	if px < wireMinTextPx {
+		return
+	}
+	width := float32(0)
+	if wrap {
+		width = r.W
+	}
+	p.Clip(r, 0, func() {
+		layout := p.ShapeText(text, s.Of(s.FontSize(px), s.FontWeight(weight)), width)
+		x := r.X
+		if center {
+			x = r.X + maxf(0, (r.W-layout.Width)/2)
+		}
+		y := r.Y + maxf(0, (r.H-layout.Height)/2)
+		p.Text(layout, x, y, c)
+	})
+}
+
+// textWidth 估算文字排版宽度。线框只用于排版控件内部元素，
+// 不必走完整整形：按字号 0.57 倍估一个字符足够且稳定。
+func textWidth(text string, size, zoom float32) float32 {
+	return float32(len([]rune(text))) * size * 0.57 * zoom
+}
+
+func weightOf(bold bool) s.Weight {
+	if bold {
+		return s.Semibold
+	}
+	return s.Regular
+}
+
+func inset(r ui.Rect, dx, dy float32) ui.Rect {
+	return ui.Rect{X: r.X + dx, Y: r.Y + dy, W: maxf(0, r.W-dx*2), H: maxf(0, r.H-dy*2)}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func maxf(a, b float32) float32 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func minf(a, b float32) float32 {
+	if a < b {
+		return a
+	}
+	return b
+}
