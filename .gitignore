@@ -1,0 +1,89 @@
+# ─────────────────────────────────────────────────────────────
+# 本地工作笔记 —— 刻意不进版本控制
+#
+# CHANGELOG / TODO / NOTES 属于作者本地过程记录（写得很随意、
+# 每天高频变动、对使用者没有价值），因此不进仓库。
+# 需要对外发布的变更说明请写进 README 或 doc/ 下的正式文档。
+# ─────────────────────────────────────────────────────────────
+CHANGELOG.md
+CHANGELOG*.md
+TODO.md
+TODO*.md
+NOTES.md
+NOTES*.md
+JOURNAL.md
+JOURNAL*.md
+doc/CHANGELOG*.md
+doc/TODO*.md
+doc/NOTES*.md
+doc/JOURNAL*.md
+docs/CHANGELOG*.md
+docs/TODO*.md
+docs/NOTES*.md
+docs/JOURNAL*.md
+
+# ─────────────────────────────────────────────────────────────
+# 构建产物
+# ─────────────────────────────────────────────────────────────
+/dist/
+/build/
+/bin/
+/out/
+/wishframe
+/wishframe.exe
+/wf
+/wf.exe
+*.exe
+*.dll
+*.dylib
+*.so
+*.a
+*.o
+*.test
+*.prof
+*.pprof
+*.out
+coverage.*
+*.coverprofile
+
+# ─────────────────────────────────────────────────────────────
+# 运行时状态（DevTools Bridge / 自动保存 / 临时快照）
+# 这些是 GUI 进程的瞬时产物，不承载设计信息
+# ─────────────────────────────────────────────────────────────
+.wishframe/
+.wishframe-run/
+.wishframe-cache/
+.wf-bridge*.json
+bridge*.sock
+bridge*.pipe
+*.sock
+*.pipe
+*.wishframe.tmp
+*.wishframe.bak
+*.wishframe.lock
+*.orig
+*.rej
+
+# ─────────────────────────────────────────────────────────────
+# 测试与调试的一次性输出
+# ─────────────────────────────────────────────────────────────
+/tmp/
+/_scratch/
+*.log
+!testdata/**/*.log
+
+# ─────────────────────────────────────────────────────────────
+# 编辑器 / 操作系统
+# ─────────────────────────────────────────────────────────────
+.idea/
+.vscode/
+!.vscode/extensions.json
+!.vscode/settings.json
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+.env
+.env.*

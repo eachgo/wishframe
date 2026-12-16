@@ -1,0 +1,250 @@
+# 愿型 (Wishframe) 产品与技术规格说明书 (`spec.md`)
+
+> 版本：v0.1-draft  
+> 日期：2026-12-16  
+> 状态：架构讨论稿（待确认存储打包格式与首批控件清单）
+
+## 1. 产品定位与核心理念
+
+**愿型（Wishframe）** 是一款面向人类与 AI 智能体共同使用的现代化低/中保真界面原型工具，采用 Axure / Balsamiq 式的线框美学，基于纯 Go 与 `mygo` 原生跨平台 GUI 框架构建。
+
+### 1.1 要解决的核心问题
+
+在人机协作设计软件界面的过程中，现有沟通媒介存在明显的模态错配：
+
+- **自然语言不擅长 2D 空间表达**：用文字反复描述“左上角、中间偏左、再往右移一点、和下面列表左对齐”既耗时又极易产生歧义。
+- **一次性 HTML / 位图无法作为共同工作面**：让 LLM 每次生成 HTML 或位图示意图不仅反馈慢，而且属于有损或不可直接操纵的结果——人类无法随手拖拽微调，修改意图也无法结构化回传给智能体。
+- **传统设计软件面向像素而非语义**：专业 UI 工具偏重视觉精修与专有格式，既增加了原型阶段的心智负担，也不利于 LLM 通过上下文低成本读写。
+
+### 1.2 核心原则
+
+**人类用 GUI，智能体用上下文，双方共享同一个实时可编辑的空间平面。**
+
+- **人机各用所长**：人类通过原生 GUI 直接拖拽、缩放、对齐、为部件命名和钉批注；智能体无需“看懂界面”或模拟点击，直接通过类似 DevTools 的结构化协议读取语义树、坐标、批注与变更 diff，并下发事务化修改。
+- **命名即锚点**：为部件赋予稳定的语义名称（如 `top_toolbar`、`sidebar_tree`、`filter_bar`），后续对话与代码生成均可直接按名指代，彻底告别“左上角那个按钮”。
+- **结构与视觉解耦**：Wishframe 只管空间结构、组件语义、交互状态与意图批注，不越界干涉最终视觉风格。
+
+### 1.3 明确的非目标（Non-Goals）
+
+为保持工具轻快、聚焦，以下能力明确排除在 Wishframe 职责之外：
+
+- **不做高保真视觉精修**：不纠结圆角半径、阴影参数、渐变、微动效或精细皮肤；具体视觉规范由外部文档（如 `design.md`）另行约定。
+- **不做像素级效果图渲染**：需要高保真视觉示意的局部或整页，通过外部位图渲染流程协作，在 Wishframe 中仅以语义占位符或引用标注衔接。
+- **不做矢量插画编辑器**：不提供钢笔贝塞尔路径编辑器、复杂布尔运算或位图修图功能。
+- **不做云端多人实时协同**：定位为本地优先（Local-First）工具，原型文件随项目仓库存放并通过 Git 管理版本。
+
+## 2. 总体架构
+
+基于纯 Go（零 cgo）与 `mygo` 框架，采用**单进程双平面架构**：同一个进程既承接面向人类的原生 GUI，又提供面向智能体的本地 DevTools 协议端点，两者共享同一份内存文档引擎与命令总线。
+
+| 架构层次 | 核心职责 | 关键设计要点 |
+| :--- | :--- | :--- |
+| Human Plane (`mygo` GUI) | 人类空间画布、大纲树、检查器、批注交互 | 依托 `mygo` 解决 Windows/macOS 跨平台与原生性能 |
+| Agent Plane (DevTools Bridge) | 本地 RPC/Socket 服务，封装 CLI 与 MCP 入口 | 上下文友好、低 token 输出、支持无头 CLI 与联机实时驱动 |
+| Unified Command Bus | 统一事务执行、历史记录、Undo/Redo 栈与变更事件 | GUI 操作与 Agent 操作走同一套命令，支持人类 `Ctrl+Z` 撤回 Agent 修改 |
+| Document Engine | 维护内存中的语义 AST、布局计算、派生方位标签与版本游标 | 提供 `diff` 能力，精确追踪人类自上次读取后的改动 |
+| Storage Adapter | 文档的持久化加载、保存与外部文件监听 | 抽象物理格式，解耦逻辑模型与 JSON / ZIP 打包实现 |
+
+## 3. 文档与数据模型
+
+### 3.1 逻辑层级
+
+一个 Wishframe 文档由以下五类一等公民构成：
+
+1. **Document**：顶层容器，记录文档元信息、schema 版本、全局外部引用（如关联的 `design.md` 路径）与递增修订号 `revision`。
+2. **Page**：独立画布页面或弹窗视口（如 `main_window`、`settings_dialog`），具备目标尺寸（Desktop / Mobile / Custom）与默认状态。
+3. **Node（语义部件树）**：画布中的基本元素，支持父子嵌套。
+4. **State（动态面板状态）**：任意容器或页面可定义多个命名状态（如 `default`、`empty`、`loading`、`error`、`editing`），避免为表达不同界面分支而复制多份画布。
+5. **Annotation（意图批注）**：可钉在具体部件或画布坐标上的结构化说明，承载交互逻辑、数据约束或外部设计文档引用。
+
+### 3.2 部件（Node）核心属性
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `id` | string | 不可变机器唯一标识（如 `n_01j9x...`），用于内部引用与稳定 diff |
+| `name` | string | 人类与智能体共用的可读语义名（如 `sidebar_tree`），同页内建议唯一，支持直接寻址 |
+| `kind` | enum | 语义控件类型（见 3.3 节） |
+| `rect` | object | 几何位置与尺寸 `{x, y, w, h}`（在自由布局中为主值，在自动布局中为计算结果） |
+| `layout` | object | 容器排布模式：`free`（绝对定位）或 `row` / `column` / `grid`（含 `gap`、`padding`、`align`） |
+| `text` / `props` | object | 控件语义属性（如按钮文案、输入框 placeholder、表格列头、当前激活 tab 等） |
+| `states` | map | 可选动态状态定义，描述不同状态下可见子节点或属性覆盖 |
+| `children` | array | 子节点列表 |
+
+### 3.3 MVP 内置语义控件集
+
+线框绘制重在“一眼认出是什么部件”，不追求复杂样式配置。第一版内置以下高频桌面与通用软件控件：
+
+| 类别 | 控件 `kind` | 典型用途与关键语义属性 |
+| :--- | :--- | :--- |
+| 容器与结构 | `container`、`split_pane`、`tabs`、`modal` | 区域划分、可拖拽分栏、选项卡切换、弹窗容器 |
+| 基础交互 | `button`、`input`、`textarea`、`checkbox`、`toggle`、`select` | 表单与操作触发；含 `label`、`placeholder`、`disabled`、`checked` |
+| 信息与导航 | `text`、`toolbar`、`statusbar`、`breadcrumb` | 标题/正文文本、顶部工具栏、底部状态栏、路径导航 |
+| 数据展示 | `list`、`table`、`tree` | 列表、多列表格（含 `columns`）、树形大纲 |
+| 外部衔接 | `placeholder` | 图表、自定义画布或外部高保真位图占位；支持 `ref` 指向外部设计稿或 `design.md` 条目 |
+
+### 3.4 批注（Annotation）结构
+
+每条批注包含：
+- `id`：唯一标识
+- `target`：绑定对象（`node_id` 或页面坐标 `{page_id, x, y}`）
+- `author`：`human` 或 `agent`
+- `kind`：`intent`（意图）| `behavior`（交互行为）| `constraint`（布局/业务约束）| `design_ref`（外部视觉/设计规范引用）| `question`（待确认问题）
+- `body`：批注正文
+- `status`：`open` | `resolved`
+
+### 3.5 逻辑 Schema 示例（精简片段）
+
+```json
+{
+  "schema_version": "0.1",
+  "revision": 14,
+  "meta": {
+    "title": "Workspace Main Prototype",
+    "design_refs": ["docs/design.md"]
+  },
+  "pages": [
+    {
+      "id": "p_main",
+      "name": "main_window",
+      "viewport": { "w": 1280, "h": 800 },
+      "root": {
+        "id": "n_root",
+        "name": "window_root",
+        "kind": "container",
+        "layout": { "mode": "column", "gap": 0 },
+        "children": [
+          {
+            "id": "n_tb",
+            "name": "top_toolbar",
+            "kind": "toolbar",
+            "rect": { "x": 0, "y": 0, "w": 1280, "h": 44 },
+            "props": { "items": ["Open", "Save", "Export"] }
+          },
+          {
+            "id": "n_body",
+            "name": "workspace_split",
+            "kind": "split_pane",
+            "props": { "direction": "horizontal", "ratio": 0.22 },
+            "children": [
+              { "id": "n_tree", "name": "sidebar_tree", "kind": "tree" },
+              { "id": "n_canvas", "name": "editor_canvas", "kind": "placeholder", "props": { "label": "Main Viewport" } }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "annotations": [
+    {
+      "id": "a_01",
+      "target": { "node_id": "n_tree" },
+      "author": "human",
+      "kind": "behavior",
+      "body": "支持双击直接重命名，右键弹出新建与删除菜单",
+      "status": "open"
+    }
+  ]
+}
+```
+
+## 4. 存储格式策略（待定项）
+
+底层数据全面采用 **JSON**（复用 Go 标准库，零外部依赖）。物理封装通过 `Storage` 接口隔离，以下两种方案留待原型验证阶段最终拍板：
+
+| 方案 | 物理形态 | 优势 | 权衡 |
+| :--- | :--- | :--- | :--- |
+| 方案 A：单文件 JSON | `*.wishframe.json` | 零解压开销、可直接 `git diff`、任意编辑器可打开 | 多页大型原型单文件较长，不便内嵌参考缩略图 |
+| 方案 B：标准 ZIP 多层级 JSON 包 | `*.wishframe`（ZIP 归档，内含 `manifest.json`、`pages/<name>.json`、`annotations.json`、`refs/`） | 模块化清晰、按页加载、可打包外部位图参考或快照 | 二进制归档无法直接文本 `git diff`（可辅以解压目录模式） |
+
+架构约定：核心引擎仅依赖逻辑 `Document` 结构，不感知物理存储形态，必要时可同时支持“解压目录/单 JSON”与“ZIP 归档”互相转换。
+
+## 5. 人类交互平面（`mygo` GUI 规格）
+
+### 5.1 视觉基调
+
+采用 **Axure / Balsamiq 线框风格**：清晰的等宽或简洁边框、适度的灰阶层级区分容器深度、高对比度文字与选中态轮廓。不提供圆角、阴影、渐变等细粒度装饰调节面板，确保注意力始终聚焦在空间结构与信息架构上。
+
+### 5.2 工作区布局
+
+- **顶部栏**：当前文档名、页面切换、动态状态切换（`default / empty / loading...`）、撤销/重做、Agent 连接状态指示（显示当前是否有智能体在线及最近一次同步时间）。
+- **左侧栏（大纲与控件）**：
+  - 上半区：页面列表与语义节点大纲树，支持双击快速重命名（`F2`）、拖拽调整嵌套层级、隐藏/锁定。
+  - 下半区：语义控件托盘，支持拖拽或点击放置到画布。
+- **中央画布**：
+  - 支持缩放、空格拖拽平移、网格开关与智能对齐吸附线（边缘/中线对齐）。
+  - 直接操纵：拖拽移动、八向手柄缩放、框选多选、双击原地改文案。
+  - 批注交互：选中部件或右键画布即可钉入批注针（Pin），悬停预览、点击展开讨论或标记 `resolved`。
+- **右侧栏（检查器）**：
+  - 核心字段置顶：`name`（语义名）、`kind`（控件类型）、`rect`（位置与尺寸）、`layout`（自由/行/列排布）。
+  - 下半区：当前部件的语义 `props`、动态 `states` 列表以及绑定的 `annotations`。
+
+### 5.3 人机协同反馈
+
+- **智能体变更高亮**：当智能体通过 DevTools 新增或修改部件时，画布毫秒级刷新，并在受影响部件外缘显示可识别的变更高亮框与角标（支持一键确认清除高亮）。
+- **共享撤销栈**：智能体每一次事务提交（`tx.apply`）在撤销栈中记为一个原子条目；人类若对智能体的调整不满意，按 `Ctrl+Z` / `Cmd+Z` 即可一键回退，无需在对话里反复纠偏。
+
+## 6. 智能体交互平面（DevTools 协议规格）
+
+### 6.1 连接与运行模式
+
+- **联机模式（Live Bridge）**：`mygo` GUI 启动时自动在本地监听回环端口（`127.0.0.1` 或 Unix Socket / Windows Named Pipe），并在工作目录或用户运行时目录写入连接发现信息，智能体可实时读取并驱动当前打开的画布。
+- **无头模式（Headless CLI）**：当 GUI 未启动时，CLI 可直接对磁盘上的原型文件执行 `tree`、`inspect`、`patch` 等操作，适合纯终端自动化工作流。
+- **双入口适配**：底层统一为 JSON-RPC 2.0 协议，向上薄封装出 **CLI 命令（`wf` / `wishframe`）** 与 **MCP Server**，兼容任意终端 Coding Agent。
+
+### 6.2 核心读取原语（Context-Efficient Read）
+
+读取接口的核心设计目标是**高信噪比、低 token 消耗**，避免把冗长坐标和默认属性倾倒进上下文：
+
+| 指令 / 方法 | 作用 | 返回要点 |
+| :--- | :--- | :--- |
+| `doc.summary` | 获取文档全局概览 | `revision`、页面清单、视口大小、外部 `design_refs`、未解决批注数 |
+| `page.tree` | 导出页面精简语义树 | 节点 `id`、`name`、`kind`、层级嵌套、简略位置与**自动派生的相对方位标签**（如 `top-left`、`center-left`、`bottom-bar`）、批注计数 |
+| `node.inspect` | 检查单个部件详情 | 支持按 `name` 或 `id` 查询；返回完整 `rect`、计算后布局盒、父子关系、`props`、`states` 与全部关联批注 |
+| `doc.diff` | 读取增量变更（高频） | 传入 `since_revision`，返回自上次读取以来人类的移动、缩放、重命名、增删节点与批注更新 |
+| `page.snapshot` | 按需导出线框截图 | 仅在智能体需要视觉核对整体密度或重叠问题时调用，输出轻量 PNG |
+
+### 6.3 核心写入原语（Transactional Write）
+
+所有修改通过 `tx.apply` 提交一个带 `summary`（操作摘要，显示在 GUI 撤销历史中）的事务数组，整批原子生效或失败回滚：
+
+- `add_node`：在指定父容器下创建语义部件（指定 `name`、`kind`、`rect`、`props`）。
+- `move_resize`：调整部件几何位置或尺寸。
+- `rename`：修改部件语义名。
+- `update_props`：更新控件文案、列表项、表格列头或布局参数。
+- `reparent`：调整部件在层级树中的归属与顺序。
+- `delete_node`：删除部件及其子树。
+- `set_state`：创建、切换或修改动态面板状态。
+- `add_annotation` / `resolve_annotation`：由智能体写入疑问/实现说明，或标记人类批注已落实。
+
+## 7. 典型人机协作工作流
+
+### 7.1 人类搭骨架 → 智能体落地实现
+1. 人类在 Wishframe 中拖出页面布局，为关键区域命名（如 `filter_bar`、`result_table`），并在部件上钉入交互与约束批注。
+2. 智能体调用 `page.tree` 与 `doc.summary` 获取整体结构，按需 `node.inspect` 细查关键部件，结合外部 `design.md` 直接生成或修改项目代码。
+
+### 7.2 智能体起草初版 → 人类拖拽微调 → 智能体吸收 Diff
+1. 人类口述功能需求，智能体通过 `tx.apply` 在画布上搭出多状态初版线框图。
+2. 人类在 `mygo` GUI 中直接把不顺手的部件拖到理想位置、重命名局部区域、补充两条批注。
+3. 智能体调用 `doc.diff(since_revision)` 精准获知人类改动，无需重新理解整张图，直接据此推进实现。
+
+### 7.3 与外部视觉流程的协作边界
+- 全局风格、字体、配色、圆角与间距体系由独立文档（如 `design.md`）维护，在 Wishframe 文档元信息中登记路径。
+- 特定模块的精细视觉稿由外部位图渲染流程产出，在 Wishframe 中通过 `placeholder` 节点的 `ref` 或 `design_ref` 批注建立双向指向。
+
+## 8. 里程碑规划（Roadmap）
+
+| 阶段 | 目标范围 | 验收标准 |
+| :--- | :--- | :--- |
+| M0：文档内核与命令总线 | 定义 Go 数据结构、语义树操作、Command Bus、Undo 栈、Diff 引擎与 Storage 抽象 | 纯 Go 单元测试覆盖所有原子操作、回滚与 diff 准确性，通过 `go test -race ./...` |
+| M1：`mygo` 线框画布 MVP | 三栏工作区、基础控件渲染、拖拽/缩放/吸附、部件命名、批注钉、JSON 本地读写 | 人类可在 2 分钟内独立画出一套带命名与批注的桌面端线框图并保存重开 |
+| M2：DevTools 协议与 CLI | 本地 Bridge、CLI（`summary / tree / inspect / diff / patch`）、GUI 实时热更新与变更高亮 | 终端 Agent 可读取人类画布并实时回写节点，人类在 GUI 按 `Ctrl+Z` 可撤回 Agent 修改 |
+| M3：状态机、布局与生态完善 | 动态面板 States、Row/Column 自动布局、MCP Server 封装、最终确定 ZIP/JSON 打包格式 | 跑通多状态原型与外部 Coding Agent 的完整闭环 |
+
+## 9. 待决事项（Open Questions）
+
+以下细节留待后续讨论逐步定案，不阻塞 M0 启动：
+
+1. **存储打包最终形态**：默认采用单文件 JSON，还是默认采用标准 ZIP 多层级 JSON 包（或提供双向导出/目录模式）？
+2. **页面跳转连线（Flow）优先级**：是否需要在 M2/M3 中支持 Axure 式的按钮点击跳转页面/切换状态连线，还是前期仅靠批注表达即可？
+3. **语义名约束策略**：同页面内部件 `name` 是否强制唯一（自动加后缀如 `button_2`），还是允许重名并在协议层通过路径/ID 消歧？
+4. **快照渲染方式**：`page.snapshot` 是复用 `mygo` 离屏渲染，还是由纯 Go 2D 光栅器按线框规则独立绘制（以便无头 CLI 模式也能出图）？
