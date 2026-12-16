@@ -387,7 +387,7 @@ func TestOpErrorCases(t *testing.T) {
 		{"resize negative", Op{Type: OpMoveResize, NodeID: "n_tb", Rect: &document.Rect{W: -1}}, "negative size"},
 		{"resize unknown node", Op{Type: OpMoveResize, NodeID: "n_nope", Rect: &document.Rect{W: 1}}, "unknown node"},
 		{"rename empty", Op{Type: OpRename, NodeID: "n_tb", Name: "  "}, "requires name"},
-		{"props empty", Op{Type: OpUpdateProps, NodeID: "n_tb"}, "requires props or layout"},
+		{"props empty", Op{Type: OpUpdateProps, NodeID: "n_tb"}, "requires props, layout or placement"},
 		{"props bad layout", Op{Type: OpUpdateProps, NodeID: "n_tb", Layout: &document.Layout{Mode: "absolute"}}, "invalid layout mode"},
 		{"reparent self", Op{Type: OpReparent, NodeID: "n_tb", ParentID: "n_tb"}, "onto itself"},
 		{"reparent cycle", Op{Type: OpReparent, NodeID: "n_root", ParentID: "n_tb"}, "cycle"},
@@ -848,3 +848,175 @@ func names(nodes []*document.Node) []string {
 	}
 	return out
 }
+
+// ── M4：placement ───────────────────────────────────────────────────────────
+
+func TestUpdatePropsPlacementRoundTrip(t *testing.T) {
+	bus := newTestBus(t)
+	page, _ := bus.Document().FindPage("p_main")
+	node, ok := page.FindNodeByName("sidebar_tree")
+	if !ok {
+		t.Fatal("fixture node missing")
+	}
+
+	pl := &document.PlacementSpec{
+		Position: document.PlacementOverlay,
+		Anchor:   document.AnchorBottomCenter,
+		WMode:    document.SizePercent, WPct: f64(80),
+		HMode:   document.SizeFixed,
+		OffsetY: -16,
+	}
+	ev, err := bus.Apply(Transaction{
+		Author: document.AuthorHuman, Summary: "dock the tree",
+		Ops: []Op{{Type: OpUpdateProps, PageID: "p_main", NodeID: node.ID, Placement: pl}},
+	})
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if len(ev.Diff.ChangedNodes) != 1 || !ev.Diff.ChangedNodes[0].PlacementChanged {
+		t.Fatalf("diff = %+v, want a placement change", ev.Diff.ChangedNodes)
+	}
+
+	// 总线持有自己的深拷贝：改调用方的 pl 不影响文档。
+	*pl.WPct = 5
+	page, _ = bus.Document().FindPage("p_main")
+	got, _ := page.FindNode(node.ID)
+	if got.Placement == nil || *got.Placement.WPct != 80 || got.Placement.Anchor != document.AnchorBottomCenter {
+		t.Fatalf("placement = %+v", got.Placement)
+	}
+
+	// 撤销后回到没有 placement 的状态；重做再回来。
+	if _, err := bus.Undo(); err != nil {
+		t.Fatal(err)
+	}
+	page, _ = bus.Document().FindPage("p_main")
+	got, _ = page.FindNode(node.ID)
+	if got.Placement != nil {
+		t.Fatalf("undo left a placement: %+v", got.Placement)
+	}
+	if _, err := bus.Redo(); err != nil {
+		t.Fatal(err)
+	}
+	page, _ = bus.Document().FindPage("p_main")
+	got, _ = page.FindNode(node.ID)
+	if got.Placement == nil || *got.Placement.WPct != 80 {
+		t.Fatalf("redo lost the placement: %+v", got.Placement)
+	}
+}
+
+func TestUpdatePropsClearPlacement(t *testing.T) {
+	bus := newTestBus(t)
+	page, _ := bus.Document().FindPage("p_main")
+	node, _ := page.FindNodeByName("sidebar_tree")
+
+	if _, err := bus.Apply(Transaction{
+		Author: document.AuthorHuman, Summary: "set placement",
+		Ops: []Op{{Type: OpUpdateProps, PageID: "p_main", NodeID: node.ID,
+			Placement: &document.PlacementSpec{Anchor: document.AnchorCenter}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bus.Apply(Transaction{
+		Author: document.AuthorHuman, Summary: "clear placement",
+		Ops: []Op{{Type: OpUpdateProps, PageID: "p_main", NodeID: node.ID, ClearPlacement: true}},
+	}); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+	page, _ = bus.Document().FindPage("p_main")
+	got, _ := page.FindNode(node.ID)
+	if got.Placement != nil {
+		t.Fatalf("placement not cleared: %+v", got.Placement)
+	}
+
+	// 同时给出 clear 与 placement：以 placement 为准。
+	if _, err := bus.Apply(Transaction{
+		Author: document.AuthorHuman, Summary: "set again",
+		Ops: []Op{{Type: OpUpdateProps, PageID: "p_main", NodeID: node.ID,
+			ClearPlacement: true,
+			Placement:      &document.PlacementSpec{Position: document.PlacementOverlay}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	page, _ = bus.Document().FindPage("p_main")
+	got, _ = page.FindNode(node.ID)
+	if got.Placement == nil || got.Placement.Position != document.PlacementOverlay {
+		t.Fatalf("placement = %+v", got.Placement)
+	}
+}
+
+func TestAddNodeWithPlacement(t *testing.T) {
+	bus := newTestBus(t)
+	ev, err := bus.Apply(Transaction{
+		Author: document.AuthorAgent, Summary: "add a dock",
+		Ops: []Op{{
+			Type: OpAddNode, PageID: "p_main",
+			Node: &document.Node{Name: "dock", Kind: document.KindCard,
+				Rect: document.Rect{W: 200, H: 40}},
+			Placement: &document.PlacementSpec{
+				Position: document.PlacementOverlay,
+				Anchor:   document.AnchorBottomCenter,
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	if len(ev.ChangedNodeIDs) != 1 {
+		t.Fatalf("changed = %v", ev.ChangedNodeIDs)
+	}
+	page, _ := bus.Document().FindPage("p_main")
+	added, ok := page.FindNode(ev.ChangedNodeIDs[0])
+	if !ok {
+		t.Fatal("added node missing")
+	}
+	if added.Placement == nil || added.Placement.Anchor != document.AnchorBottomCenter {
+		t.Fatalf("placement = %+v", added.Placement)
+	}
+}
+
+func TestPlacementBatchRollsBack(t *testing.T) {
+	bus := newTestBus(t)
+	page, _ := bus.Document().FindPage("p_main")
+	node, _ := page.FindNodeByName("sidebar_tree")
+	beforeRev := bus.Revision()
+
+	// 第二个 op 撞名失败：整批回滚，placement 也不能落地。
+	_, err := bus.Apply(Transaction{
+		Author: document.AuthorHuman, Summary: "doomed",
+		Ops: []Op{
+			{Type: OpUpdateProps, PageID: "p_main", NodeID: node.ID,
+				Placement: &document.PlacementSpec{Anchor: document.AnchorCenter}},
+			{Type: OpRename, PageID: "p_main", NodeID: node.ID, Name: "top_toolbar"},
+		},
+	})
+	if err == nil {
+		t.Fatal("expected a rollback")
+	}
+	if bus.Revision() != beforeRev {
+		t.Fatalf("revision moved to %d", bus.Revision())
+	}
+	after, _ := bus.Document().FindPage("p_main")
+	n, _ := after.FindNode(node.ID)
+	if n.Placement != nil {
+		t.Fatalf("placement applied despite rollback: %+v", n.Placement)
+	}
+}
+
+func TestUpdatePropsRequiresSomething(t *testing.T) {
+	bus := newTestBus(t)
+	page, _ := bus.Document().FindPage("p_main")
+	node, _ := page.FindNodeByName("sidebar_tree")
+	_, err := bus.Apply(Transaction{
+		Author: document.AuthorHuman, Summary: "nothing",
+		Ops: []Op{{Type: OpUpdateProps, PageID: "p_main", NodeID: node.ID}},
+	})
+	if err == nil {
+		t.Fatal("an empty update_props must fail")
+	}
+	if !strings.Contains(err.Error(), "props, layout or placement") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+// f64 返回指针，便于构造 PlacementSpec 的百分比字段。
+func f64(v float64) *float64 { return &v }

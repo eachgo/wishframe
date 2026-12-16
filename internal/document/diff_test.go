@@ -278,3 +278,82 @@ func TestDiffLayoutChange(t *testing.T) {
 		t.Fatalf("layout change not detected: %+v", nd)
 	}
 }
+
+// ── M4：placement 与 layout v2 字段纳入变更检测 ──────────────────────────────
+
+func TestDiffTracksPlacementAndLayoutV2(t *testing.T) {
+	before := diffFixture(t)
+
+	after := before.Clone()
+	after.Revision = before.Revision + 1
+	page, _ := after.FindPage("p_main")
+	root := page.Root
+	root.Layout = &Layout{Mode: LayoutRow, Justify: JustifySpaceBetween, Clip: true}
+	node, ok := page.FindNodeByName("sidebar_tree")
+	if !ok {
+		t.Fatal("fixture node missing")
+	}
+	node.Placement = &PlacementSpec{
+		Position: PlacementOverlay, Anchor: AnchorCenterRight,
+		WMode: SizePercent, WPct: f64(120), OffsetX: 12,
+	}
+
+	d := Diff(before, after)
+
+	var rootDiff *NodeDiff
+	var nodeDiff *NodeDiff
+	for i := range d.ChangedNodes {
+		switch d.ChangedNodes[i].ID {
+		case root.ID:
+			rootDiff = &d.ChangedNodes[i]
+		case node.ID:
+			nodeDiff = &d.ChangedNodes[i]
+		}
+	}
+	if rootDiff == nil {
+		t.Fatalf("root layout change missing from the diff: %+v", d.ChangedNodes)
+	}
+	if !rootDiff.LayoutChanged {
+		t.Fatal("layout change not flagged")
+	}
+	if rootDiff.Layout == nil || rootDiff.Layout.Justify != JustifySpaceBetween || !rootDiff.Layout.Clip {
+		t.Fatalf("layout after = %+v", rootDiff.Layout)
+	}
+	// 夹具里的根节点原本没有 layout，因此变更前应当为空。
+	if rootDiff.BeforeLayout != nil {
+		t.Fatalf("layout before = %+v, want nil", rootDiff.BeforeLayout)
+	}
+
+	if nodeDiff == nil {
+		t.Fatalf("placement change missing from the diff: %+v", d.ChangedNodes)
+	}
+	if !nodeDiff.PlacementChanged {
+		t.Fatal("placement change not flagged")
+	}
+	if nodeDiff.Placement == nil || *nodeDiff.Placement.WPct != 120 {
+		t.Fatalf("placement after = %+v", nodeDiff.Placement)
+	}
+	if nodeDiff.BeforePlacement != nil {
+		t.Fatalf("placement before = %+v, want nil", nodeDiff.BeforePlacement)
+	}
+
+	// 把 placement 撤掉也算一次变更。
+	back := after.Clone()
+	back.Revision++
+	page2, _ := back.FindPage("p_main")
+	n2, _ := page2.FindNode(node.ID)
+	n2.Placement = nil
+	d2 := Diff(after, back)
+	found := false
+	for _, nd := range d2.ChangedNodes {
+		if nd.ID == node.ID {
+			found = true
+			if !nd.PlacementChanged || nd.Placement != nil {
+				t.Fatalf("clearing placement = %+v", nd)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("clearing the placement was not reported")
+	}
+}

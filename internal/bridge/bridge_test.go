@@ -939,3 +939,146 @@ func TestInspectReportsComputedRect(t *testing.T) {
 		}
 	}
 }
+
+// ── M4：placement 与基于计算坐标的方位标签 ──────────────────────────────────
+
+func TestInspectReportsPlacement(t *testing.T) {
+	doc := fixtureDoc(t)
+	tree, ok := doc.Pages[0].FindNode("n_tree")
+	if !ok {
+		t.Fatal("fixture node missing")
+	}
+	tree.Placement = &document.PlacementSpec{
+		Position: document.PlacementOverlay,
+		Anchor:   document.AnchorBottomCenter,
+		WMode:    document.SizePercent, WPct: f64(80),
+		OffsetY: -12,
+	}
+	b := &stubBackend{bus: command.NewBus(doc), store: storage.NewJSONFileStore()}
+	h := NewHandler(b)
+
+	_, raw := rpc(t, h, MethodInspect, InspectParams{Target: "sidebar_tree"})
+	var got InspectResult
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Placement == nil {
+		t.Fatal("inspect did not report the placement")
+	}
+	if got.Placement.Anchor != document.AnchorBottomCenter || *got.Placement.WPct != 80 ||
+		got.Placement.OffsetY != -12 {
+		t.Fatalf("placement = %+v", got.Placement)
+	}
+	// 相对父容器的锚点定位改变了实际落点，因此必须给出 computed_rect。
+	if got.ComputedRect == nil {
+		t.Fatal("computed_rect missing for an overlay node")
+	}
+	// 宽 80%×1280 = 1024 居中于 (0,44,1280,712)；底部对齐再上移 12。
+	if !got.ComputedRect.Equal(document.Rect{X: 128, Y: 32, W: 1024, H: 712}) {
+		t.Fatalf("computed_rect = %+v", *got.ComputedRect)
+	}
+
+	// 没有 placement 的节点不出现该字段。
+	if resp := h.Handle(mkRequest(t, MethodInspect, InspectParams{Target: "top_toolbar"})); resp.Error != nil {
+		t.Fatal(resp.Error)
+	} else {
+		raw, _ := json.Marshal(resp.Result)
+		var plain InspectResult
+		if err := json.Unmarshal(raw, &plain); err != nil {
+			t.Fatal(err)
+		}
+		if plain.Placement != nil {
+			t.Fatalf("unexpected placement %+v", plain.Placement)
+		}
+	}
+}
+
+func TestTreeHintsUseComputedLayout(t *testing.T) {
+	doc := fixtureDoc(t)
+	// 根节点切成 row：两个子节点会分别落到左上与右上，声明的 rect 与此不符。
+	root := doc.Pages[0].Root
+	root.Layout = &document.Layout{
+		Mode: document.LayoutRow, Padding: 50, Justify: document.JustifySpaceBetween,
+	}
+	// 让两个子节点都是 200x80，避免工具栏/分栏的超宽尺寸影响方位判定。
+	root.Children[0].Rect = document.Rect{X: 0, Y: 0, W: 200, H: 80}
+	root.Children[1].Rect = document.Rect{X: 200, Y: 200, W: 200, H: 80}
+
+	b := &stubBackend{bus: command.NewBus(doc), store: storage.NewJSONFileStore()}
+	h := NewHandler(b)
+
+	_, raw := rpc(t, h, MethodTree, nil)
+	var tree document.TreeNode
+	if err := json.Unmarshal(raw, &tree); err != nil {
+		t.Fatal(err)
+	}
+	if len(tree.Children) != 2 {
+		t.Fatalf("children = %d", len(tree.Children))
+	}
+	// 计算后：第一个在 (50,50)，第二个贴在右侧 → top-left / top-right。
+	if tree.Children[0].SpatialHint != document.SpatialTopLeft {
+		t.Fatalf("first hint = %q, want %q (computed 50,50)",
+			tree.Children[0].SpatialHint, document.SpatialTopLeft)
+	}
+	if tree.Children[1].SpatialHint != document.SpatialTopRight {
+		t.Fatalf("second hint = %q, want %q (computed right edge)",
+			tree.Children[1].SpatialHint, document.SpatialTopRight)
+	}
+	// rect 仍然是声明的几何，不被计算覆盖。
+	if tree.Children[1].Rect.X != 200 {
+		t.Fatalf("declared rect changed: %+v", tree.Children[1].Rect)
+	}
+}
+
+func TestApplyPlacementOverRPC(t *testing.T) {
+	b := newTestBackend(t)
+	h := NewHandler(b)
+
+	// 通过 tx.apply 给节点加一个 overlay 定位。
+	set := document.PlacementSpec{
+		Position: document.PlacementOverlay,
+		Anchor:   document.AnchorBottomRight,
+		WMode:    document.SizePercent, WPct: f64(30), OffsetX: -8, OffsetY: -8,
+	}
+	_, raw := rpc(t, h, MethodApply, ApplyParams{
+		Summary: "dock the tree",
+		Ops: []command.Op{{
+			Type: command.OpUpdateProps, PageID: "p_main", NodeID: "n_tree", Placement: &set,
+		}},
+	})
+	var ev command.Event
+	if err := json.Unmarshal(raw, &ev); err != nil {
+		t.Fatal(err)
+	}
+	if len(ev.Diff.ChangedNodes) != 1 || !ev.Diff.ChangedNodes[0].PlacementChanged {
+		t.Fatalf("diff = %+v", ev.Diff.ChangedNodes)
+	}
+
+	_, raw = rpc(t, h, MethodInspect, InspectParams{Target: "n_tree"})
+	var got InspectResult
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Placement == nil || got.Placement.Anchor != document.AnchorBottomRight {
+		t.Fatalf("placement = %+v", got.Placement)
+	}
+
+	// clear_placement 把定位撤掉。
+	rpc(t, h, MethodApply, ApplyParams{
+		Summary: "undock",
+		Ops: []command.Op{{
+			Type: command.OpUpdateProps, PageID: "p_main", NodeID: "n_tree", ClearPlacement: true,
+		}},
+	})
+	_, raw = rpc(t, h, MethodInspect, InspectParams{Target: "n_tree"})
+	var cleared InspectResult
+	if err := json.Unmarshal(raw, &cleared); err != nil {
+		t.Fatal(err)
+	}
+	if cleared.Placement != nil {
+		t.Fatalf("placement not cleared: %+v", cleared.Placement)
+	}
+}
+
+// f64 返回指针，便于构造 PlacementSpec 的百分比字段。
+func f64(v float64) *float64 { return &v }

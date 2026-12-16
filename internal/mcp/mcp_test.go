@@ -618,3 +618,116 @@ func TestCancelledContext(t *testing.T) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 }
+
+// ── M4：placement 与新的 layout 字段 ────────────────────────────────────────
+
+// TestPatchPlacementAndInspectIt 智能体能通过 MCP 给节点加定位，再把它读回来。
+func TestPatchPlacementAndInspectIt(t *testing.T) {
+	backend := newTestBackend(t, t.TempDir())
+	h := newHarness(t, Config{Caller: handlerCaller{h: bridge.NewHandler(backend)}})
+
+	ops := []map[string]any{{
+		"type": "update_props", "page_id": "p_main", "node_id": "n_tree",
+		"placement": map[string]any{
+			"position": "overlay",
+			"anchor":   "bottom-center",
+			"w_mode":   "percent",
+			"w_pct":    80,
+			"offset_y": -12,
+		},
+	}}
+	res := h.callTool(1, ToolPatch, map[string]any{"summary": "dock the tree", "ops": ops})
+	if res.IsError {
+		t.Fatalf("patch = %s", res.text(t))
+	}
+
+	res = h.callTool(2, ToolInspect, map[string]any{"target": "sidebar_tree"})
+	if res.IsError {
+		t.Fatalf("inspect = %s", res.text(t))
+	}
+	var got bridge.InspectResult
+	if err := json.Unmarshal([]byte(res.text(t)), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Placement == nil {
+		t.Fatal("inspect did not return the placement")
+	}
+	if got.Placement.Anchor != document.AnchorBottomCenter || got.Placement.OffsetY != -12 {
+		t.Fatalf("placement = %+v", got.Placement)
+	}
+	if got.ComputedRect == nil {
+		t.Fatal("computed_rect missing for the overlay node")
+	}
+
+	// layout v2 字段同样可写。
+	layoutOps := []map[string]any{{
+		"type": "update_props", "page_id": "p_main", "node_id": "n_root",
+		"layout": map[string]any{
+			"mode": "row", "gap": 8, "justify": "space-between",
+			"align": "stretch", "clip": true,
+		},
+	}}
+	if res := h.callTool(3, ToolPatch, map[string]any{"summary": "row it", "ops": layoutOps}); res.IsError {
+		t.Fatalf("layout patch = %s", res.text(t))
+	}
+	page, _ := backend.bus.Document().FindPage("p_main")
+	if page.Root.Layout == nil ||
+		page.Root.Layout.Justify != document.JustifySpaceBetween ||
+		page.Root.Layout.Align != document.AlignStretch || !page.Root.Layout.Clip {
+		t.Fatalf("layout = %+v", page.Root.Layout)
+	}
+
+	// clear_placement 把定位撤掉。
+	if res := h.callTool(4, ToolPatch, map[string]any{
+		"summary": "undock",
+		"ops": []map[string]any{{
+			"type": "update_props", "page_id": "p_main", "node_id": "n_tree",
+			"clear_placement": true,
+		}},
+	}); res.IsError {
+		t.Fatalf("clear = %s", res.text(t))
+	}
+	node, _ := backend.bus.Document().FindPage("p_main")
+	n, _ := node.FindNode("n_tree")
+	if n.Placement != nil {
+		t.Fatalf("placement not cleared: %+v", n.Placement)
+	}
+}
+
+// TestNewKindsThroughMCP 三个新控件都能被创建，而且 schema 里写清了枚举。
+func TestNewKindsThroughMCP(t *testing.T) {
+	backend := newTestBackend(t, t.TempDir())
+	h := newHarness(t, Config{Caller: handlerCaller{h: bridge.NewHandler(backend)}})
+
+	for i, kind := range []string{"card", "segmented", "slider"} {
+		ops := []map[string]any{{
+			"type": "add_node", "page_id": "p_main",
+			"node": map[string]any{
+				"name": "new_" + kind, "kind": kind,
+				"rect": map[string]any{"x": 10, "y": 10, "w": 200, "h": 60},
+			},
+		}}
+		if res := h.callTool(10+i, ToolPatch, map[string]any{"summary": "add " + kind, "ops": ops}); res.IsError {
+			t.Fatalf("add %s = %s", kind, res.text(t))
+		}
+	}
+
+	// tools/list 的 patch schema 要能让模型发现 placement 与新控件。
+	h.send(20, "tools/list", nil)
+	var list listToolsResult
+	if err := json.Unmarshal(h.recv().Result, &list); err != nil {
+		t.Fatal(err)
+	}
+	var patch Tool
+	for _, tool := range list.Tools {
+		if tool.Name == ToolPatch {
+			patch = tool
+		}
+	}
+	schema := string(patch.InputSchema)
+	for _, want := range []string{"placement", "clear_placement", "segmented", "slider", "card", "justify", "clip", "anchor"} {
+		if !strings.Contains(schema, want) {
+			t.Fatalf("patch schema does not mention %q", want)
+		}
+	}
+}

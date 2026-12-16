@@ -778,3 +778,50 @@ func TestHeadlessOpensArchive(t *testing.T) {
 		t.Fatalf("revision = %d, want 4", reloaded.Revision)
 	}
 }
+
+// ── M4：placement 与新的布局字段经由 CLI ────────────────────────────────────
+
+func TestCLIPatchPlacementAndReadBack(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFixture(t, dir)
+
+	ops := `[{"type":"update_props","page_id":"p_main","node_id":"n_tree",` +
+		`"placement":{"position":"overlay","anchor":"bottom-center","w_mode":"percent","w_pct":80,"offset_y":-12}}]`
+	code, out, errOut := run(t, ops, "--file", path, "--headless", "patch", "--summary", "dock the tree")
+	if code != ExitOK {
+		t.Fatalf("patch code = %d err = %q", code, errOut)
+	}
+	var ev command.Event
+	if err := json.Unmarshal([]byte(out), &ev); err != nil {
+		t.Fatal(err)
+	}
+	if len(ev.Diff.ChangedNodes) != 1 || !ev.Diff.ChangedNodes[0].PlacementChanged {
+		t.Fatalf("changed = %+v", ev.Diff.ChangedNodes)
+	}
+
+	code, out, errOut = run(t, "", "--file", path, "--headless", "inspect", "n_tree")
+	if code != ExitOK {
+		t.Fatalf("inspect code = %d err = %q", code, errOut)
+	}
+	ins := decodeJSON[bridge.InspectResult](t, out)
+	if ins.Placement == nil || ins.Placement.Anchor != document.AnchorBottomCenter {
+		t.Fatalf("placement = %+v", ins.Placement)
+	}
+	if ins.ComputedRect == nil {
+		t.Fatal("computed_rect missing after placement")
+	}
+
+	// 清空定位，落盘后也要保持一致。
+	clear := `[{"type":"update_props","page_id":"p_main","node_id":"n_tree","clear_placement":true}]`
+	if code, _, errOut := run(t, clear, "--file", path, "--headless", "patch", "--summary", "undock"); code != ExitOK {
+		t.Fatalf("clear code = %d err = %q", code, errOut)
+	}
+	reloaded, err := storage.NewJSONFileStore().Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, _ := reloaded.FindNodeByID("p_main", "n_tree")
+	if node.Placement != nil {
+		t.Fatalf("placement persisted: %+v", node.Placement)
+	}
+}

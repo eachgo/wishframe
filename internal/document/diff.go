@@ -7,30 +7,33 @@ import (
 // NodeDiff 描述单个节点在一次修订之间的变化。新增/删除的节点只填
 // 当前（或删除前）快照字段；被修改的节点成对给出前后值。
 type NodeDiff struct {
-	ID             string      `json:"id"`
-	Name           string      `json:"name"`
-	PageID         string      `json:"page_id"`
-	Kind           NodeKind    `json:"kind"`
-	ParentID       string      `json:"parent_id,omitempty"`
-	BeforeName     string      `json:"before_name,omitempty"`
-	BeforeParentID string      `json:"before_parent_id,omitempty"`
-	Rect           *Rect       `json:"rect,omitempty"`
-	BeforeRect     *Rect       `json:"before_rect,omitempty"`
-	Props          *NodeProps  `json:"props,omitempty"`
-	BeforeProps    *NodeProps  `json:"before_props,omitempty"`
-	Layout         *Layout     `json:"layout,omitempty"`
-	BeforeLayout   *Layout     `json:"before_layout,omitempty"`
-	States         []NodeState `json:"states,omitempty"`
-	BeforeStates   []NodeState `json:"before_states,omitempty"`
-	ActiveState    string      `json:"active_state,omitempty"`
+	ID              string         `json:"id"`
+	Name            string         `json:"name"`
+	PageID          string         `json:"page_id"`
+	Kind            NodeKind       `json:"kind"`
+	ParentID        string         `json:"parent_id,omitempty"`
+	BeforeName      string         `json:"before_name,omitempty"`
+	BeforeParentID  string         `json:"before_parent_id,omitempty"`
+	Rect            *Rect          `json:"rect,omitempty"`
+	BeforeRect      *Rect          `json:"before_rect,omitempty"`
+	Props           *NodeProps     `json:"props,omitempty"`
+	BeforeProps     *NodeProps     `json:"before_props,omitempty"`
+	Layout          *Layout        `json:"layout,omitempty"`
+	BeforeLayout    *Layout        `json:"before_layout,omitempty"`
+	Placement       *PlacementSpec `json:"placement,omitempty"`
+	BeforePlacement *PlacementSpec `json:"before_placement,omitempty"`
+	States          []NodeState    `json:"states,omitempty"`
+	BeforeStates    []NodeState    `json:"before_states,omitempty"`
+	ActiveState     string         `json:"active_state,omitempty"`
 
-	Renamed       bool `json:"renamed,omitempty"`
-	Moved         bool `json:"moved,omitempty"`
-	Resized       bool `json:"resized,omitempty"`
-	Reparented    bool `json:"reparented,omitempty"`
-	PropsChanged  bool `json:"props_changed,omitempty"`
-	LayoutChanged bool `json:"layout_changed,omitempty"`
-	StatesChanged bool `json:"states_changed,omitempty"`
+	Renamed          bool `json:"renamed,omitempty"`
+	Moved            bool `json:"moved,omitempty"`
+	Resized          bool `json:"resized,omitempty"`
+	Reparented       bool `json:"reparented,omitempty"`
+	PropsChanged     bool `json:"props_changed,omitempty"`
+	LayoutChanged    bool `json:"layout_changed,omitempty"`
+	PlacementChanged bool `json:"placement_changed,omitempty"`
+	StatesChanged    bool `json:"states_changed,omitempty"`
 }
 
 // AnnotationDiff 描述单条批注的新增、删除或状态/正文变化。
@@ -162,14 +165,16 @@ func Diff(before, after *Document) DocumentDiff {
 func newNodeDiff(entry indexedNode) NodeDiff {
 	rect := entry.node.Rect
 	return NodeDiff{
-		ID:       entry.node.ID,
-		Name:     entry.node.Name,
-		PageID:   entry.pageID,
-		Kind:     entry.node.Kind,
-		ParentID: entry.parentID,
-		Rect:     &rect,
-		Props:    entry.node.Props.Clone(),
-		States:   cloneStates(entry.node.States),
+		ID:        entry.node.ID,
+		Name:      entry.node.Name,
+		PageID:    entry.pageID,
+		Kind:      entry.node.Kind,
+		ParentID:  entry.parentID,
+		Rect:      &rect,
+		Props:     entry.node.Props.Clone(),
+		Layout:    entry.node.Layout.Clone(),
+		Placement: entry.node.Placement.Clone(),
+		States:    cloneStates(entry.node.States),
 	}
 }
 
@@ -214,6 +219,11 @@ func diffNode(before, after indexedNode) (NodeDiff, bool) {
 		nd.BeforeLayout = before.node.Layout.Clone()
 		nd.Layout = after.node.Layout.Clone()
 	}
+	if !reflect.DeepEqual(before.node.Placement, after.node.Placement) {
+		nd.PlacementChanged = true
+		nd.BeforePlacement = before.node.Placement.Clone()
+		nd.Placement = after.node.Placement.Clone()
+	}
 	if !reflect.DeepEqual(before.node.States, after.node.States) ||
 		before.node.ActiveState != after.node.ActiveState {
 		nd.StatesChanged = true
@@ -222,7 +232,7 @@ func diffNode(before, after indexedNode) (NodeDiff, bool) {
 	}
 
 	changed := !sameKind || nd.Renamed || nd.Reparented || nd.Moved || nd.Resized ||
-		nd.PropsChanged || nd.LayoutChanged || nd.StatesChanged
+		nd.PropsChanged || nd.LayoutChanged || nd.PlacementChanged || nd.StatesChanged
 	return nd, changed
 }
 

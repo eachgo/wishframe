@@ -175,12 +175,17 @@ type TreeNode struct {
 }
 
 // BuildPageTree 把页面渲染成带方位标签的精简语义树。
+//
+// 方位标签基于自动布局（含百分比/锚点定位）的计算结果，因此 row/column/grid
+// 或 overlay 子节点的"top-left / bottom-bar"描述与画布上看到的位置一致；
+// rect 字段仍然是声明的几何，缺省时与计算结果相同。
 // 批注计数统计所有绑定到该节点的批注（含已 resolved）；
 // 未解决数量见 Summary.OpenAnnotationCount。
 func BuildPageTree(page *Page, anns []Annotation) TreeNode {
 	if page == nil {
 		return TreeNode{Kind: KindContainer, SpatialHint: SpatialUnknown}
 	}
+	rects := ComputePageLayout(page)
 	perNode := make(map[string]int, len(anns))
 	for _, a := range anns {
 		if a.Target.NodeID != "" {
@@ -189,12 +194,16 @@ func BuildPageTree(page *Page, anns []Annotation) TreeNode {
 	}
 	var convert func(n *Node) TreeNode
 	convert = func(n *Node) TreeNode {
+		hintRect := n.Rect
+		if computed, ok := rects[n.ID]; ok {
+			hintRect = computed
+		}
 		tn := TreeNode{
 			ID:              n.ID,
 			Name:            n.Name,
 			Kind:            n.Kind,
 			Rect:            n.Rect,
-			SpatialHint:     SpatialHint(n.Rect, page.Viewport),
+			SpatialHint:     SpatialHint(hintRect, page.Viewport),
 			AnnotationCount: perNode[n.ID],
 		}
 		if len(n.Children) > 0 {

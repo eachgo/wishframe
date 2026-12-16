@@ -171,10 +171,13 @@ type InspectResult struct {
 	ParentName  string         `json:"parent_name,omitempty"`
 	SpatialHint string         `json:"spatial_hint"`
 	Node        *document.Node `json:"node"`
-	// ComputedRect 是自动布局（row / column / grid）算出来的实际矩形。
-	// 只在它与 node.rect 不同时出现：智能体据此判断"声明的位置"与"最终落点"的差异。
-	ComputedRect *document.Rect        `json:"computed_rect,omitempty"`
-	Annotations  []document.Annotation `json:"annotations,omitempty"`
+	// ComputedRect 是自动布局（row / column / grid 与百分比/锚点定位）算出来的
+	// 实际矩形。只在它与 node.rect 不同时出现：智能体据此判断"声明的位置"
+	// 与"最终落点"的差异。
+	ComputedRect *document.Rect `json:"computed_rect,omitempty"`
+	// Placement 是该部件的定位参数（百分比、锚点、fill 权重等），没有则为 nil。
+	Placement   *document.PlacementSpec `json:"placement,omitempty"`
+	Annotations []document.Annotation   `json:"annotations,omitempty"`
 }
 
 // SaveResult 是 doc.save 的返回体。

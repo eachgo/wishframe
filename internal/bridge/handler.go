@@ -133,10 +133,16 @@ func (h *Handler) inspect(raw json.RawMessage) (any, *RPCError) {
 		NodeID:      node.ID,
 		SpatialHint: document.SpatialHint(node.Rect, page.Viewport),
 		Node:        node,
+		Placement:   node.Placement.Clone(),
 	}
-	// 自动布局容器下的部件"声明位置"与"最终落点"可以不同，把计算结果一并给出。
-	if computed, ok := document.ComputePageLayout(page)[node.ID]; ok && !computed.Equal(node.Rect) {
+	// 自动布局容器下的部件"声明位置"与"最终落点"可以不同，把计算结果一并给出；
+	// 方位标签同样基于实际落点，否则百分比/锚点定位的部件会被描述错。
+	computed, ok := document.ComputePageLayout(page)[node.ID]
+	if ok && !computed.Equal(node.Rect) {
 		out.ComputedRect = &computed
+	}
+	if ok {
+		out.SpatialHint = document.SpatialHint(computed, page.Viewport)
 	}
 	if parent, ok := page.FindParent(node.ID); ok && parent != nil {
 		out.ParentID = parent.ID

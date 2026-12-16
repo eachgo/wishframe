@@ -63,6 +63,12 @@ type Op struct {
 	Props  *document.NodeProps `json:"props,omitempty"`
 	Layout *document.Layout    `json:"layout,omitempty"`
 
+	// add_node / update_props：定位参数。update_props 里 ClearPlacement 为真时
+	// 先清掉现有 Placement，再看 Placement 是否给出新的；两者同时给出时以
+	// Placement 为准（"清空后再设置"是同一个意图的两种写法）。
+	Placement      *document.PlacementSpec `json:"placement,omitempty"`
+	ClearPlacement bool                    `json:"clear_placement,omitempty"`
+
 	// set_state：NodeID 与 PageID 二选一作为宿主。
 	State    *document.NodeState `json:"state,omitempty"`
 	Activate bool                `json:"activate,omitempty"`
@@ -132,6 +138,10 @@ func applyAddNode(doc *document.Document, op Op) error {
 	if !node.Kind.Valid() {
 		return fmt.Errorf("invalid kind %q", node.Kind)
 	}
+	// 允许把定位参数单独挂上来（与写在 node 里等价，便于智能体分开表达）。
+	if op.Placement != nil {
+		node.Placement = op.Placement.Clone()
+	}
 	if node.ID == "" {
 		node.ID = doc.NextNodeID()
 	}
@@ -184,8 +194,8 @@ func applyRename(doc *document.Document, op Op) error {
 }
 
 func applyUpdateProps(doc *document.Document, op Op) error {
-	if op.Props == nil && op.Layout == nil {
-		return errors.New("update_props requires props or layout")
+	if op.Props == nil && op.Layout == nil && op.Placement == nil && !op.ClearPlacement {
+		return errors.New("update_props requires props, layout or placement")
 	}
 	_, node, err := resolveNode(doc, op.PageID, op.NodeID)
 	if err != nil {
@@ -199,6 +209,12 @@ func applyUpdateProps(doc *document.Document, op Op) error {
 	}
 	if op.Props != nil {
 		node.Props = op.Props.Clone()
+	}
+	if op.ClearPlacement {
+		node.Placement = nil
+	}
+	if op.Placement != nil {
+		node.Placement = op.Placement.Clone()
 	}
 	return nil
 }

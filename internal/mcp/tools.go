@@ -59,8 +59,10 @@ func (s *Server) defineTools() []Tool {
 		},
 		{
 			Name: ToolTree,
-			Description: "Export a page's semantic node tree: ids, names, kinds, rects, a derived " +
-				"spatial hint such as top-bar or left-sidebar, and annotation counts.",
+			Description: "Export a page's semantic node tree: ids, names, kinds, declarative rects, " +
+				"a derived spatial hint such as top-bar or left-sidebar (computed from the real " +
+				"layout, so auto-layout and percentage placement are described correctly), and " +
+				"annotation counts.",
 			InputSchema: json.RawMessage(`{
 				"type": "object",
 				"properties": {
@@ -75,8 +77,9 @@ func (s *Server) defineTools() []Tool {
 		},
 		{
 			Name: ToolInspect,
-			Description: "Inspect one node by name or id: full rect, parent, props, states, " +
-				"annotations, and the computed rect when the node sits in an auto-layout container.",
+			Description: "Inspect one node by name or id: full rect, parent, placement, props, " +
+				"states, annotations, plus the computed rect when auto layout or percentage " +
+				"placement puts it somewhere else than its declarative rect.",
 			InputSchema: json.RawMessage(`{
 				"type": "object",
 				"properties": {
@@ -125,8 +128,34 @@ func (s *Server) defineTools() []Tool {
 					},
 					"ops": {
 						"type": "array",
-						"description": "Operations: add_node, move_resize, rename, update_props, reparent, delete_node, set_state, add_annotation, resolve_annotation.",
-						"items": {"type": "object"}
+						"description": "Operations, applied atomically. add_node creates a node (kind: container, split_pane, tabs, modal, card, button, input, textarea, checkbox, toggle, select, segmented, slider, text, toolbar, statusbar, breadcrumb, list, table, tree, placeholder). update_props edits props, layout (mode free/row/column/grid plus gap, padding, align, justify, clip) or placement (position flow/overlay, w_mode/h_mode fixed/fill/percent, w_pct/h_pct, weight, min/max, anchor, x_pct/y_pct, offset_x/offset_y); set clear_placement to true to remove a placement.",
+						"items": {
+							"type": "object",
+							"properties": {
+								"type": {
+									"type": "string",
+									"enum": ["add_node", "move_resize", "rename", "update_props", "reparent", "delete_node", "set_state", "add_annotation", "resolve_annotation"]
+								},
+								"page_id": {"type": "string"},
+								"node_id": {"type": "string"},
+								"parent_id": {"type": "string"},
+								"index": {"type": "integer"},
+								"node": {"type": "object", "description": "The node to add (add_node)."},
+								"rect": {"type": "object", "description": "Declarative geometry {x,y,w,h} (move_resize, add_node)."},
+								"name": {"type": "string", "description": "New semantic name (rename)."},
+								"props": {"type": "object", "description": "NodeProps: label, text, placeholder, items, columns, direction, ratio, active_tab, ref, disabled, checked, shape, icon, arrange, active_index, value, min, max."},
+								"layout": {"type": "object", "description": "Container layout: mode, gap, padding, align (start/center/end/stretch), justify (start/center/end/space-between/space-evenly), clip."},
+								"placement": {"type": "object", "description": "Placement: position (flow/overlay), w_mode/h_mode (fixed/fill/percent), w_pct/h_pct, weight, min_w/min_h/max_w/max_h, anchor (top-left ... bottom-right), x_pct/y_pct, offset_x/offset_y."},
+								"clear_placement": {"type": "boolean"},
+								"state": {"type": "object", "description": "Dynamic state {name, text, visible[]} (set_state)."},
+								"activate": {"type": "boolean"},
+								"remove": {"type": "boolean"},
+								"annotation": {"type": "object", "description": "Annotation {target, author, kind, body, status} (add_annotation)."},
+								"annotation_id": {"type": "string"},
+								"status": {"type": "string", "enum": ["open", "resolved"]}
+							},
+							"required": ["type"]
+						}
 					}
 				},
 				"required": ["summary", "ops"],
