@@ -1,0 +1,889 @@
+package bridge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/eachgo/wishframe/internal/command"
+	"github.com/eachgo/wishframe/internal/document"
+	"github.com/eachgo/wishframe/internal/storage"
+)
+
+// ── 测试夹具 ────────────────────────────────────────────────────────────────
+
+// stubBackend 是 Bridge 的最小后端：一份内存文档 + 真实的 JSON 存储。
+type stubBackend struct {
+	mu    sync.Mutex
+	bus   *command.Bus
+	path  string
+	store storage.Store
+	saves []string
+}
+
+func (b *stubBackend) Bus() *command.Bus { return b.bus }
+
+func (b *stubBackend) FilePath() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.path
+}
+
+func (b *stubBackend) Save(path string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if path == "" {
+		path = b.path
+	}
+	if err := b.store.Save(path, b.bus.Document()); err != nil {
+		return err
+	}
+	b.path = path
+	b.saves = append(b.saves, path)
+	return nil
+}
+
+func (b *stubBackend) saveCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.saves)
+}
+
+// fixtureDoc 构造一份小而有代表性的文档：两页、若干容器与部件、一条批注。
+func fixtureDoc(t *testing.T) *document.Document {
+	t.Helper()
+	doc := document.NewDocument("Bridge Fixture")
+	doc.Pages = []document.Page{
+		{
+			ID: "p_main", Name: "main_window", Viewport: document.Viewport{W: 1280, H: 800},
+			Root: &document.Node{
+				ID: "n_root", Name: "window_root", Kind: document.KindContainer,
+				Rect: document.Rect{W: 1280, H: 800},
+				Children: []*document.Node{
+					{
+						ID: "n_tb", Name: "top_toolbar", Kind: document.KindToolbar,
+						Rect:     document.Rect{X: 0, Y: 0, W: 1280, H: 44},
+						Props:    &document.NodeProps{Items: []string{"Open", "Save"}},
+						Layout:   nil,
+						States:   nil,
+						Children: nil,
+					},
+					{
+						ID: "n_body", Name: "workspace_split", Kind: document.KindSplitPane,
+						Rect:  document.Rect{X: 0, Y: 44, W: 1280, H: 712},
+						Props: &document.NodeProps{Direction: "horizontal", Ratio: 0.25},
+						Children: []*document.Node{
+							{
+								ID: "n_tree", Name: "sidebar_tree", Kind: document.KindTree,
+								Rect: document.Rect{X: 0, Y: 44, W: 320, H: 712},
+							},
+						},
+					},
+				},
+			},
+		},
+		{
+			ID: "p_dlg", Name: "settings_dialog", Viewport: document.Viewport{W: 480, H: 320},
+			Root: &document.Node{
+				ID: "n_dlg", Name: "dialog_root", Kind: document.KindModal,
+				Rect: document.Rect{W: 480, H: 320},
+			},
+		},
+	}
+	doc.Annotations = []document.Annotation{{
+		ID: "a_0001", Author: document.AuthorHuman, Kind: document.AnnotationBehavior,
+		Body: "双击直接改名", Status: document.StatusOpen,
+		Target: document.AnnotationTarget{NodeID: "n_tree", PageID: "p_main"},
+	}}
+	if err := doc.Validate(); err != nil {
+		t.Fatalf("fixture invalid: %v", err)
+	}
+	return doc
+}
+
+func newTestBackend(t *testing.T) *stubBackend {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "fixture.wishframe.json")
+	b := &stubBackend{
+		bus:   command.NewBus(fixtureDoc(t)),
+		path:  path,
+		store: storage.NewJSONFileStore(),
+	}
+	return b
+}
+
+// rpc 是对 Handler 的一次调用，返回解码后的结果与原始响应。
+func rpc(t *testing.T, h *Handler, method string, params any) (Response, json.RawMessage) {
+	t.Helper()
+	req := Request{JSONRPC: JSONRPCVersion, ID: json.RawMessage("1"), Method: method}
+	if params != nil {
+		raw, err := json.Marshal(params)
+		if err != nil {
+			t.Fatalf("marshal params for %s: %v", method, err)
+		}
+		req.Params = raw
+	}
+	resp := h.Handle(req)
+	if resp.JSONRPC != JSONRPCVersion {
+		t.Fatalf("%s: jsonrpc = %q", method, resp.JSONRPC)
+	}
+	if string(resp.ID) != "1" {
+		t.Fatalf("%s: id = %s, want 1", method, resp.ID)
+	}
+	if resp.Error != nil {
+		t.Fatalf("%s: unexpected error %v", method, resp.Error)
+	}
+	if resp.Result == nil {
+		t.Fatalf("%s: nil result", method)
+	}
+	raw, err := json.Marshal(resp.Result)
+	if err != nil {
+		t.Fatalf("%s: marshal result: %v", method, err)
+	}
+	return resp, raw
+}
+
+// ── Handler ─────────────────────────────────────────────────────────────────
+
+func TestPing(t *testing.T) {
+	b := newTestBackend(t)
+	_, raw := rpc(t, NewHandler(b), MethodPing, nil)
+
+	var got PingResult
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.PID <= 0 {
+		t.Fatalf("pid = %d", got.PID)
+	}
+	if got.Revision != 0 {
+		t.Fatalf("revision = %d, want 0", got.Revision)
+	}
+	if got.FilePath != b.FilePath() {
+		t.Fatalf("file_path = %q, want %q", got.FilePath, b.FilePath())
+	}
+	if got.Version == "" {
+		t.Fatal("version is empty")
+	}
+}
+
+func TestSummary(t *testing.T) {
+	b := newTestBackend(t)
+	_, raw := rpc(t, NewHandler(b), MethodSummary, nil)
+
+	var got document.Summary
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.PageCount != 2 {
+		t.Fatalf("page_count = %d, want 2", got.PageCount)
+	}
+	if got.OpenAnnotationCount != 1 {
+		t.Fatalf("open_annotation_count = %d, want 1", got.OpenAnnotationCount)
+	}
+	if got.Revision != 0 {
+		t.Fatalf("revision = %d", got.Revision)
+	}
+}
+
+func TestTreeDefaultsToFirstPageAndAcceptsName(t *testing.T) {
+	h := NewHandler(newTestBackend(t))
+
+	_, raw := rpc(t, h, MethodTree, nil)
+	var def document.TreeNode
+	if err := json.Unmarshal(raw, &def); err != nil {
+		t.Fatal(err)
+	}
+	if def.ID != "n_root" {
+		t.Fatalf("default tree root = %q, want n_root", def.ID)
+	}
+
+	// 传页面名与页面 ID 都必须命中同一页。
+	for _, page := range []string{"settings_dialog", "p_dlg"} {
+		_, raw := rpc(t, h, MethodTree, TreeParams{Page: page})
+		var tree document.TreeNode
+		if err := json.Unmarshal(raw, &tree); err != nil {
+			t.Fatal(err)
+		}
+		if tree.ID != "n_dlg" {
+			t.Fatalf("page %q tree root = %q, want n_dlg", page, tree.ID)
+		}
+	}
+
+	// 方位标签必须派生出来，且批注计数可见。
+	_, raw = rpc(t, h, MethodTree, TreeParams{Page: "p_main"})
+	var main document.TreeNode
+	if err := json.Unmarshal(raw, &main); err != nil {
+		t.Fatal(err)
+	}
+	if len(main.Children) != 2 {
+		t.Fatalf("children = %d, want 2", len(main.Children))
+	}
+	if main.Children[0].SpatialHint != document.SpatialTopBar {
+		t.Fatalf("toolbar hint = %q, want %q", main.Children[0].SpatialHint, document.SpatialTopBar)
+	}
+}
+
+func TestInspectByNameAndByID(t *testing.T) {
+	h := NewHandler(newTestBackend(t))
+
+	byName, raw := rpc(t, h, MethodInspect, InspectParams{Target: "sidebar_tree"})
+	if byName.Error != nil {
+		t.Fatal(byName.Error)
+	}
+	var got InspectResult
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.NodeID != "n_tree" {
+		t.Fatalf("node_id = %q, want n_tree", got.NodeID)
+	}
+	if got.ParentID != "n_body" || got.ParentName != "workspace_split" {
+		t.Fatalf("parent = %q/%q", got.ParentID, got.ParentName)
+	}
+	if got.SpatialHint != document.SpatialLeftSidebar {
+		t.Fatalf("hint = %q, want %q", got.SpatialHint, document.SpatialLeftSidebar)
+	}
+	if len(got.Annotations) != 1 || got.Annotations[0].ID != "a_0001" {
+		t.Fatalf("annotations = %+v", got.Annotations)
+	}
+	if got.Node == nil || got.Node.Kind != document.KindTree {
+		t.Fatalf("node = %+v", got.Node)
+	}
+
+	byID, raw := rpc(t, h, MethodInspect, InspectParams{Target: "n_tree", Page: "main_window"})
+	if byID.Error != nil {
+		t.Fatal(byID.Error)
+	}
+	var got2 InspectResult
+	if err := json.Unmarshal(raw, &got2); err != nil {
+		t.Fatal(err)
+	}
+	if got2.NodeID != got.NodeID {
+		t.Fatalf("by id = %q, by name = %q", got2.NodeID, got.NodeID)
+	}
+
+	// 未知目标与未知页面都要给出 not found。
+	resp := h.Handle(mkRequest(t, MethodInspect, InspectParams{Target: "nope"}))
+	if resp.Error == nil || resp.Error.Code != CodeNotFound {
+		t.Fatalf("unknown node err = %+v", resp.Error)
+	}
+	resp = h.Handle(mkRequest(t, MethodInspect, InspectParams{Target: "n_tree", Page: "nope"}))
+	if resp.Error == nil || resp.Error.Code != CodeNotFound {
+		t.Fatalf("unknown page err = %+v", resp.Error)
+	}
+}
+
+func TestInspectRequiresTarget(t *testing.T) {
+	h := NewHandler(newTestBackend(t))
+	resp := h.Handle(mkRequest(t, MethodInspect, InspectParams{}))
+	if resp.Error == nil || resp.Error.Code != CodeInvalidParams {
+		t.Fatalf("err = %+v, want invalid params", resp.Error)
+	}
+}
+
+func TestApplyForcesAgentAuthor(t *testing.T) {
+	b := newTestBackend(t)
+	h := NewHandler(b)
+
+	moved := document.Rect{X: 0, Y: 44, W: 360, H: 712}
+	_, raw := rpc(t, h, MethodApply, ApplyParams{
+		Summary: "agent widens the sidebar",
+		Ops: []command.Op{{
+			Type: command.OpMoveResize, PageID: "p_main", NodeID: "n_tree", Rect: &moved,
+		}},
+	})
+	var ev command.Event
+	if err := json.Unmarshal(raw, &ev); err != nil {
+		t.Fatal(err)
+	}
+	if ev.Author != document.AuthorAgent {
+		t.Fatalf("author = %q, want agent", ev.Author)
+	}
+	if ev.Revision != 1 {
+		t.Fatalf("revision = %d, want 1", ev.Revision)
+	}
+	if len(ev.ChangedNodeIDs) != 1 || ev.ChangedNodeIDs[0] != "n_tree" {
+		t.Fatalf("changed = %v", ev.ChangedNodeIDs)
+	}
+}
+
+func TestApplyRollsBackOnInvalidOp(t *testing.T) {
+	b := newTestBackend(t)
+	h := NewHandler(b)
+	before := b.Bus().Document()
+
+	// 第二个 op 改名撞车（与已有节点同名）：整批必须回滚。
+	resp := h.Handle(mkRequest(t, MethodApply, ApplyParams{
+		Summary: "bad batch",
+		Ops: []command.Op{
+			{Type: command.OpMoveResize, PageID: "p_main", NodeID: "n_tree",
+				Rect: &document.Rect{X: 1, Y: 2, W: 3, H: 4}},
+			{Type: command.OpRename, PageID: "p_main", NodeID: "n_tree", Name: "top_toolbar"},
+		},
+	}))
+	if resp.Error == nil {
+		t.Fatal("expected an error")
+	}
+	if resp.Error.Code != CodeRollback {
+		t.Fatalf("code = %d, want %d (rollback)", resp.Error.Code, CodeRollback)
+	}
+	if resp.Error.Data == nil || resp.Error.Data.Reason == "" {
+		t.Fatalf("error data = %+v, want a reason", resp.Error.Data)
+	}
+	if b.Bus().Revision() != 0 {
+		t.Fatalf("revision = %d, want 0 after rollback", b.Bus().Revision())
+	}
+	after := b.Bus().Document()
+	tree, ok := after.Pages[0].FindNode("n_tree")
+	if !ok {
+		t.Fatal("node vanished despite rollback")
+	}
+	if tree.Rect.W != 320 || tree.Name != "sidebar_tree" {
+		t.Fatalf("node changed despite rollback: %+v", tree)
+	}
+	if len(after.Annotations) != len(before.Annotations) {
+		t.Fatal("annotations changed despite rollback")
+	}
+}
+
+func TestApplyEmptyAndUnknownTargets(t *testing.T) {
+	h := NewHandler(newTestBackend(t))
+
+	resp := h.Handle(mkRequest(t, MethodApply, ApplyParams{Summary: "empty"}))
+	if resp.Error == nil || resp.Error.Code != CodeInvalidParams {
+		t.Fatalf("empty ops err = %+v", resp.Error)
+	}
+
+	resp = h.Handle(mkRequest(t, MethodApply, ApplyParams{
+		Summary: "unknown node",
+		Ops:     []command.Op{{Type: command.OpRename, PageID: "p_main", NodeID: "n_ghost", Name: "x"}},
+	}))
+	if resp.Error == nil || resp.Error.Code != CodeNotFound {
+		t.Fatalf("unknown node err = %+v", resp.Error)
+	}
+}
+
+func TestDiffTracksHumanAndAgentEdits(t *testing.T) {
+	b := newTestBackend(t)
+	h := NewHandler(b)
+
+	// 人类移动一次。
+	if _, err := b.Bus().Apply(command.Transaction{
+		Author:  document.AuthorHuman,
+		Summary: "human drags the toolbar",
+		Ops: []command.Op{{
+			Type: command.OpMoveResize, PageID: "p_main", NodeID: "n_tb",
+			Rect: &document.Rect{X: 0, Y: 0, W: 1280, H: 48},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 智能体改名一次。
+	_, raw := rpc(t, h, MethodApply, ApplyParams{
+		Summary: "agent renames the tree",
+		Ops:     []command.Op{{Type: command.OpRename, PageID: "p_main", NodeID: "n_tree", Name: "outline_tree"}},
+	})
+	var ev command.Event
+	if err := json.Unmarshal(raw, &ev); err != nil {
+		t.Fatal(err)
+	}
+
+	_, raw = rpc(t, h, MethodDiff, DiffParams{SinceRevision: 0})
+	var diff document.DocumentDiff
+	if err := json.Unmarshal(raw, &diff); err != nil {
+		t.Fatal(err)
+	}
+	if diff.BeforeRevision != 0 || diff.AfterRevision != 2 {
+		t.Fatalf("revisions = %d → %d, want 0 → 2", diff.BeforeRevision, diff.AfterRevision)
+	}
+	names := make(map[string]bool)
+	for _, n := range diff.ChangedNodes {
+		names[n.Name] = true
+	}
+	if !names["top_toolbar"] || !names["outline_tree"] {
+		t.Fatalf("changed nodes = %+v", diff.ChangedNodes)
+	}
+
+	// 从最新修订开始读 → 空 diff。
+	_, raw = rpc(t, h, MethodDiff, DiffParams{SinceRevision: 2})
+	var empty document.DocumentDiff
+	if err := json.Unmarshal(raw, &empty); err != nil {
+		t.Fatal(err)
+	}
+	if !empty.IsEmpty() {
+		t.Fatalf("diff = %+v, want empty", empty)
+	}
+
+	// 超前修订号 → 参数错误。
+	resp := h.Handle(mkRequest(t, MethodDiff, DiffParams{SinceRevision: 99}))
+	if resp.Error == nil || resp.Error.Code != CodeInvalidParams {
+		t.Fatalf("ahead err = %+v", resp.Error)
+	}
+}
+
+func TestSaveWritesThroughBackend(t *testing.T) {
+	b := newTestBackend(t)
+	h := NewHandler(b)
+	path := filepath.Join(t.TempDir(), "saved.wishframe.json")
+
+	_, raw := rpc(t, h, MethodSave, SaveParams{Path: path})
+	var got SaveResult
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Path != path {
+		t.Fatalf("path = %q, want %q", got.Path, path)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("saved file missing: %v", err)
+	}
+	if b.saveCount() != 1 {
+		t.Fatalf("save count = %d, want 1", b.saveCount())
+	}
+
+	// 不传 path 时写回后端当前文件（Save 成功后当前路径会跟着变）。
+	rpc(t, h, MethodSave, nil)
+	if _, err := os.Stat(b.FilePath()); err != nil {
+		t.Fatalf("default save missing: %v", err)
+	}
+	if b.saveCount() != 2 {
+		t.Fatalf("save count = %d, want 2", b.saveCount())
+	}
+}
+
+func TestSaveWithoutPathFails(t *testing.T) {
+	b := &stubBackend{bus: command.NewBus(fixtureDoc(t)), store: storage.NewJSONFileStore()}
+	resp := NewHandler(b).Handle(mkRequest(t, MethodSave, nil))
+	if resp.Error == nil || resp.Error.Code != CodeUnavailable {
+		t.Fatalf("err = %+v, want unavailable", resp.Error)
+	}
+}
+
+func TestProtocolErrors(t *testing.T) {
+	h := NewHandler(newTestBackend(t))
+
+	// 未知方法。
+	resp := h.Handle(Request{JSONRPC: JSONRPCVersion, ID: json.RawMessage("1"), Method: "doc.nope"})
+	if resp.Error == nil || resp.Error.Code != CodeMethodNotFound {
+		t.Fatalf("unknown method err = %+v", resp.Error)
+	}
+	if resp.Error.Data == nil || resp.Error.Data.Method != "doc.nope" {
+		t.Fatalf("error data = %+v", resp.Error.Data)
+	}
+
+	// 空方法名。
+	resp = h.Handle(Request{JSONRPC: JSONRPCVersion, ID: json.RawMessage("1")})
+	if resp.Error == nil || resp.Error.Code != CodeInvalidParams {
+		t.Fatalf("empty method err = %+v", resp.Error)
+	}
+
+	// 版本不符。
+	resp = h.Handle(Request{JSONRPC: "1.0", ID: json.RawMessage("1"), Method: MethodPing})
+	if resp.Error == nil || resp.Error.Code != CodeInvalidRequest {
+		t.Fatalf("bad version err = %+v", resp.Error)
+	}
+
+	// 参数类型错误。
+	resp = h.Handle(Request{
+		JSONRPC: JSONRPCVersion, ID: json.RawMessage("1"), Method: MethodDiff,
+		Params: json.RawMessage(`{"since_revision":"not-a-number"}`),
+	})
+	if resp.Error == nil || resp.Error.Code != CodeInvalidParams {
+		t.Fatalf("bad params err = %+v", resp.Error)
+	}
+
+	// 缺省参数等价于空参数（ping 不需要参数）。
+	if _, raw := rpc(t, h, MethodPing, nil); len(raw) == 0 {
+		t.Fatal("ping with no params failed")
+	}
+}
+
+func TestHandleNilAndEmptyJSONRPCVersionAccepted(t *testing.T) {
+	h := NewHandler(newTestBackend(t))
+	// 宽松接受空版本号：stdin 拼出来的请求常常省掉它。
+	resp := h.Handle(Request{ID: json.RawMessage("1"), Method: MethodPing})
+	if resp.Error != nil {
+		t.Fatalf("err = %v", resp.Error)
+	}
+}
+
+// ── HTTP 服务 ───────────────────────────────────────────────────────────────
+
+func startTestServer(t *testing.T) (*Server, *stubBackend) {
+	t.Helper()
+	b := newTestBackend(t)
+	srv, err := Start(b, t.TempDir())
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+	return srv, b
+}
+
+func TestServerRequiresToken(t *testing.T) {
+	srv, _ := startTestServer(t)
+	addr := srv.Addr()
+
+	// 无 token。
+	resp, err := http.Post("http://"+addr+PathRPC, "application/json",
+		stringReader(`{"jsonrpc":"2.0","id":1,"method":"bridge.ping"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", resp.StatusCode)
+	}
+	var body Response
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Error == nil || body.Error.Code != CodeUnauthorized {
+		t.Fatalf("error = %+v", body.Error)
+	}
+
+	// 错误 token。
+	req, _ := http.NewRequest(http.MethodPost, "http://"+addr+PathRPC, stringReader(`{}`))
+	req.Header.Set(HeaderToken, "wrong")
+	resp2, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp2.Body.Close() }()
+	if resp2.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", resp2.StatusCode)
+	}
+
+	// 正确 token。
+	c := NewClient(srv.Discovery())
+	if _, err := c.Ping(context.Background()); err != nil {
+		t.Fatalf("ping with token: %v", err)
+	}
+}
+
+func TestServerRejectsNonPost(t *testing.T) {
+	srv, _ := startTestServer(t)
+	resp, err := http.Get("http://" + srv.Addr() + PathRPC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("status = %d, want 405", resp.StatusCode)
+	}
+}
+
+func TestServerParseErrorIsJSONRPC(t *testing.T) {
+	srv, _ := startTestServer(t)
+	req, _ := http.NewRequest(http.MethodPost, "http://"+srv.Addr()+PathRPC, stringReader(`{not json`))
+	req.Header.Set(HeaderToken, srv.Discovery().Token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var body Response
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Error == nil || body.Error.Code != CodeParseError {
+		t.Fatalf("error = %+v", body.Error)
+	}
+}
+
+func TestServerAllMethodsOverHTTP(t *testing.T) {
+	srv, b := startTestServer(t)
+	c := NewClient(srv.Discovery())
+	ctx := context.Background()
+
+	ping, err := c.Ping(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ping.Revision != 0 || ping.FilePath != b.FilePath() {
+		t.Fatalf("ping = %+v", ping)
+	}
+
+	sum, err := c.Summary(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.PageCount != 2 {
+		t.Fatalf("summary = %+v", sum)
+	}
+
+	tree, err := c.Tree(ctx, "p_main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tree.ID != "n_root" {
+		t.Fatalf("tree = %+v", tree)
+	}
+
+	inspect, err := c.Inspect(ctx, "p_main", "top_toolbar")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inspect.NodeID != "n_tb" || inspect.ParentID != "n_root" {
+		t.Fatalf("inspect = %+v", inspect)
+	}
+
+	ev, err := c.Apply(ctx, "agent moves the toolbar", []command.Op{{
+		Type: command.OpMoveResize, PageID: "p_main", NodeID: "n_tb",
+		Rect: &document.Rect{X: 0, Y: 0, W: 1280, H: 52},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.Author != document.AuthorAgent || ev.Revision != 1 {
+		t.Fatalf("event = %+v", ev)
+	}
+
+	diff, err := c.Diff(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(diff.ChangedNodes) != 1 || diff.ChangedNodes[0].Name != "top_toolbar" {
+		t.Fatalf("diff = %+v", diff)
+	}
+
+	saved, err := c.Save(ctx, filepath.Join(t.TempDir(), "out.wishframe.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Revision != 1 {
+		t.Fatalf("save = %+v", saved)
+	}
+
+	// 未授权客户端拿不到任何数据。
+	bad := NewClientFor(srv.Addr(), "nope")
+	if _, err := bad.Summary(ctx); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("err = %v, want ErrUnauthorized", err)
+	}
+}
+
+func TestServerActivityHook(t *testing.T) {
+	b := newTestBackend(t)
+	srv, err := Start(b, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	var mu sync.Mutex
+	var seen []time.Time
+	srv.OnActivity(func(at time.Time) {
+		mu.Lock()
+		seen = append(seen, at)
+		mu.Unlock()
+	})
+
+	c := NewClient(srv.Discovery())
+	if _, err := c.Ping(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Summary(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	n := len(seen)
+	mu.Unlock()
+	if n != 2 {
+		t.Fatalf("activity callbacks = %d, want 2", n)
+	}
+	if got := srv.Requests(); got != 2 {
+		t.Fatalf("requests = %d, want 2", got)
+	}
+}
+
+func TestServerConcurrentCalls(t *testing.T) {
+	srv, _ := startTestServer(t)
+	c := NewClient(srv.Discovery())
+	ctx := context.Background()
+
+	const workers, rounds = 8, 12
+	var wg sync.WaitGroup
+	errs := make(chan error, workers*rounds)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < rounds; j++ {
+				if _, err := c.Summary(ctx); err != nil {
+					errs <- fmt.Errorf("worker %d summary: %w", i, err)
+					return
+				}
+				// 按 ID 查询：并发的改名会让语义名不断变化。
+				if _, err := c.Inspect(ctx, "", "n_tree"); err != nil {
+					errs <- fmt.Errorf("worker %d inspect: %w", i, err)
+					return
+				}
+				// 并发写：命令总线保证整批原子，任何一批要么生效要么报错。
+				_, err := c.Apply(ctx, fmt.Sprintf("worker %d move %d", i, j), []command.Op{{
+					Type: command.OpRename, PageID: "p_main", NodeID: "n_tree",
+					Name: fmt.Sprintf("tree_%d_%d", i, j),
+				}})
+				if err != nil {
+					errs <- fmt.Errorf("worker %d apply: %w", i, err)
+					return
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+}
+
+// ── 发现文件 ────────────────────────────────────────────────────────────────
+
+func TestDiscoveryRoundTripAndClose(t *testing.T) {
+	dir := t.TempDir()
+	srv, err := Start(newTestBackend(t), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	path := DiscoveryPath(dir)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("discovery file missing: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("perm = %o, want 600", perm)
+		}
+	}
+	if srv.DiscoveryPath() != path {
+		t.Fatalf("DiscoveryPath = %q, want %q", srv.DiscoveryPath(), path)
+	}
+
+	d, err := ReadDiscovery(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Addr != srv.Addr() || len(d.Token) < 32 {
+		t.Fatalf("discovery = %+v", d)
+	}
+	if d.URL() != "http://"+srv.Addr()+PathRPC {
+		t.Fatalf("url = %q", d.URL())
+	}
+
+	found, err := FindBridge(dir)
+	if err != nil {
+		t.Fatalf("FindBridge: %v", err)
+	}
+	if found.Addr != d.Addr {
+		t.Fatalf("found = %+v, want %+v", found, d)
+	}
+
+	if err := srv.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if !srv.Closed() {
+		t.Fatal("server not closed")
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("discovery file still present: %v", err)
+	}
+	// 重复关闭是安全的。
+	if err := srv.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+}
+
+func TestFindBridgeCleansStaleFile(t *testing.T) {
+	dir := t.TempDir()
+
+	// 指向一个已经关闭的端口：连接必然失败。
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+
+	if _, err := WriteDiscovery(dir, Discovery{
+		PID: os.Getpid(), Addr: addr, Token: "deadbeef", StartedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := FindBridge(dir); !errors.Is(err, ErrNoBridge) {
+		t.Fatalf("FindBridge = %v, want ErrNoBridge", err)
+	}
+	if _, err := os.Stat(DiscoveryPath(dir)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("stale discovery file was not cleaned up")
+	}
+
+	// 空目录同样返回 ErrNoBridge。
+	empty := t.TempDir()
+	if _, err := FindBridge(empty); !errors.Is(err, ErrNoBridge) {
+		t.Fatalf("empty dir = %v, want ErrNoBridge", err)
+	}
+
+	// Cleanup 对空目录不报错、不删除。
+	removed, err := Cleanup(empty)
+	if err != nil || removed {
+		t.Fatalf("Cleanup(empty) = %v, %v", removed, err)
+	}
+}
+
+func TestWriteDiscoveryValidation(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := WriteDiscovery(dir, Discovery{Addr: "127.0.0.1:1"}); !errors.Is(err, ErrInvalidDiscovery) {
+		t.Fatalf("err = %v, want ErrInvalidDiscovery", err)
+	}
+	if _, err := WriteDiscovery(dir, Discovery{PID: 1, Token: "t", Addr: "not-an-addr"}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, err := ReadDiscovery(DiscoveryPath(dir)); !errors.Is(err, ErrInvalidDiscovery) {
+		t.Fatalf("read bad addr = %v, want ErrInvalidDiscovery", err)
+	}
+	// 坏内容同样被识别为无效。
+	bad := filepath.Join(dir, "bad.json")
+	if err := os.WriteFile(bad, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadDiscovery(bad); !errors.Is(err, ErrInvalidDiscovery) {
+		t.Fatalf("read bad json = %v, want ErrInvalidDiscovery", err)
+	}
+}
+
+func TestRemoveDiscoveryMissingIsNil(t *testing.T) {
+	if err := RemoveDiscovery(filepath.Join(t.TempDir(), "nope.json")); err != nil {
+		t.Fatalf("err = %v, want nil", err)
+	}
+}
+
+// ── 小工具 ──────────────────────────────────────────────────────────────────
+
+func mkRequest(t *testing.T, method string, params any) Request {
+	t.Helper()
+	req := Request{JSONRPC: JSONRPCVersion, ID: json.RawMessage("1"), Method: method}
+	if params != nil {
+		raw, err := json.Marshal(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Params = raw
+	}
+	return req
+}
+
+func stringReader(s string) io.Reader { return strings.NewReader(s) }

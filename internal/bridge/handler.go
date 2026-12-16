@@ -1,0 +1,254 @@
+package bridge
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+
+	"github.com/eachgo/wishframe/internal/command"
+	"github.com/eachgo/wishframe/internal/document"
+)
+
+// Backend 是 Bridge 需要的最小后端能力。
+//
+// Live GUI 用 gui.Controller 的适配器实现（事务走同一份内存文档与撤销栈），
+// Headless CLI 用「storage 读盘 + command.Bus」实现，两者共用同一套分发逻辑，
+// 因此智能体看到的语义、错误码与回滚行为完全一致。
+type Backend interface {
+	// Bus 返回当前命令总线。
+	Bus() *command.Bus
+	// FilePath 返回当前文档的落地路径，未保存时为空。
+	FilePath() string
+	// Save 把当前文档写到 path（path 为空表示写回当前文件）。
+	Save(path string) error
+}
+
+// Handler 把 JSON-RPC 请求分发到 document / command 的原语上。
+// 它不持有可变状态，可以安全地被多个 HTTP 处理协程并发调用。
+type Handler struct {
+	backend Backend
+}
+
+// NewHandler 以给定后端创建分发器。
+func NewHandler(b Backend) *Handler { return &Handler{backend: b} }
+
+// Backend 返回分发器使用的后端。
+func (h *Handler) Backend() Backend { return h.backend }
+
+// Handle 处理一个请求并返回响应。它绝不 panic，也绝不返回 Result 与 Error
+// 并存的对象：调用方据此可以只检查 Response.Error。
+func (h *Handler) Handle(req Request) Response {
+	resp := Response{JSONRPC: JSONRPCVersion, ID: req.ID}
+	if req.JSONRPC != "" && req.JSONRPC != JSONRPCVersion {
+		resp.Error = newError(CodeInvalidRequest, nil,
+			"unsupported jsonrpc version %q, want %q", req.JSONRPC, JSONRPCVersion)
+		return resp
+	}
+	if strings.TrimSpace(req.Method) == "" {
+		resp.Error = invalidParams("method is required")
+		return resp
+	}
+	result, rerr := h.dispatch(req)
+	if rerr != nil {
+		resp.Error = rerr
+		return resp
+	}
+	resp.Result = result
+	return resp
+}
+
+func (h *Handler) dispatch(req Request) (any, *RPCError) {
+	switch req.Method {
+	case MethodPing:
+		return h.ping()
+	case MethodSummary:
+		return h.summary()
+	case MethodTree:
+		return h.tree(req.Params)
+	case MethodInspect:
+		return h.inspect(req.Params)
+	case MethodDiff:
+		return h.diff(req.Params)
+	case MethodApply:
+		return h.apply(req.Params)
+	case MethodSave:
+		return h.save(req.Params)
+	default:
+		return nil, newError(CodeMethodNotFound, &ErrorData{Method: req.Method},
+			"unknown method %q", req.Method)
+	}
+}
+
+// ── 各方法实现 ──────────────────────────────────────────────────────────────
+
+func (h *Handler) ping() (any, *RPCError) {
+	return PingResult{
+		PID:      pid(),
+		Revision: h.backend.Bus().Revision(),
+		FilePath: h.backend.FilePath(),
+		Version:  version,
+	}, nil
+}
+
+func (h *Handler) summary() (any, *RPCError) {
+	return document.BuildSummary(h.backend.Bus().Document()), nil
+}
+
+func (h *Handler) tree(raw json.RawMessage) (any, *RPCError) {
+	var p TreeParams
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	doc := h.backend.Bus().Document()
+	page, rerr := resolvePage(doc, p.Page)
+	if rerr != nil {
+		return nil, rerr
+	}
+	return document.BuildPageTree(page, doc.Annotations), nil
+}
+
+func (h *Handler) inspect(raw json.RawMessage) (any, *RPCError) {
+	var p InspectParams
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(p.Target) == "" {
+		return nil, invalidParams("node.inspect requires \"target\" (a node id or name)")
+	}
+	doc := h.backend.Bus().Document()
+	page, rerr := resolvePage(doc, p.Page)
+	if rerr != nil {
+		return nil, rerr
+	}
+	node, ok := page.FindNode(p.Target)
+	if !ok {
+		node, ok = page.FindNodeByName(p.Target)
+	}
+	if !ok {
+		return nil, notFound("unknown node %q in page %q", p.Target, page.ID)
+	}
+
+	out := InspectResult{
+		PageID:      page.ID,
+		NodeID:      node.ID,
+		SpatialHint: document.SpatialHint(node.Rect, page.Viewport),
+		Node:        node,
+	}
+	if parent, ok := page.FindParent(node.ID); ok && parent != nil {
+		out.ParentID = parent.ID
+		out.ParentName = parent.Name
+	}
+	for i := range doc.Annotations {
+		if doc.Annotations[i].Target.NodeID == node.ID {
+			out.Annotations = append(out.Annotations, doc.Annotations[i])
+		}
+	}
+	return out, nil
+}
+
+func (h *Handler) diff(raw json.RawMessage) (any, *RPCError) {
+	var p DiffParams
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	diff, err := h.backend.Bus().DiffSince(p.SinceRevision)
+	if err != nil {
+		reason := err.Error()
+		// 修订号超前是调用方写错了；落后于保留窗口则需要回退到全量读取。
+		if strings.Contains(reason, "ahead of current revision") {
+			return nil, newError(CodeInvalidParams, &ErrorData{Method: MethodDiff, Reason: reason},
+				"since_revision is ahead of the current revision")
+		}
+		return nil, newError(CodeNotFound, &ErrorData{Method: MethodDiff, Reason: reason},
+			"no snapshot for since_revision")
+	}
+	return diff, nil
+}
+
+func (h *Handler) apply(raw json.RawMessage) (any, *RPCError) {
+	var p ApplyParams
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	if len(p.Ops) == 0 {
+		return nil, invalidParams("tx.apply requires at least one op")
+	}
+	// 作者强制为 agent：智能体的每一次批量修改在人类撤销栈里都是可识别的原子条目。
+	ev, err := h.backend.Bus().Apply(command.Transaction{
+		Author:  document.AuthorAgent,
+		Summary: p.Summary,
+		Ops:     p.Ops,
+	})
+	if err != nil {
+		return nil, applyError(err)
+	}
+	return ev, nil
+}
+
+func (h *Handler) save(raw json.RawMessage) (any, *RPCError) {
+	var p SaveParams
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	path := strings.TrimSpace(p.Path)
+	if path == "" {
+		path = h.backend.FilePath()
+	}
+	if path == "" {
+		return nil, unavailable("no file path: pass \"path\" or save the document in the GUI first")
+	}
+	if err := h.backend.Save(path); err != nil {
+		return nil, newError(CodeInternalError, &ErrorData{Method: MethodSave, Reason: err.Error()},
+			"save failed")
+	}
+	return SaveResult{Path: path, Revision: h.backend.Bus().Revision()}, nil
+}
+
+// ── 辅助 ────────────────────────────────────────────────────────────────────
+
+// decodeParams 解码可选参数：缺省或 null 视为空参数。
+func decodeParams(raw json.RawMessage, into any) *RPCError {
+	if len(raw) == 0 {
+		return nil
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	if err := json.Unmarshal(raw, into); err != nil {
+		return newError(CodeInvalidParams, &ErrorData{Reason: err.Error()},
+			"invalid params")
+	}
+	return nil
+}
+
+// resolvePage 按 ID 或语义名解析页面；want 为空时取文档首页。
+func resolvePage(doc *document.Document, want string) (*document.Page, *RPCError) {
+	if doc == nil || len(doc.Pages) == 0 {
+		return nil, unavailable("the document has no pages")
+	}
+	if want == "" {
+		return &doc.Pages[0], nil
+	}
+	page, ok := doc.FindPage(want)
+	if !ok {
+		return nil, notFound("unknown page %q", want)
+	}
+	return page, nil
+}
+
+// applyError 把命令总线的错误翻译成协议错误码：语义错误是"整批回滚"，
+// 结构性缺失是"找不到"，空事务是参数错误。
+func applyError(err error) *RPCError {
+	reason := err.Error()
+	data := &ErrorData{Method: MethodApply, Reason: reason}
+	switch {
+	case errors.Is(err, command.ErrTxEmpty):
+		return invalidParams("tx.apply requires at least one op")
+	case strings.Contains(reason, "unknown page"), strings.Contains(reason, "unknown node"),
+		strings.Contains(reason, "unknown parent"):
+		return newError(CodeNotFound, data, "transaction refers to something that does not exist")
+	default:
+		return newError(CodeRollback, data, "transaction rolled back, nothing changed")
+	}
+}

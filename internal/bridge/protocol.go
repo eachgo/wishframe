@@ -1,0 +1,204 @@
+// Package bridge 实现愿型（Wishframe）的智能体交互平面：JSON-RPC 2.0 协议、
+// 本地回环 HTTP 服务、连接发现文件，以及供 CLI 复用的同一套方法分发。
+//
+// 设计要点：
+//   - 只依赖标准库（net/http、encoding/json、crypto/rand 等），不 import mygo，
+//     因此 `wf` CLI 与无头模式可以带着同一套协议实现到处跑；
+//   - 分发逻辑只认 Backend（取总线、取文件路径、保存），Live GUI 与 Headless CLI
+//     共用同一份 Handler，人机两侧的语义不会漂移；
+//   - 只监听 127.0.0.1 的随机端口，每次启动生成随机 token，请求必须带
+//     X-Wishframe-Token，避免同机其它进程误改用户文档。
+package bridge
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"sort"
+
+	"github.com/eachgo/wishframe/internal/command"
+	"github.com/eachgo/wishframe/internal/document"
+)
+
+// JSONRPCVersion 是唯一支持的协议版本。
+const JSONRPCVersion = "2.0"
+
+// 方法名。与 doc/spec.md §6.2 / §6.3 一一对应。
+const (
+	MethodPing    = "bridge.ping"
+	MethodSummary = "doc.summary"
+	MethodTree    = "page.tree"
+	MethodInspect = "node.inspect"
+	MethodDiff    = "doc.diff"
+	MethodApply   = "tx.apply"
+	MethodSave    = "doc.save"
+)
+
+// AllMethods 按文档顺序列出全部方法，供网关自检、CLI 帮助与测试遍历。
+var AllMethods = []string{
+	MethodPing, MethodSummary, MethodTree, MethodInspect, MethodDiff, MethodApply, MethodSave,
+}
+
+// JSON-RPC 2.0 标准错误码。
+const (
+	CodeParseError     = -32700
+	CodeInvalidRequest = -32600
+	CodeMethodNotFound = -32601
+	CodeInvalidParams  = -32602
+	CodeInternalError  = -32603
+)
+
+// 应用级错误码，落在 JSON-RPC 预留的 -32000..-32099 区间。
+const (
+	// CodeUnauthorized 表示缺少或错误的认证 token（HTTP 层同时返回 401）。
+	CodeUnauthorized = -32001
+	// CodeNotFound 表示页面、节点或快照不存在。
+	CodeNotFound = -32002
+	// CodeRollback 表示事务被校验拒绝、已完全回滚，文档没有任何变化。
+	CodeRollback = -32003
+	// CodeUnavailable 表示当前没有可用的文档（例如尚未打开文件）。
+	CodeUnavailable = -32004
+)
+
+// Request 是 JSON-RPC 2.0 请求。ID 用原始 JSON 保存，以同时支持数字与字符串
+// 形式的 id，并原样回显（通知类请求的 id 为 null）。
+type Request struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+// Response 是 JSON-RPC 2.0 响应。Result 与 Error 互斥。
+type Response struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Result  any             `json:"result,omitempty"`
+	Error   *RPCError       `json:"error,omitempty"`
+}
+
+// ErrorData 是错误对象里附带的结构化上下文。刻意用显式结构体而不是
+// map[string]any，保证人机双方对错误载荷的理解一致。
+type ErrorData struct {
+	Method string `json:"method,omitempty"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// RPCError 是 JSON-RPC 2.0 错误对象，同时实现 error 以便直接返回给调用方。
+type RPCError struct {
+	Code    int        `json:"code"`
+	Message string     `json:"message"`
+	Data    *ErrorData `json:"data,omitempty"`
+}
+
+// Error 实现 error。
+func (e *RPCError) Error() string {
+	if e == nil {
+		return "bridge: <nil>"
+	}
+	if e.Data != nil && e.Data.Reason != "" {
+		return fmt.Sprintf("bridge: %s (%d): %s", e.Message, e.Code, e.Data.Reason)
+	}
+	return fmt.Sprintf("bridge: %s (%d)", e.Message, e.Code)
+}
+
+func newError(code int, data *ErrorData, format string, args ...any) *RPCError {
+	return &RPCError{Code: code, Message: fmt.Sprintf(format, args...), Data: data}
+}
+
+func invalidParams(format string, args ...any) *RPCError {
+	return newError(CodeInvalidParams, nil, format, args...)
+}
+
+func notFound(format string, args ...any) *RPCError {
+	return newError(CodeNotFound, nil, format, args...)
+}
+
+func unavailable(format string, args ...any) *RPCError {
+	return newError(CodeUnavailable, nil, format, args...)
+}
+
+func internalError(format string, args ...any) *RPCError {
+	return newError(CodeInternalError, nil, format, args...)
+}
+
+// ── 各方法的强类型参数 ──────────────────────────────────────────────────────
+
+// TreeParams 是 page.tree 的参数；Page 省略时使用文档首页。
+type TreeParams struct {
+	Page string `json:"page,omitempty"`
+}
+
+// InspectParams 是 node.inspect 的参数。Target 可以是节点 ID 或语义名。
+type InspectParams struct {
+	Page   string `json:"page,omitempty"`
+	Target string `json:"target"`
+}
+
+// DiffParams 是 doc.diff 的参数：从哪一版修订开始读增量。
+type DiffParams struct {
+	SinceRevision int64 `json:"since_revision"`
+}
+
+// ApplyParams 是 tx.apply 的参数。刻意没有 author 字段：智能体事务的作者
+// 由服务端强制写成 document.AuthorAgent，人类与智能体的历史不会混淆。
+type ApplyParams struct {
+	Summary string       `json:"summary"`
+	Ops     []command.Op `json:"ops"`
+}
+
+// SaveParams 是 doc.save 的可选参数：Path 省略时写回后端当前文件。
+type SaveParams struct {
+	Path string `json:"path,omitempty"`
+}
+
+// ── 各方法的强类型结果 ──────────────────────────────────────────────────────
+
+// PingResult 是 bridge.ping 的返回体：探活同时顺带确认修订号与文件路径。
+type PingResult struct {
+	PID      int    `json:"pid"`
+	Revision int64  `json:"revision"`
+	FilePath string `json:"file_path,omitempty"`
+	Version  string `json:"version,omitempty"`
+}
+
+// InspectResult 是 node.inspect 的返回体：部件全量信息、父子关系、
+// 派生方位标签与全部关联批注。
+type InspectResult struct {
+	PageID      string                `json:"page_id"`
+	NodeID      string                `json:"node_id"`
+	ParentID    string                `json:"parent_id,omitempty"`
+	ParentName  string                `json:"parent_name,omitempty"`
+	SpatialHint string                `json:"spatial_hint"`
+	Node        *document.Node        `json:"node"`
+	Annotations []document.Annotation `json:"annotations,omitempty"`
+}
+
+// SaveResult 是 doc.save 的返回体。
+type SaveResult struct {
+	Path     string `json:"path"`
+	Revision int64  `json:"revision"`
+}
+
+// Methods 返回全部方法名（已排序的副本，便于稳定输出帮助信息）。
+func Methods() []string {
+	out := append([]string(nil), AllMethods...)
+	sort.Strings(out)
+	return out
+}
+
+// version 由进程入口注入（例如 wishframe 版本号），默认取自构建信息占位。
+var version = "0.1"
+
+// SetVersion 设置出现在 bridge.ping 与发现文件里的版本号。
+func SetVersion(v string) {
+	if v != "" {
+		version = v
+	}
+}
+
+// Version 返回当前协议/产品版本号。
+func Version() string { return version }
+
+// pid 便于测试替换。
+var pid = os.Getpid
