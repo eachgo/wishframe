@@ -1,0 +1,539 @@
+// Package cli 实现愿型（Wishframe）的 `wf` 命令行工具。
+//
+// 它面向终端里的 Coding Agent：默认寻找正在运行的 GUI 并通过本地 Bridge
+// 实时读写同一份文档；没有在线 GUI 时用 --file 走无头模式，直接在磁盘上的
+// 原型文件上执行同一套命令（同一份 Handler、同一套校验与回滚语义）。
+//
+// 本包只依赖标准库与 internal/{bridge,command,document,storage}，不 import mygo，
+// 因此编译出来的 wf 是一个几 MB、毫秒级启动的纯命令行程序。
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/eachgo/wishframe/internal/bridge"
+	"github.com/eachgo/wishframe/internal/command"
+	"github.com/eachgo/wishframe/internal/document"
+	"github.com/eachgo/wishframe/internal/storage"
+)
+
+// 运行模式。
+const (
+	// ModeLive 通过本地 Bridge 与正在运行的 GUI 交互。
+	ModeLive = "live"
+	// ModeHeadless 直接读写磁盘上的原型文件。
+	ModeHeadless = "headless"
+)
+
+// 退出码。
+const (
+	ExitOK    = 0
+	ExitError = 1
+	ExitUsage = 2
+)
+
+const usage = `wf — 愿型（Wishframe）命令行工具
+
+用法:
+  wf [全局选项] <子命令> [参数]
+
+全局选项:
+  --file <path>       要读写的原型文件（无头模式必需）
+  --bridge <path>     指定 .wf-bridge.json 的位置（默认在文件目录与当前目录查找）
+  --headless          强制无头模式，忽略任何在线 GUI
+  -h, --help          显示本帮助
+
+子命令:
+  ping                                  探活在线 GUI
+  summary                               文档概览（revision、页面、批注数）
+  tree [--page <id|name>]               页面语义树（含派生方位标签）
+  inspect <name-or-id> [--page <p>]     单个部件详情 + 关联批注
+  diff --since <rev>                    读取自某修订以来的增量
+  patch --summary "<msg>" [--ops '<json>' | --ops-file <path>]
+                                        提交一批事务（省略 ops 时从 stdin 读 JSON 数组）
+  save [--path <path>]                  保存当前文档
+
+示例:
+  wf summary
+  wf tree --page main_window
+  wf inspect sidebar_tree
+  echo '[{"type":"rename","node_id":"n_0003","name":"cta"}]' | wf patch --summary "rename the CTA"
+  wf --file testdata/sample.wishframe.json --headless summary
+`
+
+// Run 执行一次调用并返回进程退出码。stdout 只输出规范 JSON，诊断信息走 stderr，
+// 事务 JSON 默认从 stdin 读取。
+func Run(args []string, stdout, stderr io.Writer) int {
+	return RunWith(args, os.Stdin, stdout, stderr)
+}
+
+// RunWith 是 Run 的可注入版本，测试用它替换 stdin。
+func RunWith(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if stdin == nil {
+		stdin = strings.NewReader("")
+	}
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	if args == nil {
+		args = []string{}
+	}
+
+	opts, err := splitArgs(args)
+	if err != nil {
+		fmt.Fprintf(stderr, "wf: %v\n\n%s", err, usage)
+		return ExitUsage
+	}
+	if opts.help || opts.cmd == "" || opts.cmd == "help" {
+		fmt.Fprint(stdout, usage)
+		if opts.cmd == "" && !opts.help {
+			// 没有子命令时打印帮助并以用法错误退出，方便脚本判断。
+			return ExitUsage
+		}
+		return ExitOK
+	}
+
+	a := &app{opts: opts, stdin: stdin, stdout: stdout, stderr: stderr}
+	if err := a.run(); err != nil {
+		var uerr *usageError
+		if errors.As(err, &uerr) {
+			fmt.Fprintf(stderr, "wf: %v\n", uerr)
+			return ExitUsage
+		}
+		fmt.Fprintf(stderr, "wf: %v\n", err)
+		return ExitError
+	}
+	return ExitOK
+}
+
+// ── 参数解析 ────────────────────────────────────────────────────────────────
+
+type globalOptions struct {
+	file       string
+	bridgePath string
+	headless   bool
+	help       bool
+	cmd        string
+	rest       []string
+}
+
+type usageError struct{ msg string }
+
+func (e *usageError) Error() string { return e.msg }
+
+func usagef(format string, args ...any) error {
+	return &usageError{msg: fmt.Sprintf(format, args...)}
+}
+
+// splitArgs 先摘出全局选项，第一个非选项参数是子命令，其余原样交给子命令。
+func splitArgs(args []string) (globalOptions, error) {
+	var opts globalOptions
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		name, value, hasValue := strings.Cut(arg, "=")
+		switch name {
+		case "--headless", "-headless":
+			if hasValue {
+				return opts, usagef("%s 不接受取值", name)
+			}
+			opts.headless = true
+			continue
+		case "-h", "--help", "-help":
+			opts.help = true
+			continue
+		case "--file", "-file", "--bridge", "-bridge":
+			if !hasValue {
+				if i+1 >= len(args) {
+					return opts, usagef("%s 缺少取值", name)
+				}
+				i++
+				value = args[i]
+			}
+			if strings.HasPrefix(name, "--bridge") || name == "-bridge" {
+				opts.bridgePath = value
+			} else {
+				opts.file = value
+			}
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			return opts, usagef("未知的全局选项 %q", arg)
+		}
+		opts.cmd = arg
+		opts.rest = args[i+1:]
+		return opts, nil
+	}
+	return opts, nil
+}
+
+// ── 会话 ────────────────────────────────────────────────────────────────────
+
+// caller 是 Live / Headless 两种传输的共同门面。
+type caller interface {
+	Call(ctx context.Context, method string, params, result any) error
+}
+
+// session 是一次命令执行所绑定的传输与文档上下文。
+type session struct {
+	mode   string
+	caller caller
+	path   string
+	ping   bridge.PingResult
+	close  func() error
+}
+
+func (s *session) call(method string, params, result any) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return s.caller.Call(ctx, method, params, result)
+}
+
+type app struct {
+	opts   globalOptions
+	stdin  io.Reader
+	stdout io.Writer
+	stderr io.Writer
+}
+
+// knownCommands 是全部子命令，用于在连接任何东西之前先拒绝拼写错误。
+var knownCommands = map[string]bool{
+	"ping": true, "summary": true, "tree": true,
+	"inspect": true, "diff": true, "patch": true, "save": true,
+}
+
+func (a *app) run() error {
+	if !knownCommands[a.opts.cmd] {
+		return usagef("未知子命令 %q（可用：ping summary tree inspect diff patch save）", a.opts.cmd)
+	}
+
+	// ping 只对在线 GUI 有意义，因此单独走强制 Live 的解析。
+	if a.opts.cmd == "ping" {
+		return a.runPing()
+	}
+
+	sess, err := a.open(false)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sess.close() }()
+
+	switch a.opts.cmd {
+	case "summary":
+		return a.runSummary(sess)
+	case "tree":
+		return a.runTree(sess)
+	case "inspect":
+		return a.runInspect(sess)
+	case "diff":
+		return a.runDiff(sess)
+	case "patch":
+		return a.runPatch(sess)
+	case "save":
+		return a.runSave(sess)
+	default:
+		return usagef("未知子命令 %q（可用：ping summary tree inspect diff patch save）", a.opts.cmd)
+	}
+}
+
+// open 决定这次命令走 Live 还是 Headless。
+func (a *app) open(forceLive bool) (*session, error) {
+	if !a.opts.headless {
+		disc, live, err := a.findLive()
+		if err != nil {
+			return nil, err
+		}
+		if live {
+			client := bridge.NewClient(disc)
+			ping, pingErr := client.Ping(context.Background())
+			if pingErr == nil {
+				// GUI 正在编辑另一个文件时，除非用户没指定文件，否则以磁盘为准。
+				if a.opts.file == "" || ping.FilePath == "" || samePath(a.opts.file, ping.FilePath) {
+					return &session{
+						mode:   ModeLive,
+						caller: client,
+						path:   ping.FilePath,
+						ping:   ping,
+						close:  func() error { return nil },
+					}, nil
+				}
+				if a.opts.file != "" {
+					fmt.Fprintf(a.stderr,
+						"wf: 在线 GUI 正在编辑 %s，与 --file %s 不同，改用无头模式\n",
+						ping.FilePath, a.opts.file)
+				}
+			} else if errors.Is(pingErr, bridge.ErrUnauthorized) {
+				return nil, fmt.Errorf("在线 GUI 拒绝了认证 token（发现文件可能已过期）")
+			} else {
+				fmt.Fprintf(a.stderr, "wf: 在线 GUI 无响应（%v），改用无头模式\n", pingErr)
+			}
+		}
+	}
+
+	if forceLive {
+		return nil, fmt.Errorf("没有可用的在线 GUI：先启动 wishframe，" +
+			"或确认 --bridge 指向的发现文件没有过期")
+	}
+	if a.opts.file == "" {
+		return nil, fmt.Errorf("没有可用的在线 GUI，且未指定 --file；" +
+			"先启动 wishframe，或用 --file <path> 指定原型文件")
+	}
+	return a.openHeadless()
+}
+
+// openHeadless 直接在磁盘文件上构建与 GUI 完全相同的分发链路。
+func (a *app) openHeadless() (*session, error) {
+	path := a.opts.file
+	store := storage.NewJSONFileStore()
+	doc, err := store.Load(path)
+	if err != nil {
+		return nil, err
+	}
+	bus := command.NewBus(doc)
+	backend := &headlessBackend{bus: bus, path: path, store: store}
+	return &session{
+		mode:   ModeHeadless,
+		caller: handlerCaller{h: bridge.NewHandler(backend)},
+		path:   path,
+		close:  func() error { return nil },
+	}, nil
+}
+
+// findLive 找到可用的发现文件。第二个返回值表示服务确实可达。
+func (a *app) findLive() (bridge.Discovery, bool, error) {
+	if a.opts.bridgePath != "" {
+		disc, err := bridge.ReadDiscovery(a.opts.bridgePath)
+		if err != nil {
+			return bridge.Discovery{}, false, fmt.Errorf("读取 --bridge 发现文件: %w", err)
+		}
+		return disc, disc.Reachable(time.Second), nil
+	}
+
+	var dirs []string
+	if a.opts.file != "" {
+		if abs, err := filepath.Abs(a.opts.file); err == nil {
+			dirs = append(dirs, filepath.Dir(abs))
+		}
+	}
+	if wd, err := os.Getwd(); err == nil {
+		dirs = append(dirs, wd)
+	}
+	for _, dir := range dirs {
+		disc, err := bridge.FindBridge(dir)
+		if err == nil {
+			return disc, true, nil
+		}
+		if !errors.Is(err, bridge.ErrNoBridge) {
+			return bridge.Discovery{}, false, err
+		}
+	}
+	return bridge.Discovery{}, false, nil
+}
+
+// ── 子命令 ──────────────────────────────────────────────────────────────────
+
+func (a *app) runPing() error {
+	sess, err := a.open(true)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sess.close() }()
+
+	var out bridge.PingResult
+	if err := sess.call(bridge.MethodPing, nil, &out); err != nil {
+		return err
+	}
+	return a.printJSON(out)
+}
+
+func (a *app) runSummary(sess *session) error {
+	if err := a.noExtraArgs("summary"); err != nil {
+		return err
+	}
+	var out document.Summary
+	if err := sess.call(bridge.MethodSummary, nil, &out); err != nil {
+		return err
+	}
+	return a.printJSON(out)
+}
+
+func (a *app) runTree(sess *session) error {
+	fs := a.flagSet("tree")
+	page := fs.String("page", "", "页面 ID 或语义名")
+	if err := fs.Parse(a.opts.rest); err != nil {
+		return usagef("tree: %v", err)
+	}
+	var out document.TreeNode
+	if err := sess.call(bridge.MethodTree, bridge.TreeParams{Page: *page}, &out); err != nil {
+		return err
+	}
+	return a.printJSON(out)
+}
+
+func (a *app) runInspect(sess *session) error {
+	fs := a.flagSet("inspect")
+	page := fs.String("page", "", "页面 ID 或语义名")
+	if err := fs.Parse(a.opts.rest); err != nil {
+		return usagef("inspect: %v", err)
+	}
+	if fs.NArg() != 1 {
+		return usagef("inspect 需要且只需要一个参数：节点 ID 或语义名")
+	}
+	params := bridge.InspectParams{Page: *page, Target: fs.Arg(0)}
+	var out bridge.InspectResult
+	if err := sess.call(bridge.MethodInspect, params, &out); err != nil {
+		return err
+	}
+	return a.printJSON(out)
+}
+
+func (a *app) runDiff(sess *session) error {
+	fs := a.flagSet("diff")
+	since := fs.Int64("since", -1, "起始修订号（必填）")
+	if err := fs.Parse(a.opts.rest); err != nil {
+		return usagef("diff: %v", err)
+	}
+	if *since < 0 {
+		return usagef("diff 需要 --since <rev>")
+	}
+	var out document.DocumentDiff
+	if err := sess.call(bridge.MethodDiff, bridge.DiffParams{SinceRevision: *since}, &out); err != nil {
+		return err
+	}
+	return a.printJSON(out)
+}
+
+func (a *app) runPatch(sess *session) error {
+	fs := a.flagSet("patch")
+	summary := fs.String("summary", "", "事务摘要（显示在 GUI 撤销历史里）")
+	opsJSON := fs.String("ops", "", "事务 JSON 数组")
+	opsFile := fs.String("ops-file", "", "包含事务 JSON 的文件（- 表示 stdin）")
+	if err := fs.Parse(a.opts.rest); err != nil {
+		return usagef("patch: %v", err)
+	}
+	if strings.TrimSpace(*summary) == "" {
+		return usagef("patch 需要 --summary \"<说明>\"")
+	}
+
+	data, err := a.readOps(*opsJSON, *opsFile)
+	if err != nil {
+		return err
+	}
+	ops, err := parseOps(data)
+	if err != nil {
+		return err
+	}
+	if len(ops) == 0 {
+		return usagef("patch 的操作数组为空")
+	}
+
+	var ev command.Event
+	if err := sess.call(bridge.MethodApply,
+		bridge.ApplyParams{Summary: *summary, Ops: ops}, &ev); err != nil {
+		return err
+	}
+
+	// 无头模式：事务成功后立刻原子写回磁盘，等价于 GUI 里"改完再保存"。
+	if sess.mode == ModeHeadless {
+		var saved bridge.SaveResult
+		if err := sess.call(bridge.MethodSave, bridge.SaveParams{Path: sess.path}, &saved); err != nil {
+			return fmt.Errorf("事务已生效但写盘失败: %w", err)
+		}
+		ev.Diff.AfterRevision = saved.Revision
+	}
+	return a.printJSON(ev)
+}
+
+func (a *app) runSave(sess *session) error {
+	fs := a.flagSet("save")
+	path := fs.String("path", "", "保存到指定路径（默认写回当前文件）")
+	if err := fs.Parse(a.opts.rest); err != nil {
+		return usagef("save: %v", err)
+	}
+	var out bridge.SaveResult
+	if err := sess.call(bridge.MethodSave, bridge.SaveParams{Path: *path}, &out); err != nil {
+		return err
+	}
+	if sess.mode == ModeHeadless && out.Path == "" {
+		out.Path = sess.path
+	}
+	return a.printJSON(out)
+}
+
+// readOps 按优先级取事务 JSON：--ops > --ops-file > stdin。
+func (a *app) readOps(inline, file string) ([]byte, error) {
+	switch {
+	case strings.TrimSpace(inline) != "":
+		return []byte(inline), nil
+	case file != "" && file != "-":
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return nil, fmt.Errorf("读取 --ops-file: %w", err)
+		}
+		return data, nil
+	default:
+		data, err := io.ReadAll(a.stdin)
+		if err != nil {
+			return nil, fmt.Errorf("读取 stdin: %w", err)
+		}
+		if len(strings.TrimSpace(string(data))) == 0 {
+			return nil, usagef("没有事务可提交：用 --ops、--ops-file 或 stdin 提供 JSON 数组")
+		}
+		return data, nil
+	}
+}
+
+// parseOps 接受裸数组或 {"ops": [...]} 包装，两种写法都能被 Agent 顺手写出来。
+func parseOps(data []byte) ([]command.Op, error) {
+	if len(strings.TrimSpace(string(data))) == 0 {
+		return nil, usagef("事务 JSON 为空")
+	}
+	var ops []command.Op
+	if err := json.Unmarshal(data, &ops); err == nil {
+		return ops, nil
+	}
+	var wrapped struct {
+		Ops []command.Op `json:"ops"`
+	}
+	if err := json.Unmarshal(data, &wrapped); err != nil {
+		return nil, fmt.Errorf("解析事务 JSON: %w", err)
+	}
+	return wrapped.Ops, nil
+}
+
+// noExtraArgs 拒绝多余的参数，避免"wf summary foo"这种静默忽略。
+func (a *app) noExtraArgs(cmd string) error {
+	if len(a.opts.rest) > 0 {
+		return usagef("%s 不接受参数：%v", cmd, a.opts.rest)
+	}
+	return nil
+}
+
+func (a *app) printJSON(v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Errorf("编码输出: %w", err)
+	}
+	_, err = fmt.Fprintf(a.stdout, "%s\n", data)
+	return err
+}
+
+// samePath 判断两个路径是否指向同一个文件（均按绝对路径清理后比较）。
+func samePath(a, b string) bool {
+	absA, errA := filepath.Abs(a)
+	absB, errB := filepath.Abs(b)
+	if errA != nil || errB != nil {
+		return filepath.Clean(a) == filepath.Clean(b)
+	}
+	return strings.EqualFold(filepath.Clean(absA), filepath.Clean(absB))
+}
