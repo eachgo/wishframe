@@ -75,6 +75,11 @@ type WorkspaceSnapshot struct {
 
 	Dirty bool
 	Path  string
+
+	// CanUndo / CanRedo 让工具栏的按钮能跟着撤销栈响应式变化
+	// （直接调 Controller.CanUndo 的话，绑定无法被刷新）。
+	CanUndo bool
+	CanRedo bool
 }
 
 // RectOf 返回部件在画布上的实际矩形（自动布局结果优先）。
@@ -128,6 +133,8 @@ func buildSnapshot(c *Controller) *WorkspaceSnapshot {
 		OpenCounts:  make(map[string]int),
 		Dirty:       c.Dirty(),
 		Path:        c.Path(),
+		CanUndo:     c.CanUndo(),
+		CanRedo:     c.CanRedo(),
 	}
 	if page, ok := doc.FindPage(snap.PageID); ok {
 		snap.Page = page
@@ -186,7 +193,6 @@ type App struct {
 	// 顶部与底部状态
 	pageChoice      *ui.Signal[string]
 	pageStateChoice *ui.Signal[string]
-	gridOn          *ui.Signal[bool]
 	msg             *ui.Signal[string]
 
 	// 检查器：自动布局与动态状态草稿
@@ -306,7 +312,6 @@ func NewAppWithController(c *Controller) *App {
 		annotBody:       ui.NewSignal(""),
 		pageChoice:      ui.NewSignal(""),
 		pageStateChoice: ui.NewSignal(""),
-		gridOn:          ui.NewSignal(false),
 		layoutMode:      ui.NewSignal(string(document.LayoutFree)),
 		layoutGap:       ui.NewSignal("0"),
 		layoutPadding:   ui.NewSignal("0"),
@@ -417,7 +422,6 @@ func (a *App) refresh() {
 	if a.titleHook != nil {
 		a.titleHook(a.Title())
 	}
-	a.gridOn.Set(snap.GridOn)
 	if snap.PageName != "" {
 		a.pageChoice.Set(snap.PageName)
 	}
@@ -493,12 +497,20 @@ func (a *App) View() {
 	ui.Shortcut(ui.Cmd, ui.KeyG, func() { a.ctl.ToggleGrid() })
 }
 
+// toolbar 是顶部工具栏：以图标为主，文字只留给"选择器"与状态指示。
+//
+// 每个图标按钮的无障碍名与悬浮提示都是中文标签，快捷键写在提示里；
+// 图标本身走 icons.go 的 outline 字形，随主题前景色走。
 func (a *App) toolbar() {
 	ui.Row().Style(toolbarSty).Children(func() {
-		ui.Button("新建").OnClick(a.newDocument)
-		ui.Button("打开…").OnClick(func() { a.openPathDialog(pathModeOpen) })
-		ui.Button("保存").OnClick(a.save)
-		ui.Button("另存为…").OnClick(func() { a.openPathDialog(pathModeSave) })
+		a.iconButton("新建", "新建空白 main_window 文档", iconNew, a.newDocument)
+		a.iconButton("打开…", "打开原型文件（*.wishframe.json 或 *.wishframe）", iconOpen,
+			func() { a.openPathDialog(pathModeOpen) })
+		a.iconButton("保存", "保存当前文档 (Ctrl+S)", iconSave, a.save)
+		a.iconButton("另存为…", "另存为新的路径", iconSaveAs,
+			func() { a.openPathDialog(pathModeSave) })
+
+		ui.Divider()
 
 		ui.Text("页面").Style(paneMutedSty)
 		ui.Select(a.pageChoice, a.pageNames).OnChange(a.switchPage)
@@ -512,15 +524,27 @@ func (a *App) toolbar() {
 			ui.Select(a.pageStateChoice, a.pageStateNames).Label("页面状态").OnChange(a.switchPageState)
 		})
 
-		ui.Button("撤销").Disabled(func() bool { return !a.ctl.CanUndo() }).OnClick(a.undo)
-		ui.Button("重做").Disabled(func() bool { return !a.ctl.CanRedo() }).OnClick(a.redo)
+		ui.Divider()
 
-		ui.Checkbox(a.gridOn, "网格").OnChange(func() { a.ctl.SetGridEnabled(a.gridOn.Peek()) })
-		ui.Button("适应窗口").OnClick(func() {
+		undo := a.iconButton("撤销", "撤销 (Ctrl+Z)", iconUndo, a.undo)
+		undo.Disabled(func() bool {
+			snap := a.snap.Get()
+			return snap == nil || !snap.CanUndo
+		})
+		redo := a.iconButton("重做", "重做 (Ctrl+Y)", iconRedo, a.redo)
+		redo.Disabled(func() bool {
+			snap := a.snap.Get()
+			return snap == nil || !snap.CanRedo
+		})
+
+		ui.Divider()
+
+		a.gridButton()
+		a.iconButton("适应窗口", "把整页缩放居中放进窗口", iconFit, func() {
 			a.fitNow()
 			a.notify("已适应窗口")
 		})
-		ui.Button("100%").OnClick(func() {
+		a.iconButton("100%", "缩放复位为 100%%", iconZoom, func() {
 			a.ctl.SetViewport(IdentityTransform())
 			a.notify("缩放已复位为 100%%")
 		})
@@ -530,7 +554,7 @@ func (a *App) toolbar() {
 			snap := a.snap.Get()
 			return snap != nil && len(snap.Highlighted) > 0
 		}, func() {
-			ui.Button("清除高亮").OnClick(func() {
+			a.iconButton("清除高亮", "确认智能体改动，清除画布高亮", iconSparkle, func() {
 				a.ctl.ClearHighlighted()
 				a.notify("已清除智能体变更高亮")
 			})
@@ -538,6 +562,48 @@ func (a *App) toolbar() {
 
 		ui.Spacer()
 		ui.Text(a.headline).Style(paneMutedSty)
+	})
+}
+
+// 图标按钮的尺寸与状态外观：正方形点击区、圆角、悬停/按下各有一层底色。
+var (
+	iconButtonStyle = s.Of(
+		s.Width(32), s.Height(28), s.Radius(6),
+		s.Background(s.Palette.Surface),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+		s.Pressed(s.Background(s.Palette.SurfacePressed)),
+		s.Cursor(s.CursorPointer),
+	)
+	iconGlyphStyle = s.Of(s.Width(19), s.Height(19), s.TextColor(s.Palette.Text))
+)
+
+// iconButton 返回一个"图标为主"的工具栏按钮。
+func (a *App) iconButton(label, hint string, icon *ui.SVG, onClick func()) ui.Element {
+	el := ui.ButtonBase().
+		Label(label).
+		Tooltip(hint).
+		Style(iconButtonStyle).
+		OnClick(onClick)
+	el.Children(func() {
+		ui.Icon(icon).Style(iconGlyphStyle)
+	})
+	return el
+}
+
+// gridButton 是网格吸附开关：开启时点亮底色，与其它图标按钮同一形态。
+func (a *App) gridButton() {
+	el := ui.ButtonBase().
+		Label("网格").
+		Tooltip("显示网格并启用吸附 (Ctrl+G)").
+		OnClick(func() { a.ctl.ToggleGrid() }).
+		Style(s.Of(iconButtonStyle, s.Dynamic(func() s.Attr {
+			if snap := a.snap.Get(); snap != nil && snap.GridOn {
+				return s.Background(s.Palette.Selection)
+			}
+			return s.Background(s.Palette.Surface)
+		})))
+	el.Children(func() {
+		ui.Icon(iconGrid).Style(iconGlyphStyle)
 	})
 }
 

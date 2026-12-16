@@ -848,3 +848,66 @@ func TestPageStateSelectorAppearsAndSwitches(t *testing.T) {
 		t.Fatalf("resolved page state = %+v ok=%v", state, ok)
 	}
 }
+
+// ── M4：图标为主的工具栏 ────────────────────────────────────────────────────
+
+// TestToolbarIsIconFirst 工具栏的每个命令都以图标呈现：按钮可按无障碍名找到，
+// 每个图标都真的画出了像素，而且互不相同（不是同一个方块复用了九次）。
+func TestToolbarIsIconFirst(t *testing.T) {
+	a := newTestApp(t)
+	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
+
+	labels := []string{"新建", "打开…", "保存", "另存为…", "撤销", "重做", "网格", "适应窗口", "100%"}
+	img := tt.Image()
+	seen := make(map[string]string, len(labels))
+	for _, label := range labels {
+		box, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("toolbar button %q not found", label)
+		}
+		// 图标必须落在按钮内部，并留下墨迹。
+		r := ui.Rect{X: box.X + 4, Y: box.Y + 4, W: box.W - 8, H: box.H - 8}
+		if ink := inkIn(img, r); ink < 8 {
+			t.Fatalf("icon for %q drew %d ink pixels, want at least 8", label, ink)
+		}
+		// 九枚图标互不相同：把按钮区域裁剪成签名比较。
+		sig := cropSignature(img, r)
+		if prev, dup := seen[sig]; dup {
+			t.Fatalf("icons %q and %q are identical", prev, label)
+		}
+		seen[sig] = label
+	}
+
+	// 图标按钮仍然可点：撤销在无可撤销时是禁用的，先造一个事务再点。
+	if _, err := a.ctl.AddWidget(document.KindButton); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	rev := a.ctl.Revision()
+	if err := tt.Click("撤销"); err != nil {
+		t.Fatalf("click undo: %v", err)
+	}
+	tt.Frame()
+	if a.ctl.Revision() <= rev {
+		t.Fatalf("undo icon did not undo: revision %d → %d", rev, a.ctl.Revision())
+	}
+}
+
+// cropSignature 把位图矩形转成可比较的字符串签名。
+func cropSignature(img *image.RGBA, r ui.Rect) string {
+	b := img.Bounds()
+	var out []byte
+	for y := int(r.Y); y < int(r.Y+r.H); y++ {
+		if y < b.Min.Y || y >= b.Max.Y {
+			continue
+		}
+		for x := int(r.X); x < int(r.X+r.W); x++ {
+			if x < b.Min.X || x >= b.Max.X {
+				continue
+			}
+			i := img.PixOffset(x, y)
+			out = append(out, img.Pix[i], img.Pix[i+1], img.Pix[i+2])
+		}
+	}
+	return string(out)
+}
