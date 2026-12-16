@@ -1,0 +1,424 @@
+package command
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/eachgo/wishframe/internal/document"
+)
+
+// OpType 是写入原语的类型，取值覆盖 doc/spec.md §6.3 的全部 9 类。
+type OpType string
+
+const (
+	OpAddNode           OpType = "add_node"           // 在指定父容器下创建语义部件
+	OpMoveResize        OpType = "move_resize"        // 调整部件几何位置或尺寸
+	OpRename            OpType = "rename"             // 修改部件语义名
+	OpUpdateProps       OpType = "update_props"       // 更新文案/列表/表格列头/布局参数
+	OpReparent          OpType = "reparent"           // 调整层级归属与顺序
+	OpDeleteNode        OpType = "delete_node"        // 删除部件及其子树
+	OpSetState          OpType = "set_state"          // 创建、切换或修改动态面板状态
+	OpAddAnnotation     OpType = "add_annotation"     // 由智能体写入疑问/实现说明
+	OpResolveAnnotation OpType = "resolve_annotation" // 标记批注已落实
+)
+
+// AllOpTypes 按 spec §6.3 的顺序列出全部原语。
+var AllOpTypes = []OpType{
+	OpAddNode, OpMoveResize, OpRename, OpUpdateProps, OpReparent,
+	OpDeleteNode, OpSetState, OpAddAnnotation, OpResolveAnnotation,
+}
+
+// Valid 报告原语类型是否受支持。
+func (t OpType) Valid() bool {
+	for _, known := range AllOpTypes {
+		if t == known {
+			return true
+		}
+	}
+	return false
+}
+
+// Op 是一条写入原语。字段按原语分组，未使用的字段留空，因此一个 JSON 对象
+// 就能表达全部原语，同时每个原语仍然逐字段做强类型校验。
+type Op struct {
+	Type OpType `json:"type"`
+
+	// 目标定位：PageID 为空时在全文档范围内按 NodeID 查找。
+	PageID   string `json:"page_id,omitempty"`
+	NodeID   string `json:"node_id,omitempty"`
+	ParentID string `json:"parent_id,omitempty"`
+
+	// add_node / reparent：插入位置；nil 或 -1 表示追加到末尾。
+	Node  *document.Node `json:"node,omitempty"`
+	Index *int           `json:"index,omitempty"`
+
+	// move_resize
+	Rect *document.Rect `json:"rect,omitempty"`
+
+	// rename
+	Name string `json:"name,omitempty"`
+
+	// update_props
+	Props  *document.NodeProps `json:"props,omitempty"`
+	Layout *document.Layout    `json:"layout,omitempty"`
+
+	// set_state：NodeID 与 PageID 二选一作为宿主。
+	State    *document.NodeState `json:"state,omitempty"`
+	Activate bool                `json:"activate,omitempty"`
+	Remove   bool                `json:"remove,omitempty"`
+
+	// add_annotation / resolve_annotation
+	Annotation   *document.Annotation      `json:"annotation,omitempty"`
+	AnnotationID string                    `json:"annotation_id,omitempty"`
+	Status       document.AnnotationStatus `json:"status,omitempty"`
+}
+
+// Transaction 是一次原子提交：要么全部 Ops 生效，要么完全回滚。
+type Transaction struct {
+	Author  document.AnnotationAuthor `json:"author"`
+	Summary string                    `json:"summary"`
+	Ops     []Op                      `json:"ops"`
+}
+
+// Event 是事务成功后广播给订阅者的变更事件。
+type Event struct {
+	Revision       int64                     `json:"revision"`
+	Author         document.AnnotationAuthor `json:"author,omitempty"`
+	Summary        string                    `json:"summary"`
+	ChangedNodeIDs []string                  `json:"changed_node_ids,omitempty"`
+	Diff           document.DocumentDiff     `json:"diff"`
+}
+
+func applyOp(doc *document.Document, op Op) error {
+	switch op.Type {
+	case OpAddNode:
+		return applyAddNode(doc, op)
+	case OpMoveResize:
+		return applyMoveResize(doc, op)
+	case OpRename:
+		return applyRename(doc, op)
+	case OpUpdateProps:
+		return applyUpdateProps(doc, op)
+	case OpReparent:
+		return applyReparent(doc, op)
+	case OpDeleteNode:
+		return applyDeleteNode(doc, op)
+	case OpSetState:
+		return applySetState(doc, op)
+	case OpAddAnnotation:
+		return applyAddAnnotation(doc, op)
+	case OpResolveAnnotation:
+		return applyResolveAnnotation(doc, op)
+	case "":
+		return errors.New("op type is required")
+	default:
+		return fmt.Errorf("unknown op type %q", op.Type)
+	}
+}
+
+func applyAddNode(doc *document.Document, op Op) error {
+	if op.Node == nil {
+		return errors.New("add_node requires node")
+	}
+	if op.PageID == "" {
+		return errors.New("add_node requires page_id")
+	}
+	page, ok := doc.FindPage(op.PageID)
+	if !ok {
+		return fmt.Errorf("unknown page %q", op.PageID)
+	}
+	node := op.Node.Clone()
+	if !node.Kind.Valid() {
+		return fmt.Errorf("invalid kind %q", node.Kind)
+	}
+	if node.ID == "" {
+		node.ID = doc.NextNodeID()
+	}
+	if node.Name == "" {
+		node.Name = doc.NextUniqueName(page, node.Kind.String())
+	}
+	parent := page.Root
+	if op.ParentID != "" {
+		found, ok := page.FindNode(op.ParentID)
+		if !ok {
+			return fmt.Errorf("unknown parent node %q in page %q", op.ParentID, page.ID)
+		}
+		parent = found
+	}
+	if node.ID == parent.ID {
+		return fmt.Errorf("node %q cannot be its own parent", node.ID)
+	}
+	return insertChild(parent, node, op.Index)
+}
+
+func applyMoveResize(doc *document.Document, op Op) error {
+	if op.Rect == nil {
+		return errors.New("move_resize requires rect")
+	}
+	if op.Rect.W < 0 || op.Rect.H < 0 {
+		return fmt.Errorf("move_resize rejects negative size %gx%g", op.Rect.W, op.Rect.H)
+	}
+	_, node, err := resolveNode(doc, op.PageID, op.NodeID)
+	if err != nil {
+		return err
+	}
+	node.Rect = *op.Rect
+	return nil
+}
+
+func applyRename(doc *document.Document, op Op) error {
+	name := strings.TrimSpace(op.Name)
+	if name == "" {
+		return errors.New("rename requires name")
+	}
+	page, node, err := resolveNode(doc, op.PageID, op.NodeID)
+	if err != nil {
+		return err
+	}
+	if existing, ok := page.FindNodeByName(name); ok && existing.ID != node.ID {
+		return fmt.Errorf("duplicate node name %q in page %q", name, page.ID)
+	}
+	node.Name = name
+	return nil
+}
+
+func applyUpdateProps(doc *document.Document, op Op) error {
+	if op.Props == nil && op.Layout == nil {
+		return errors.New("update_props requires props or layout")
+	}
+	_, node, err := resolveNode(doc, op.PageID, op.NodeID)
+	if err != nil {
+		return err
+	}
+	if op.Layout != nil {
+		if !op.Layout.Mode.Valid() {
+			return fmt.Errorf("invalid layout mode %q", op.Layout.Mode)
+		}
+		node.Layout = op.Layout.Clone()
+	}
+	if op.Props != nil {
+		node.Props = op.Props.Clone()
+	}
+	return nil
+}
+
+func applyReparent(doc *document.Document, op Op) error {
+	if op.ParentID == "" {
+		return errors.New("reparent requires parent_id")
+	}
+	page, node, err := resolveNode(doc, op.PageID, op.NodeID)
+	if err != nil {
+		return err
+	}
+	parentPage, parent, err := resolveNode(doc, op.PageID, op.ParentID)
+	if err != nil {
+		return err
+	}
+	if parentPage.ID != page.ID {
+		return fmt.Errorf("reparent cannot cross pages (%q → %q)", page.ID, parentPage.ID)
+	}
+	if parent.ID == node.ID {
+		return fmt.Errorf("node %q cannot be reparented onto itself", node.ID)
+	}
+	if isDescendant(node, parent.ID) {
+		return fmt.Errorf("reparent would create a cycle: %q is inside %q", parent.ID, node.ID)
+	}
+	oldParent, ok := page.FindParent(node.ID)
+	if !ok {
+		return fmt.Errorf("node %q is a page root and cannot be reparented", node.ID)
+	}
+	removeChild(oldParent, node.ID)
+	return insertChild(parent, node, op.Index)
+}
+
+func applyDeleteNode(doc *document.Document, op Op) error {
+	page, node, err := resolveNode(doc, op.PageID, op.NodeID)
+	if err != nil {
+		return err
+	}
+	parent, ok := page.FindParent(node.ID)
+	if !ok {
+		return fmt.Errorf("node %q is a page root and cannot be deleted", node.ID)
+	}
+	gone := make(map[string]struct{})
+	document.WalkNodes(node, func(n *document.Node) bool {
+		gone[n.ID] = struct{}{}
+		return true
+	})
+	removeChild(parent, node.ID)
+
+	// 删除子树时一并清理指向这些部件的批注，避免留下悬空目标。
+	kept := doc.Annotations[:0]
+	for _, a := range doc.Annotations {
+		if _, dead := gone[a.Target.NodeID]; dead && a.Target.NodeID != "" {
+			continue
+		}
+		kept = append(kept, a)
+	}
+	doc.Annotations = kept
+	return nil
+}
+
+func applySetState(doc *document.Document, op Op) error {
+	if op.State == nil {
+		return errors.New("set_state requires state")
+	}
+	name := strings.TrimSpace(op.State.Name)
+	if name == "" {
+		return errors.New("set_state requires state.name")
+	}
+	state := op.State.Clone()
+	state.Name = name
+
+	var states *[]document.NodeState
+	var active *string
+	switch {
+	case op.NodeID != "":
+		_, node, err := resolveNode(doc, op.PageID, op.NodeID)
+		if err != nil {
+			return err
+		}
+		states, active = &node.States, &node.ActiveState
+	case op.PageID != "":
+		page, ok := doc.FindPage(op.PageID)
+		if !ok {
+			return fmt.Errorf("unknown page %q", op.PageID)
+		}
+		states, active = &page.States, &page.ActiveState
+	default:
+		return errors.New("set_state requires node_id or page_id")
+	}
+
+	idx := -1
+	for i, s := range *states {
+		if s.Name == name {
+			idx = i
+			break
+		}
+	}
+	if op.Remove {
+		if idx < 0 {
+			return fmt.Errorf("state %q not found", name)
+		}
+		*states = append((*states)[:idx], (*states)[idx+1:]...)
+		if *active == name {
+			*active = ""
+		}
+		return nil
+	}
+	if idx >= 0 {
+		(*states)[idx] = state
+	} else {
+		*states = append(*states, state)
+	}
+	if op.Activate {
+		*active = name
+	}
+	return nil
+}
+
+func applyAddAnnotation(doc *document.Document, op Op) error {
+	if op.Annotation == nil {
+		return errors.New("add_annotation requires annotation")
+	}
+	ann := op.Annotation.Clone()
+	if ann.ID == "" {
+		ann.ID = doc.NextAnnotationID()
+	} else if _, exists := doc.FindAnnotation(ann.ID); exists {
+		return fmt.Errorf("duplicate annotation id %q", ann.ID)
+	}
+	if ann.Status == "" {
+		ann.Status = document.StatusOpen
+	}
+	if !ann.Author.Valid() {
+		return fmt.Errorf("invalid annotation author %q", ann.Author)
+	}
+	if !ann.Kind.Valid() {
+		return fmt.Errorf("invalid annotation kind %q", ann.Kind)
+	}
+	if ann.Target.NodeID == "" && ann.Target.PageID == "" {
+		return errors.New("add_annotation requires a target node_id or page_id")
+	}
+	doc.Annotations = append(doc.Annotations, ann)
+	return nil
+}
+
+func applyResolveAnnotation(doc *document.Document, op Op) error {
+	if op.AnnotationID == "" {
+		return errors.New("resolve_annotation requires annotation_id")
+	}
+	status := op.Status
+	if status == "" {
+		status = document.StatusResolved
+	}
+	if !status.Valid() {
+		return fmt.Errorf("invalid annotation status %q", status)
+	}
+	ann, ok := doc.FindAnnotation(op.AnnotationID)
+	if !ok {
+		return fmt.Errorf("unknown annotation %q", op.AnnotationID)
+	}
+	ann.Status = status
+	return nil
+}
+
+// resolveNode 定位部件并同时返回其所属页面。
+func resolveNode(doc *document.Document, pageID, nodeID string) (*document.Page, *document.Node, error) {
+	if nodeID == "" {
+		return nil, nil, errors.New("node_id is required")
+	}
+	if pageID != "" {
+		page, ok := doc.FindPage(pageID)
+		if !ok {
+			return nil, nil, fmt.Errorf("unknown page %q", pageID)
+		}
+		node, ok := page.FindNode(nodeID)
+		if !ok {
+			return nil, nil, fmt.Errorf("unknown node %q in page %q", nodeID, page.ID)
+		}
+		return page, node, nil
+	}
+	for i := range doc.Pages {
+		if node, ok := doc.Pages[i].FindNode(nodeID); ok {
+			return &doc.Pages[i], node, nil
+		}
+	}
+	return nil, nil, fmt.Errorf("unknown node %q", nodeID)
+}
+
+func insertChild(parent *document.Node, child *document.Node, index *int) error {
+	if index == nil || *index == -1 {
+		parent.Children = append(parent.Children, child)
+		return nil
+	}
+	i := *index
+	if i < 0 || i > len(parent.Children) {
+		return fmt.Errorf("index %d out of range [0,%d]", i, len(parent.Children))
+	}
+	parent.Children = append(parent.Children, nil)
+	copy(parent.Children[i+1:], parent.Children[i:])
+	parent.Children[i] = child
+	return nil
+}
+
+func removeChild(parent *document.Node, childID string) {
+	for i, c := range parent.Children {
+		if c.ID == childID {
+			parent.Children = append(parent.Children[:i], parent.Children[i+1:]...)
+			return
+		}
+	}
+}
+
+func isDescendant(root *document.Node, nodeID string) bool {
+	found := false
+	document.WalkNodes(root, func(n *document.Node) bool {
+		if n.ID == nodeID {
+			found = true
+			return false
+		}
+		return !found
+	})
+	return found
+}
