@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/eachgo/wishframe/internal/command"
 	"github.com/eachgo/wishframe/internal/document"
@@ -97,6 +98,14 @@ type Controller struct {
 
 	highlighted []string
 
+	// 最近一次智能体活动（Bridge 或进程内外部提交事务时更新）。
+	lastAgentAt      time.Time
+	lastAgentSummary string
+
+	// selfSub 是控制器对自身总线的订阅：外部（Bridge、Agent）直接向 Bus
+	// 提交事务时，脏标记、选区与高亮也必须跟着走，GUI 才会实时刷新。
+	selfUnsub func()
+
 	busSubs  map[int]func(command.Event)
 	busUnsub map[int]func()
 	nextSub  int
@@ -128,6 +137,7 @@ func NewController(doc *document.Document, store storage.Store) *Controller {
 	if page, ok := doc.FindPage(c.pageID); ok && page.Root != nil {
 		c.selected = page.Root.ID
 	}
+	c.selfUnsub = c.bus.Subscribe(c.onBusEvent)
 	return c
 }
 
@@ -239,6 +249,13 @@ func (c *Controller) HighlightedNodeIDs() []string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return append([]string(nil), c.highlighted...)
+}
+
+// LastAgentActivity 返回最近一次智能体提交事务的时间与摘要。
+func (c *Controller) LastAgentActivity() (time.Time, string) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.lastAgentAt, c.lastAgentSummary
 }
 
 // Dragging 返回当前拖拽草稿，第二个返回值为 false 表示没有进行中的操作。
@@ -486,15 +503,19 @@ func (c *Controller) ClearHighlighted() { c.SetHighlighted(nil) }
 // apply 提交一个事务并在成功后刷新本地状态。刻意不在持锁状态下调用总线：
 // 总线在释放自己的锁之后同步派发事件，订阅者会回到本控制器读状态。
 func (c *Controller) apply(tx command.Transaction) (command.Event, error) {
-	ev, err := c.bus.Apply(tx)
-	if err != nil {
-		return command.Event{}, err
-	}
-	c.afterApply()
-	return ev, nil
+	// 总线在返回前同步派发事件，onBusEvent 已经把脏标记、选区与高亮更新好了。
+	return c.bus.Apply(tx)
 }
 
-func (c *Controller) afterApply() {
+// onBusEvent 是控制器对自身总线的订阅。
+//
+// 它必须在"任何事务"上运行，而不只是 GUI 自己提交的事务：智能体通过 Bridge
+// 直接向 Bus 下发 tx.apply 时，脏标记、失效选区与变更高亮都要跟着更新，
+// 否则人类看到的画布会与文档脱节。
+//
+// 该回调可能运行在 Bridge 的 HTTP 协程上，因此这里只碰 c.mu 保护的状态；
+// 通知观察者（GUI）时由 App 自己负责派发到主线程。
+func (c *Controller) onBusEvent(ev command.Event) {
 	doc := c.bus.Document()
 
 	c.mu.Lock()
@@ -512,6 +533,12 @@ func (c *Controller) afterApply() {
 			c.selected = ""
 		}
 	}
+	if ev.Author == document.AuthorAgent {
+		c.lastAgentAt = time.Now()
+		c.lastAgentSummary = ev.Summary
+		// 智能体刚改过的部件全部高亮，人类一眼看出"哪里被改了"。
+		c.highlighted = append([]string(nil), ev.ChangedNodeIDs...)
+	}
 	c.mu.Unlock()
 
 	c.notify()
@@ -519,22 +546,12 @@ func (c *Controller) afterApply() {
 
 // Undo 撤销最近一次事务（人类与智能体的修改共用同一个撤销栈）。
 func (c *Controller) Undo() (command.Event, error) {
-	ev, err := c.bus.Undo()
-	if err != nil {
-		return command.Event{}, err
-	}
-	c.afterApply()
-	return ev, nil
+	return c.bus.Undo()
 }
 
 // Redo 重做最近一次被撤销的事务。
 func (c *Controller) Redo() (command.Event, error) {
-	ev, err := c.bus.Redo()
-	if err != nil {
-		return command.Event{}, err
-	}
-	c.afterApply()
-	return ev, nil
+	return c.bus.Redo()
 }
 
 // CanUndo / CanRedo 报告撤销栈与重做栈是否可用。
@@ -946,7 +963,11 @@ func (c *Controller) replaceDocument(bus *command.Bus, path string) {
 	doc := bus.Document()
 
 	c.mu.Lock()
-	oldUnsubs := make([]func(), 0, len(c.busUnsub))
+	oldUnsubs := make([]func(), 0, len(c.busUnsub)+1)
+	if c.selfUnsub != nil {
+		oldUnsubs = append(oldUnsubs, c.selfUnsub)
+		c.selfUnsub = nil
+	}
 	for id, unsub := range c.busUnsub {
 		if unsub != nil {
 			oldUnsubs = append(oldUnsubs, unsub)
@@ -975,6 +996,7 @@ func (c *Controller) replaceDocument(bus *command.Bus, path string) {
 	}
 
 	c.mu.Lock()
+	c.selfUnsub = bus.Subscribe(c.onBusEvent)
 	for id, fn := range subs {
 		c.busUnsub[id] = bus.Subscribe(fn)
 	}

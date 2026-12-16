@@ -5,8 +5,10 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
+	"github.com/eachgo/wishframe/internal/bridge"
 	"github.com/eachgo/wishframe/internal/command"
 	"github.com/eachgo/wishframe/internal/document"
 	"github.com/eachgo/wishframe/internal/storage"
@@ -500,5 +502,121 @@ func TestHighlightedIsCopied(t *testing.T) {
 	c.ClearHighlighted()
 	if got := c.HighlightedNodeIDs(); len(got) != 0 {
 		t.Fatalf("highlighted = %v after clear", got)
+	}
+}
+
+// ── M2：外部（Bridge / 智能体）直接提交事务 ─────────────────────────────────
+
+// TestAgentTransactionViaBusUpdatesController 验证智能体绕过 GUI 直接向
+// Bus 提交事务时，控制器会自动同步脏标记、选区和变更高亮。
+func TestAgentTransactionViaBusUpdatesController(t *testing.T) {
+	c := newTestController(t)
+	id := mustAddWidget(t, c, document.KindButton)
+	orig := mustNode(t, c, id).Rect
+
+	// 人类保存一次，把脏标记清零。
+	dir := t.TempDir()
+	if err := c.SaveAs(filepath.Join(dir, "agent.wishframe.json")); err != nil {
+		t.Fatalf("SaveAs: %v", err)
+	}
+	if c.Dirty() {
+		t.Fatal("dirty after save")
+	}
+
+	var notifications atomic.Int64
+	unsub := c.OnChange(func() { notifications.Add(1) })
+	defer unsub()
+
+	moved := document.Rect{X: orig.X + 120, Y: orig.Y + 90, W: orig.W, H: orig.H}
+	if _, err := c.Bus().Apply(command.Transaction{
+		Author:  document.AuthorAgent,
+		Summary: "agent drafts the header",
+		Ops: []command.Op{{
+			Type: command.OpMoveResize, PageID: c.PageID(), NodeID: id, Rect: &moved,
+		}},
+	}); err != nil {
+		t.Fatalf("agent tx: %v", err)
+	}
+
+	if !c.Dirty() {
+		t.Fatal("agent transaction must mark the document dirty")
+	}
+	// 高亮自动指向被改动的部件。
+	got := c.HighlightedNodeIDs()
+	if len(got) != 1 || got[0] != id {
+		t.Fatalf("highlighted = %v, want [%s]", got, id)
+	}
+	at, summary := c.LastAgentActivity()
+	if at.IsZero() || summary != "agent drafts the header" {
+		t.Fatalf("agent activity = %v %q", at, summary)
+	}
+	// 状态只广播一次：控制器不重复通知，GUI 也只重绘一次。
+	if n := notifications.Load(); n != 1 {
+		t.Fatalf("notifications = %d, want 1", n)
+	}
+
+	// 人类的一次撤销就能把智能体的批量修改整条撤回。
+	if _, err := c.Undo(); err != nil {
+		t.Fatalf("undo: %v", err)
+	}
+	requireRect(t, mustNode(t, c, id).Rect, orig)
+}
+
+// TestSelectionPrunedWhenAgentDeletesNode 智能体删掉选中部件后，选区必须清空，
+// 否则检查器会拿着一个悬空 ID 崩掉。
+func TestSelectionPrunedWhenAgentDeletesNode(t *testing.T) {
+	c := newTestController(t)
+	id := mustAddWidget(t, c, document.KindButton)
+	c.Select(id)
+
+	if _, err := c.Bus().Apply(command.Transaction{
+		Author:  document.AuthorAgent,
+		Summary: "agent removes the button",
+		Ops:     []command.Op{{Type: command.OpDeleteNode, PageID: c.PageID(), NodeID: id}},
+	}); err != nil {
+		t.Fatalf("agent tx: %v", err)
+	}
+	if c.SelectedNodeID() != "" {
+		t.Fatalf("selection = %q, want cleared", c.SelectedNodeID())
+	}
+	if _, ok := c.SelectedNode(); ok {
+		t.Fatal("SelectedNode returned a deleted node")
+	}
+}
+
+// TestHumanTransactionsDoNotHighlight 人类自己的修改不制造"智能体变更高亮"。
+func TestHumanTransactionsDoNotHighlight(t *testing.T) {
+	c := newTestController(t)
+	if _, err := c.AddWidget(document.KindButton); err != nil {
+		t.Fatalf("AddWidget: %v", err)
+	}
+	if got := c.HighlightedNodeIDs(); len(got) != 0 {
+		t.Fatalf("highlighted = %v after a human edit, want none", got)
+	}
+}
+
+// TestBridgeBackendAdapter Controller 通过轻量适配器满足 bridge.Backend。
+func TestBridgeBackendAdapter(t *testing.T) {
+	c := newTestController(t)
+	var backend bridge.Backend = BridgeBackend{Controller: c}
+
+	if backend.Bus() != c.Bus() {
+		t.Fatal("Bus() must be the very same command bus")
+	}
+	path := filepath.Join(t.TempDir(), "via-bridge.wishframe.json")
+	if backend.FilePath() != "" {
+		t.Fatalf("FilePath = %q, want empty before saving", backend.FilePath())
+	}
+	if err := backend.Save(path); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if backend.FilePath() != path || c.Path() != path {
+		t.Fatalf("path = %q / %q, want %q", backend.FilePath(), c.Path(), path)
+	}
+	if c.Dirty() {
+		t.Fatal("saving through the bridge must clear the dirty flag")
+	}
+	if err := backend.Save(""); err != nil {
+		t.Fatalf("Save(\"\"): %v", err)
 	}
 }

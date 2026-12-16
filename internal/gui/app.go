@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -188,6 +191,53 @@ type App struct {
 
 	canvas    ui.Element
 	titleHook func(string)
+
+	// 视图上下文：Bridge 的 HTTP 协程要用它把状态更新派发回主线程。
+	viewCtx atomic.Pointer[ui.Context]
+
+	// Bridge 状态（任意协程可写，signal 只在主线程上更新）。
+	bridge     bridgeState
+	bridgeInfo *ui.Signal[BridgeInfo]
+}
+
+// BridgeInfo 是顶部状态指示用的桥接状态快照。
+type BridgeInfo struct {
+	// Addr 为空表示没有启动 Bridge。
+	Addr string
+	// LastActivity 是最近一次收到 Bridge 请求的时间。
+	LastActivity time.Time
+	// Requests 是本次 GUI 会话累计处理的请求数。
+	Requests int64
+	// AgentAt / AgentSummary 是最近一次智能体事务的时间与摘要。
+	AgentAt      time.Time
+	AgentSummary string
+}
+
+// bridgeState 是 Bridge 的真实状态，用互斥锁保护，允许从 HTTP 协程写入。
+type bridgeState struct {
+	mu       sync.Mutex
+	addr     string
+	last     time.Time
+	requests int64
+}
+
+func (b *bridgeState) setAddr(addr string) {
+	b.mu.Lock()
+	b.addr = addr
+	b.mu.Unlock()
+}
+
+func (b *bridgeState) touch(at time.Time) {
+	b.mu.Lock()
+	b.last = at
+	b.requests++
+	b.mu.Unlock()
+}
+
+func (b *bridgeState) snapshot() (addr string, last time.Time, requests int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.addr, b.last, b.requests
 }
 
 const (
@@ -232,6 +282,7 @@ func NewAppWithController(c *Controller) *App {
 		pinTarget:    ui.NewSignal(""),
 		pinKind:      ui.NewSignal(string(document.AnnotationIntent)),
 		pinBody:      ui.NewSignal(""),
+		bridgeInfo:   ui.NewSignal(BridgeInfo{}),
 	}
 	for _, f := range []string{
 		propLabel, propText, propPlaceholder, propItems, propColumns,
@@ -244,13 +295,58 @@ func NewAppWithController(c *Controller) *App {
 	}
 
 	a.needFit = true
-	a.ctl.OnChange(a.refresh)
+	a.ctl.OnChange(a.requestRefresh)
 	a.refresh()
 	return a
 }
 
 // Controller 暴露状态机，供入口与测试使用。
 func (a *App) Controller() *Controller { return a.ctl }
+
+// requestRefresh 是状态机通知的唯一入口。
+//
+// 它会从任意协程被调用（GUI 自己的编辑在主线程，智能体的 tx.apply 在
+// Bridge 的 HTTP 协程），因此统一经 ui.Context.Post 派发到主线程：
+// mygo 的信号不是协程安全的，只有主线程才能写。
+func (a *App) requestRefresh() { a.post(a.refresh) }
+
+// post 把 fn 排到主线程执行；视图还没建好（启动阶段、纯逻辑测试）时直接执行。
+func (a *App) post(fn func()) {
+	if ctx := a.viewCtx.Load(); ctx != nil {
+		ctx.Post(fn)
+		return
+	}
+	fn()
+}
+
+// SetBridge 记录 Bridge 监听地址，顶部状态随即从 offline 变成 live。
+// 必须在主线程（视图回调、WhenReady 回调）调用。
+func (a *App) SetBridge(addr string) {
+	a.bridge.setAddr(addr)
+	a.publishBridge()
+}
+
+// NoteBridgeActivity 记录一次 Bridge 请求。可由 HTTP 协程调用。
+func (a *App) NoteBridgeActivity(at time.Time) {
+	a.bridge.touch(at)
+	a.post(a.publishBridge)
+}
+
+// publishBridge 把桥接状态渲染成信号（只在主线程写信号）。
+func (a *App) publishBridge() {
+	addr, last, requests := a.bridge.snapshot()
+	agentAt, agentSummary := a.ctl.LastAgentActivity()
+	a.bridgeInfo.Set(BridgeInfo{
+		Addr:         addr,
+		LastActivity: last,
+		Requests:     requests,
+		AgentAt:      agentAt,
+		AgentSummary: agentSummary,
+	})
+}
+
+// BridgeInfo 返回当前桥接状态（非响应式，供测试与入口查询）。
+func (a *App) BridgeState() BridgeInfo { return a.bridgeInfo.Peek() }
 
 // OnTitle 注册标题变化回调。入口在窗口建好后用它同步原生标题栏
 // （文件名与未保存标记会随改动变化）。
@@ -285,6 +381,7 @@ func (a *App) refresh() {
 	if snap.PageName != "" {
 		a.pageChoice.Set(snap.PageName)
 	}
+	a.publishBridge()
 	if n := snap.SelectedNode; n != nil {
 		a.nameDraft.Set(n.Name)
 		a.geoDrafts[0].Set(FormatNumber(n.Rect.X))
@@ -308,6 +405,9 @@ func (a *App) notify(format string, args ...any) {
 
 // View 是三栏工作区的视图函数，交给 ui.View 使用。
 func (a *App) View() {
+	// 记下本窗口的视图上下文：Bridge 的 HTTP 协程据此把更新派发回主线程。
+	a.viewCtx.Store(ui.Current())
+
 	ui.Column().Style(rootStyle).Children(func() {
 		a.toolbar()
 		ui.Row().Style(bodySty).Children(func() {
@@ -354,6 +454,17 @@ func (a *App) toolbar() {
 			a.notify("缩放已复位为 100%%")
 		})
 
+		// 只在画布上确实有智能体变更高亮时才出现，点一下确认已知悉。
+		ui.Show(func() bool {
+			snap := a.snap.Get()
+			return snap != nil && len(snap.Highlighted) > 0
+		}, func() {
+			ui.Button("清除高亮").OnClick(func() {
+				a.ctl.ClearHighlighted()
+				a.notify("已清除智能体变更高亮")
+			})
+		})
+
 		ui.Spacer()
 		ui.Text(a.headline).Style(paneMutedSty)
 	})
@@ -363,14 +474,28 @@ func (a *App) toolbar() {
 // 作为绑定使用，必须用 Get 订阅快照信号。
 func (a *App) headline() string {
 	snap := a.snap.Get()
+	info := a.bridgeInfo.Get()
 	if snap == nil {
-		return "rev – · agent: offline"
+		return "rev – · " + agentLabel(info, time.Time{})
 	}
 	dirty := ""
 	if snap.Dirty {
 		dirty = " · 未保存"
 	}
-	return fmt.Sprintf("rev %d%s · agent: offline", snap.Revision, dirty)
+	return fmt.Sprintf("rev %d%s · %s", snap.Revision, dirty, agentLabel(info, info.LastActivity))
+}
+
+// agentLabel 生成"agent: live · 最近活动 12:34:56 · 18 次调用"这类状态文案。
+// 时间以绝对时刻呈现，避免为了相对时间不断重绘。
+func agentLabel(info BridgeInfo, last time.Time) string {
+	if info.Addr == "" {
+		return "agent: offline"
+	}
+	if last.IsZero() {
+		return "agent: live " + info.Addr
+	}
+	return fmt.Sprintf("agent: live · 最近活动 %s · %d 次调用",
+		last.Format("15:04:05"), info.Requests)
 }
 
 func (a *App) pageNames() []string {
@@ -384,6 +509,7 @@ func (a *App) statusline() {
 	ui.Row().Style(s.Of(s.Width(s.Fill), s.Padding(8, 4), s.Gap(12), s.Background(s.Palette.Surface))).Children(func() {
 		ui.Text(a.statusText).Style(paneMutedSty)
 		ui.Spacer()
+		ui.Text(a.agentSummary).Style(paneMutedSty)
 		ui.Text(a.message).Style(paneMutedSty)
 	})
 }
@@ -401,6 +527,15 @@ func (a *App) statusText() string {
 }
 
 func (a *App) message() string { return a.msg.Get() }
+
+// agentSummary 在底部显示最近一次智能体事务的摘要，没有则显示空串。
+func (a *App) agentSummary() string {
+	info := a.bridgeInfo.Get()
+	if info.AgentSummary == "" {
+		return ""
+	}
+	return "agent: " + info.AgentSummary
+}
 
 // ── 动作 ────────────────────────────────────────────────────────────────────
 

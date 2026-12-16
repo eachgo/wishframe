@@ -567,8 +567,9 @@ func drawTree(p *ui.Painter, props *document.NodeProps, r ui.Rect, zoom float32)
 		chevX := r.X + 8*zoom + indent
 		chevY := y + rowH/2
 		if depth < 2 {
-			p.Line(chevX, chevY-2.5*zoom, chevX+4*zoom, chevY, 1.2, wireInkStrong)
-			p.Line(chevX+4*zoom, chevY, chevX, chevY+2.5*zoom, 1.2, wireInkStrong)
+			// 展开箭头是斜线：必须走 Path，p.Line 只画轴对齐线段。
+			strokeSeg(p, chevX, chevY-2.5*zoom, chevX+4*zoom, chevY, 1.2, wireInkStrong)
+			strokeSeg(p, chevX+4*zoom, chevY, chevX, chevY+2.5*zoom, 1.2, wireInkStrong)
 		}
 		paintText(p, item, ui.Rect{X: chevX + 10*zoom, Y: y, W: maxf(0, r.X+r.W-(chevX+10*zoom)-6*zoom), H: rowH},
 			11, zoom, s.Regular, wireText, false, false)

@@ -1,12 +1,14 @@
-// Command wishframe 启动愿型（Wishframe）的原生 GUI：三栏线框工作区。
+// Command wishframe 启动愿型（Wishframe）的原生 GUI：三栏线框工作区，
+// 同时在 127.0.0.1 上开启面向智能体的本地 Bridge。
 //
 // 用法：
 //
 //	go run ./cmd/wishframe                                  # 空白 main_window
 //	go run ./cmd/wishframe testdata/sample.wishframe.json   # 直接打开原型
+//	go run ./cmd/wishframe --no-bridge                      # 只开 GUI，不开 Bridge
 //
-// 不传参数时打开一份 1280x800 的空白 main_window 文档；传入路径时从磁盘加载
-// 该 *.wishframe.json（与 CLI、智能体共用同一套存储与命令总线实现）。
+// 启动成功后会在原型文件所在目录（未打开文件时是当前工作目录）写入
+// .wf-bridge.json（权限 0600），`wf` CLI 与其它终端 Agent 据此连上来读写同一份文档。
 package main
 
 import (
@@ -19,20 +21,27 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/eachgo/wishframe/internal/bridge"
 	"github.com/eachgo/wishframe/internal/gui"
 )
 
 func main() {
-	path, err := parseArgs(os.Args[1:])
+	opts, err := parseArgs(os.Args[1:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
+	if opts.help {
+		fmt.Print(usage)
+		return
+	}
 
-	app, err := gui.NewApp(path)
+	app, err := gui.NewApp(opts.path)
 	if err != nil {
 		log.Fatalf("wishframe: %v", err)
 	}
+
+	var srv *bridge.Server
 
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(mygo.WindowOptions{
@@ -46,29 +55,87 @@ func main() {
 		})
 		// 文件名与未保存标记跟着文档状态走，原生标题栏始终说实话。
 		app.OnTitle(win.SetTitle)
+
+		if opts.noBridge {
+			log.Printf("wishframe: bridge disabled (--no-bridge)")
+			return
+		}
+		started, startErr := bridge.Start(gui.BridgeBackend{Controller: app.Controller()}, bridgeDir(app))
+		if startErr != nil {
+			// Bridge 起不来不该拖垮 GUI：人照样能画，只是智能体暂时连不上。
+			log.Printf("wishframe: bridge unavailable: %v", startErr)
+			return
+		}
+		started.OnActivity(app.NoteBridgeActivity)
+		app.SetBridge(started.Addr())
+		srv = started
+		log.Printf("wishframe: bridge on %s · discovery %s", started.Addr(), started.DiscoveryPath())
 	})
 
-	if err := mygo.App.Run(); err != nil {
-		log.Fatalf("wishframe: %v", err)
+	runErr := mygo.App.Run()
+
+	// 退出时删掉发现文件，别给 CLI 留一个指向死端口的残骸。
+	if srv != nil {
+		if err := srv.Close(); err != nil {
+			log.Printf("wishframe: bridge close: %v", err)
+		}
+	}
+	if runErr != nil {
+		log.Fatalf("wishframe: %v", runErr)
 	}
 }
 
-// parseArgs 解析可选的位置参数：一个 *.wishframe.json 路径。
-func parseArgs(args []string) (string, error) {
-	switch len(args) {
-	case 0:
-		return "", nil
-	case 1:
-		arg := args[0]
-		if strings.HasPrefix(arg, "-") {
-			return "", usageError(arg)
+// options 是命令行选项。
+type options struct {
+	path     string
+	noBridge bool
+	help     bool
+}
+
+const usage = `用法: wishframe [--no-bridge] [file.wishframe.json]
+
+  file.wishframe.json  从磁盘加载的原型文件（省略则打开空白 main_window）
+  --no-bridge          不启动本地 Bridge（智能体将无法实时连接）
+  -h, --help           显示本帮助
+
+Bridge 只监听 127.0.0.1 的随机端口，并把地址与随机 token 写进
+.wf-bridge.json（权限 0600），供 wf CLI 与其它终端 Agent 连接。
+`
+
+// parseArgs 解析全局选项与可选的位置参数。
+func parseArgs(args []string) (options, error) {
+	var opts options
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--no-bridge" || arg == "-no-bridge":
+			opts.noBridge = true
+		case arg == "-h" || arg == "--help" || arg == "-help":
+			opts.help = true
+		case arg == "--":
+			continue
+		case strings.HasPrefix(arg, "-"):
+			return options{}, usageError(arg)
+		case opts.path != "":
+			return options{}, usageError(strings.Join(args, " "))
+		default:
+			opts.path = filepath.Clean(arg)
 		}
-		return filepath.Clean(arg), nil
-	default:
-		return "", usageError(strings.Join(args, " "))
 	}
+	return opts, nil
+}
+
+// bridgeDir 决定发现文件落在哪：优先跟随已打开文件，其次是当前工作目录。
+func bridgeDir(app *gui.App) string {
+	if path := app.Controller().Path(); path != "" {
+		return filepath.Dir(path)
+	}
+	if wd, err := os.Getwd(); err == nil {
+		return wd
+	}
+	return "."
 }
 
 func usageError(arg string) error {
-	return fmt.Errorf("wishframe: 无法识别的参数 %q\n用法: wishframe [file.wishframe.json]", arg)
+	return fmt.Errorf("wishframe: 无法识别的参数 %q\n%s", arg, usage)
 }

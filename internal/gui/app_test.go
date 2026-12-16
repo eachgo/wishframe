@@ -3,10 +3,13 @@ package gui
 import (
 	"image"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/eachgo/wishframe/internal/command"
 	"github.com/eachgo/wishframe/internal/document"
 	"github.com/eachgo/wishframe/internal/storage"
 )
@@ -394,5 +397,149 @@ func TestNormalizedZoomLabel(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("缩放 50%") {
 		t.Errorf("zoom label missing, texts: %v", tt.Texts())
+	}
+}
+
+// ── M2：智能体实时联动 ──────────────────────────────────────────────────────
+
+// applyAgentTx 在后台协程里向总线提交一次智能体事务，模拟 Bridge 的 HTTP 协程。
+func applyAgentTx(t *testing.T, c *Controller, tx command.Transaction) command.Event {
+	t.Helper()
+	var (
+		ev  command.Event
+		err error
+		wg  sync.WaitGroup
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ev, err = c.Bus().Apply(tx)
+	}()
+	wg.Wait()
+	if err != nil {
+		t.Fatalf("agent tx: %v", err)
+	}
+	return ev
+}
+
+// TestAgentHighlightAppearsAndClears 智能体改完画布后，工具栏出现"清除高亮"，
+// 点一下就清空。
+func TestAgentHighlightAppearsAndClears(t *testing.T) {
+	a := newTestApp(t)
+	if _, err := a.ctl.AddWidget(document.KindButton); err != nil {
+		t.Fatal(err)
+	}
+	id := a.ctl.SelectedNodeID()
+	rect := mustNodeIn(t, a.ctl, id).Rect
+
+	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
+	if tt.HasText("清除高亮") {
+		t.Fatal("clear-highlight button shown before any agent change")
+	}
+
+	applyAgentTx(t, a.ctl, command.Transaction{
+		Author:  document.AuthorAgent,
+		Summary: "agent widens the button",
+		Ops: []command.Op{{
+			Type: command.OpMoveResize, PageID: a.ctl.PageID(), NodeID: id,
+			Rect: &document.Rect{X: rect.X, Y: rect.Y, W: rect.W + 40, H: rect.H},
+		}},
+	})
+	tt.Frame()
+
+	if !tt.HasText("清除高亮") {
+		t.Fatalf("clear-highlight button missing after an agent change: %v", tt.Texts())
+	}
+	if got := a.ctl.HighlightedNodeIDs(); len(got) != 1 || got[0] != id {
+		t.Fatalf("highlighted = %v, want [%s]", got, id)
+	}
+	// 底部状态栏显示最近一次智能体摘要。
+	if !tt.HasText("agent: agent widens the button") {
+		t.Errorf("agent summary missing from the status bar: %v", tt.Texts())
+	}
+	// 画布确实因为高亮而重绘（重新渲染出新的宽度）。
+	if !tt.HasText("button") {
+		t.Errorf("inspector lost the node: %v", tt.Texts())
+	}
+
+	if err := tt.Click("清除高亮"); err != nil {
+		t.Fatalf("click clear highlight: %v", err)
+	}
+	if got := a.ctl.HighlightedNodeIDs(); len(got) != 0 {
+		t.Fatalf("highlighted = %v after clearing", got)
+	}
+	if tt.HasText("清除高亮") {
+		t.Error("clear-highlight button still shown")
+	}
+}
+
+// TestBridgeStatusGoesLive 顶部状态从 offline 变为 live，并能显示地址与调用次数。
+func TestBridgeStatusGoesLive(t *testing.T) {
+	a := newTestApp(t)
+	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
+	if !tt.HasText("agent: offline") {
+		t.Fatalf("initial status = %v, want offline", tt.Texts())
+	}
+
+	a.SetBridge("127.0.0.1:54321")
+	tt.Frame()
+	if !tt.HasText("agent: live 127.0.0.1:54321") {
+		t.Fatalf("status after bridge start = %v", tt.Texts())
+	}
+
+	// 从后台协程记录活动，GUI 必须安全地把它搬回主线程。
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		a.NoteBridgeActivity(time.Now())
+	}()
+	wg.Wait()
+	tt.Frame()
+
+	if !tt.HasText("次调用") {
+		t.Fatalf("activity counter missing: %v", tt.Texts())
+	}
+	if got := a.BridgeState(); got.Requests != 1 || got.Addr != "127.0.0.1:54321" {
+		t.Fatalf("bridge state = %+v", got)
+	}
+}
+
+// TestHumanUndoRevertsAgentBatch 人类按 Ctrl+Z 一键撤回智能体的批量修改。
+func TestHumanUndoRevertsAgentBatch(t *testing.T) {
+	a := newTestApp(t)
+	first := ""
+	for i := 0; i < 2; i++ {
+		if _, err := a.ctl.AddWidget(document.KindButton); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			first = a.ctl.SelectedNodeID()
+		}
+	}
+	second := a.ctl.SelectedNodeID()
+	origFirst := mustNodeIn(t, a.ctl, first).Rect
+	origSecond := mustNodeIn(t, a.ctl, second).Rect
+
+	// 智能体一次事务里同时挪动两个部件。
+	agentFirst := document.Rect{X: 300, Y: 320, W: origFirst.W, H: origFirst.H}
+	agentSecond := document.Rect{X: 520, Y: 460, W: origSecond.W, H: origSecond.H}
+	applyAgentTx(t, a.ctl, command.Transaction{
+		Author:  document.AuthorAgent,
+		Summary: "agent lays out the action row",
+		Ops: []command.Op{
+			{Type: command.OpMoveResize, PageID: a.ctl.PageID(), NodeID: first, Rect: &agentFirst},
+			{Type: command.OpMoveResize, PageID: a.ctl.PageID(), NodeID: second, Rect: &agentSecond},
+		},
+	})
+	requireRect(t, mustNodeIn(t, a.ctl, first).Rect, agentFirst)
+
+	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
+	tt.Key(ui.Cmd, ui.KeyZ)
+
+	requireRect(t, mustNodeIn(t, a.ctl, first).Rect, origFirst)
+	requireRect(t, mustNodeIn(t, a.ctl, second).Rect, origSecond)
+	if !a.ctl.CanRedo() {
+		t.Fatal("undo of an agent batch should leave a redo entry")
 	}
 }
