@@ -600,3 +600,64 @@ func TestOutputIsCompactJSON(t *testing.T) {
 		t.Fatalf("output is not valid JSON: %q", out)
 	}
 }
+
+// ── MCP ─────────────────────────────────────────────────────────────────────
+
+// TestMCPSubcommandHeadless wf mcp 把 stdio 变成 MCP 端点：只有带 id 的请求
+// 会得到回帧，patch 走完 MCP 之后就原子写回磁盘。
+func TestMCPSubcommandHeadless(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFixture(t, dir)
+
+	stdin := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"wishframe_summary","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"wishframe_patch","arguments":{"summary":"mcp rename","ops":[{"type":"rename","page_id":"p_main","node_id":"n_tree","name":"mcp_tree"}]}}}`,
+	}, "\n") + "\n"
+
+	code, out, errOut := run(t, stdin, "--file", path, "--headless", "mcp")
+	if code != ExitOK {
+		t.Fatalf("mcp code = %d err = %q", code, errOut)
+	}
+
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("frames = %d, want 4 (one per request with an id): %q", len(lines), out)
+	}
+	for i, line := range lines {
+		var frame map[string]any
+		if err := json.Unmarshal([]byte(line), &frame); err != nil {
+			t.Fatalf("frame %d is not JSON: %q", i, line)
+		}
+		if frame["jsonrpc"] != "2.0" {
+			t.Fatalf("frame %d = %v", i, frame)
+		}
+	}
+
+	// 事务经由 MCP 提交后必须已经落盘。
+	reloaded, err := storage.NewJSONFileStore().Load(path)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	node, ok := reloaded.FindNodeByID("p_main", "n_tree")
+	if !ok || node.Name != "mcp_tree" {
+		t.Fatalf("node = %+v, want the MCP rename on disk", node)
+	}
+	if reloaded.Revision != 4 {
+		t.Fatalf("revision = %d, want 4", reloaded.Revision)
+	}
+}
+
+// TestMCPRequiresTransport 既没 GUI 也没 --file 时，wf mcp 明确报错而不是静默挂起。
+func TestMCPRequiresTransport(t *testing.T) {
+	t.Chdir(t.TempDir())
+	code, out, errOut := run(t, "", "mcp")
+	if code != ExitError || out != "" {
+		t.Fatalf("code = %d out = %q", code, out)
+	}
+	if !strings.Contains(errOut, "在线 GUI") {
+		t.Fatalf("stderr = %q", errOut)
+	}
+}

@@ -1,0 +1,620 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/eachgo/wishframe/internal/bridge"
+	"github.com/eachgo/wishframe/internal/command"
+	"github.com/eachgo/wishframe/internal/document"
+	"github.com/eachgo/wishframe/internal/storage"
+)
+
+// ── 夹具 ────────────────────────────────────────────────────────────────────
+
+// testBackend 是一个进程内的 Bridge 后端（模拟 GUI 或磁盘文档）。
+type testBackend struct {
+	mu    sync.Mutex
+	bus   *command.Bus
+	path  string
+	store storage.Store
+	saved int
+}
+
+func newTestBackend(t *testing.T, dir string) *testBackend {
+	t.Helper()
+	return &testBackend{
+		bus:   command.NewBus(fixtureDocument(t)),
+		path:  filepath.Join(dir, "fixture.wishframe.json"),
+		store: storage.NewJSONFileStore(),
+	}
+}
+
+func (b *testBackend) Bus() *command.Bus { return b.bus }
+
+func (b *testBackend) FilePath() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.path
+}
+
+func (b *testBackend) Save(path string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if path == "" {
+		path = b.path
+	}
+	if err := b.store.Save(path, b.bus.Document()); err != nil {
+		return err
+	}
+	b.path = path
+	b.saved++
+	return nil
+}
+
+func fixtureDocument(t *testing.T) *document.Document {
+	t.Helper()
+	doc := document.NewDocument("MCP Fixture")
+	doc.Pages = []document.Page{{
+		ID: "p_main", Name: "main_window", Viewport: document.Viewport{W: 1280, H: 800},
+		Root: &document.Node{
+			ID: "n_root", Name: "window_root", Kind: document.KindContainer,
+			Rect: document.Rect{W: 1280, H: 800},
+			Children: []*document.Node{
+				{ID: "n_tb", Name: "top_toolbar", Kind: document.KindToolbar,
+					Rect:  document.Rect{W: 1280, H: 44},
+					Props: &document.NodeProps{Items: []string{"Open", "Save"}}},
+				{ID: "n_tree", Name: "sidebar_tree", Kind: document.KindTree,
+					Rect: document.Rect{Y: 44, W: 320, H: 712}},
+			},
+		},
+	}}
+	doc.Annotations = []document.Annotation{{
+		ID: "a_0001", Author: document.AuthorHuman, Kind: document.AnnotationBehavior,
+		Body: "双击改名", Status: document.StatusOpen,
+		Target: document.AnnotationTarget{NodeID: "n_tree", PageID: "p_main"},
+	}}
+	if err := doc.Validate(); err != nil {
+		t.Fatalf("fixture invalid: %v", err)
+	}
+	return doc
+}
+
+// handlerCaller 让 MCP 直接跑在进程内的 bridge.Handler 上（无头模式）。
+type handlerCaller struct{ h *bridge.Handler }
+
+func (c handlerCaller) Call(_ context.Context, method string, params, result any) error {
+	req := bridge.Request{JSONRPC: bridge.JSONRPCVersion, ID: json.RawMessage("1"), Method: method}
+	if params != nil {
+		raw, err := json.Marshal(params)
+		if err != nil {
+			return err
+		}
+		req.Params = raw
+	}
+	resp := c.h.Handle(req)
+	if resp.Error != nil {
+		return resp.Error
+	}
+	if result == nil || resp.Result == nil {
+		return nil
+	}
+	raw, err := json.Marshal(resp.Result)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, result)
+}
+
+// harness 把一个真实的 stdio 会话包起来：写一行请求、读一行响应。
+type harness struct {
+	t   *testing.T
+	srv *Server
+	in  *io.PipeWriter
+	out *io.PipeReader
+	enc *json.Encoder
+	dec *json.Decoder
+}
+
+func newHarness(t *testing.T, cfg Config) *harness {
+	t.Helper()
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	srv := New(cfg)
+
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(context.Background(), inR, outW) }()
+	t.Cleanup(func() {
+		_ = inW.Close()
+		_ = outW.Close()
+		select {
+		case <-done:
+		default:
+		}
+	})
+
+	return &harness{
+		t:   t,
+		srv: srv,
+		in:  inW,
+		out: outR,
+		enc: json.NewEncoder(inW),
+		dec: json.NewDecoder(outR),
+	}
+}
+
+// send 写一帧请求。
+func (h *harness) send(id any, method string, params any) {
+	h.t.Helper()
+	frame := map[string]any{"jsonrpc": "2.0", "method": method}
+	if id != nil {
+		frame["id"] = id
+	}
+	if params != nil {
+		frame["params"] = params
+	}
+	if err := h.enc.Encode(frame); err != nil {
+		h.t.Fatalf("write %s: %v", method, err)
+	}
+}
+
+// recv 读一帧响应。
+func (h *harness) recv() wireResponse {
+	h.t.Helper()
+	var resp wireResponse
+	if err := h.dec.Decode(&resp); err != nil {
+		h.t.Fatalf("read response: %v", err)
+	}
+	return resp
+}
+
+type wireResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
+}
+
+// callTool 调用一个工具并返回原始结果。
+func (h *harness) callTool(id any, name string, args any) toolResult {
+	h.t.Helper()
+	h.send(id, "tools/call", map[string]any{"name": name, "arguments": args})
+	resp := h.recv()
+	if resp.Error != nil {
+		h.t.Fatalf("tools/call %s: protocol error %+v", name, resp.Error)
+	}
+	var out toolResult
+	if err := json.Unmarshal(resp.Result, &out); err != nil {
+		h.t.Fatalf("decode tool result: %v", err)
+	}
+	return out
+}
+
+// text 返回工具结果里的第一段文本。
+func (r toolResult) text(t *testing.T) string {
+	t.Helper()
+	if len(r.Content) == 0 {
+		t.Fatal("tool result has no content")
+	}
+	return r.Content[0].Text
+}
+
+// ── 协议 ────────────────────────────────────────────────────────────────────
+
+func TestInitializeToolsListAndPing(t *testing.T) {
+	backend := newTestBackend(t, t.TempDir())
+	h := newHarness(t, Config{Caller: handlerCaller{h: bridge.NewHandler(backend)}})
+
+	// initialize 必须回显协议版本、声明 tools 能力并报出服务端信息。
+	h.send(1, "initialize", map[string]any{
+		"protocolVersion": "2024-11-05",
+		"clientInfo":      map[string]any{"name": "test"},
+	})
+	resp := h.recv()
+	if resp.Error != nil {
+		t.Fatalf("initialize error: %+v", resp.Error)
+	}
+	var init initializeResult
+	if err := json.Unmarshal(resp.Result, &init); err != nil {
+		t.Fatal(err)
+	}
+	if init.ProtocolVersion != "2024-11-05" || init.ServerInfo.Name != serverName {
+		t.Fatalf("initialize = %+v", init)
+	}
+	if init.ServerInfo.Version == "" || init.Capabilities.Tools.ListChanged {
+		t.Fatalf("capabilities = %+v", init.Capabilities)
+	}
+
+	// initialized 是通知：不能有响应帧。
+	h.send(nil, "notifications/initialized", nil)
+
+	// ping → 空对象结果。
+	h.send(2, "ping", nil)
+	resp = h.recv()
+	if resp.Error != nil || string(resp.Result) != "{}" {
+		t.Fatalf("ping = %+v result=%s", resp.Error, resp.Result)
+	}
+
+	// tools/list → 七个工具，每个都有 name/description/inputSchema。
+	h.send(3, "tools/list", nil)
+	resp = h.recv()
+	var list listToolsResult
+	if err := json.Unmarshal(resp.Result, &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Tools) != len(ToolNames) {
+		t.Fatalf("tools = %d, want %d", len(list.Tools), len(ToolNames))
+	}
+	for i, want := range ToolNames {
+		got := list.Tools[i]
+		if got.Name != want {
+			t.Fatalf("tool #%d = %q, want %q", i, got.Name, want)
+		}
+		if got.Description == "" {
+			t.Fatalf("%s has no description", got.Name)
+		}
+		var schema map[string]any
+		if err := json.Unmarshal(got.InputSchema, &schema); err != nil {
+			t.Fatalf("%s schema: %v", got.Name, err)
+		}
+		if schema["type"] != "object" {
+			t.Fatalf("%s schema type = %v", got.Name, schema["type"])
+		}
+	}
+}
+
+func TestProtocolErrors(t *testing.T) {
+	backend := newTestBackend(t, t.TempDir())
+	h := newHarness(t, Config{Caller: handlerCaller{h: bridge.NewHandler(backend)}})
+
+	// 未知方法 → JSON-RPC 错误，会话继续可用。
+	h.send(1, "does/not/exist", nil)
+	resp := h.recv()
+	if resp.Error == nil || resp.Error.Code != codeMethodNotFound {
+		t.Fatalf("unknown method = %+v", resp.Error)
+	}
+
+	// 未知工具 → invalid params。
+	h.send(2, "tools/call", map[string]any{"name": "wishframe_nope"})
+	resp = h.recv()
+	if resp.Error == nil || resp.Error.Code != codeInvalidParams {
+		t.Fatalf("unknown tool = %+v", resp.Error)
+	}
+
+	// 坏帧 → parse error，且会话不断。
+	if _, err := h.in.Write([]byte("{not json\n")); err != nil {
+		t.Fatal(err)
+	}
+	resp = h.recv()
+	if resp.Error == nil || resp.Error.Code != codeParseError {
+		t.Fatalf("bad frame = %+v", resp.Error)
+	}
+
+	// 之后照常工作。
+	if got := h.callTool(3, ToolSummary, nil); got.IsError {
+		t.Fatalf("summary after errors = %+v", got)
+	}
+}
+
+// ── 工具（无头后端） ────────────────────────────────────────────────────────
+
+func TestToolsHeadless(t *testing.T) {
+	dir := t.TempDir()
+	backend := newTestBackend(t, dir)
+	h := newHarness(t, Config{
+		Caller: handlerCaller{h: bridge.NewHandler(backend)},
+		// 模拟 wf mcp --headless 的自动写盘。
+		Autosave: func(ctx context.Context) error { return backend.Save("") },
+	})
+
+	// ping
+	res := h.callTool(1, ToolPing, map[string]any{})
+	if res.IsError {
+		t.Fatalf("ping = %s", res.text(t))
+	}
+	var ping bridge.PingResult
+	if err := json.Unmarshal([]byte(res.text(t)), &ping); err != nil {
+		t.Fatal(err)
+	}
+	if ping.Revision != 0 || ping.FilePath != backend.FilePath() {
+		t.Fatalf("ping = %+v", ping)
+	}
+
+	// summary
+	res = h.callTool(2, ToolSummary, nil)
+	var sum document.Summary
+	if err := json.Unmarshal([]byte(res.text(t)), &sum); err != nil {
+		t.Fatal(err)
+	}
+	if sum.PageCount != 1 || sum.OpenAnnotationCount != 1 {
+		t.Fatalf("summary = %+v", sum)
+	}
+
+	// tree
+	res = h.callTool(3, ToolTree, map[string]any{"page": "main_window"})
+	var tree document.TreeNode
+	if err := json.Unmarshal([]byte(res.text(t)), &tree); err != nil {
+		t.Fatal(err)
+	}
+	if tree.ID != "n_root" || len(tree.Children) != 2 {
+		t.Fatalf("tree = %+v", tree)
+	}
+
+	// inspect 按名字
+	res = h.callTool(4, ToolInspect, map[string]any{"target": "sidebar_tree"})
+	var ins bridge.InspectResult
+	if err := json.Unmarshal([]byte(res.text(t)), &ins); err != nil {
+		t.Fatal(err)
+	}
+	if ins.NodeID != "n_tree" || ins.ParentID != "n_root" || len(ins.Annotations) != 1 {
+		t.Fatalf("inspect = %+v", ins)
+	}
+
+	// patch：一条真实事务 + 自动写盘
+	ops := []map[string]any{{
+		"type": "move_resize", "page_id": "p_main", "node_id": "n_tb",
+		"rect": map[string]any{"x": 0, "y": 0, "w": 1280, "h": 52},
+	}}
+	res = h.callTool(5, ToolPatch, map[string]any{"summary": "taller toolbar", "ops": ops})
+	if res.IsError {
+		t.Fatalf("patch = %s", res.text(t))
+	}
+	var ev command.Event
+	if err := json.Unmarshal([]byte(res.text(t)), &ev); err != nil {
+		t.Fatal(err)
+	}
+	if ev.Revision != 1 || ev.Author != document.AuthorAgent {
+		t.Fatalf("event = %+v", ev)
+	}
+	if backend.saved != 1 {
+		t.Fatalf("autosave count = %d, want 1", backend.saved)
+	}
+	onDisk, err := storage.NewJSONFileStore().Load(backend.FilePath())
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if node, ok := onDisk.FindNodeByID("p_main", "n_tb"); !ok || node.Rect.H != 52 {
+		t.Fatalf("disk node = %+v", node)
+	}
+
+	// diff 看得见刚才那笔
+	res = h.callTool(6, ToolDiff, map[string]any{"since_revision": 0})
+	var diff document.DocumentDiff
+	if err := json.Unmarshal([]byte(res.text(t)), &diff); err != nil {
+		t.Fatal(err)
+	}
+	if len(diff.ChangedNodes) != 1 || !diff.ChangedNodes[0].Resized {
+		t.Fatalf("diff = %+v", diff)
+	}
+
+	// save 到显式路径
+	target := filepath.Join(dir, "mcp-out.wishframe.json")
+	res = h.callTool(7, ToolSave, map[string]any{"path": target})
+	var saved bridge.SaveResult
+	if err := json.Unmarshal([]byte(res.text(t)), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.Path != target {
+		t.Fatalf("saved = %+v", saved)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Fatalf("saved file missing: %v", err)
+	}
+}
+
+// TestPatchRollbackIsToolError / 非法事务必须是 isError 结果，且文档零变更。
+func TestPatchRollbackIsToolError(t *testing.T) {
+	backend := newTestBackend(t, t.TempDir())
+	h := newHarness(t, Config{Caller: handlerCaller{h: bridge.NewHandler(backend)}})
+
+	before := backend.bus.Document()
+	// 第二个 op 改名撞车：整批回滚。
+	ops := []map[string]any{
+		{"type": "move_resize", "page_id": "p_main", "node_id": "n_tree",
+			"rect": map[string]any{"x": 1, "y": 2, "w": 3, "h": 4}},
+		{"type": "rename", "page_id": "p_main", "node_id": "n_tree", "name": "top_toolbar"},
+	}
+	res := h.callTool(1, ToolPatch, map[string]any{"summary": "doomed", "ops": ops})
+	if !res.IsError {
+		t.Fatalf("invalid patch must be a tool error, got %+v", res)
+	}
+	if text := res.text(t); !strings.Contains(text, "rolled back") {
+		t.Fatalf("error text = %q", text)
+	}
+	if backend.bus.Revision() != 0 {
+		t.Fatalf("revision = %d, want 0", backend.bus.Revision())
+	}
+	after := backend.bus.Document()
+	if len(after.Annotations) != len(before.Annotations) {
+		t.Fatal("document changed after a rolled back patch")
+	}
+	if node, _ := after.FindNodeByID("p_main", "n_tree"); node.Rect.W != 320 {
+		t.Fatalf("node changed: %+v", node.Rect)
+	}
+
+	// 会话仍然可用。
+	if res := h.callTool(2, ToolSummary, nil); res.IsError {
+		t.Fatalf("summary after a failed patch = %s", res.text(t))
+	}
+}
+
+func TestToolArgumentValidation(t *testing.T) {
+	backend := newTestBackend(t, t.TempDir())
+	h := newHarness(t, Config{Caller: handlerCaller{h: bridge.NewHandler(backend)}})
+
+	cases := []struct {
+		name string
+		tool string
+		args any
+		want string
+	}{
+		{"inspect without target", ToolInspect, map[string]any{}, "target"},
+		{"diff without since", ToolDiff, map[string]any{}, "since_revision"},
+		{"patch without summary", ToolPatch, map[string]any{"ops": []any{}}, "summary"},
+		{"patch without ops", ToolPatch, map[string]any{"summary": "x"}, "op"},
+		{"unknown page", ToolTree, map[string]any{"page": "nope"}, "unknown page"},
+		{"unknown node", ToolInspect, map[string]any{"target": "nope"}, "unknown node"},
+	}
+	for i, tc := range cases {
+		res := h.callTool(100+i, tc.tool, tc.args)
+		if !res.IsError {
+			t.Fatalf("%s: expected a tool error", tc.name)
+		}
+		if text := res.text(t); !strings.Contains(text, tc.want) {
+			t.Fatalf("%s: error text = %q, want it to mention %q", tc.name, text, tc.want)
+		}
+	}
+}
+
+// ── Live 模式（真 HTTP Bridge） ──────────────────────────────────────────────
+
+func TestToolsLiveOverHTTP(t *testing.T) {
+	dir := t.TempDir()
+	backend := newTestBackend(t, dir)
+	srv, err := bridge.Start(backend, dir)
+	if err != nil {
+		t.Fatalf("bridge.Start: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	client := bridge.NewClient(srv.Discovery())
+	h := newHarness(t, Config{Caller: client, Log: log.New(io.Discard, "", 0)})
+
+	h.send(1, "initialize", map[string]any{"protocolVersion": "2024-11-05"})
+	if resp := h.recv(); resp.Error != nil {
+		t.Fatalf("initialize: %+v", resp.Error)
+	}
+	h.send(nil, "notifications/initialized", nil)
+
+	// tools/list
+	h.send(2, "tools/list", nil)
+	if resp := h.recv(); resp.Error != nil {
+		t.Fatalf("tools/list: %+v", resp.Error)
+	}
+
+	// 读
+	res := h.callTool(3, ToolSummary, nil)
+	if res.IsError {
+		t.Fatalf("summary = %s", res.text(t))
+	}
+	res = h.callTool(4, ToolInspect, map[string]any{"target": "top_toolbar"})
+	if res.IsError {
+		t.Fatalf("inspect = %s", res.text(t))
+	}
+
+	// 写：Live 模式不该自动保存（没有人替 GUI 决定何时落盘）。
+	ops := []map[string]any{{
+		"type": "rename", "page_id": "p_main", "node_id": "n_tree", "name": "outline_tree",
+	}}
+	res = h.callTool(5, ToolPatch, map[string]any{"summary": "rename", "ops": ops})
+	if res.IsError {
+		t.Fatalf("patch = %s", res.text(t))
+	}
+	if backend.saved != 0 {
+		t.Fatalf("live mode must not autosave (saved = %d)", backend.saved)
+	}
+	if node, _ := backend.bus.Document().FindNodeByID("p_main", "n_tree"); node.Name != "outline_tree" {
+		t.Fatalf("live patch did not reach the backend: %q", node.Name)
+	}
+
+	// 非法事务 → isError，且文档不变。
+	bad := []map[string]any{{
+		"type": "rename", "page_id": "p_main", "node_id": "n_tree", "name": "top_toolbar",
+	}}
+	res = h.callTool(6, ToolPatch, map[string]any{"summary": "duplicate", "ops": bad})
+	if !res.IsError {
+		t.Fatal("duplicate rename must be a tool error")
+	}
+
+	// 会话仍可继续。
+	if res := h.callTool(7, ToolPing, nil); res.IsError {
+		t.Fatalf("ping after error = %s", res.text(t))
+	}
+}
+
+// TestStdoutCarriesOnlyProtocolFrames 诊断信息绝不能污染 stdout。
+func TestStdoutCarriesOnlyProtocolFrames(t *testing.T) {
+	backend := newTestBackend(t, t.TempDir())
+	var stderr strings.Builder
+	var stdout strings.Builder
+
+	srv := New(Config{
+		Caller: handlerCaller{h: bridge.NewHandler(backend)},
+		Log:    log.New(&stderr, "wf mcp: ", 0),
+	})
+	in := strings.NewReader(
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` + "\n" +
+			`{"jsonrpc":"2.0","method":"notifications/initialized"}` + "\n" +
+			`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"wishframe_inspect","arguments":{"target":"ghost"}}}` + "\n")
+	if err := srv.Serve(context.Background(), in, &stdout); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("stdout lines = %d, want 2 responses (one per request with an id): %q", len(lines), stdout.String())
+	}
+	for _, line := range lines {
+		var frame map[string]any
+		if err := json.Unmarshal([]byte(line), &frame); err != nil {
+			t.Fatalf("stdout line is not JSON: %q", line)
+		}
+		if frame["jsonrpc"] != "2.0" {
+			t.Fatalf("stdout frame = %v", frame)
+		}
+	}
+	if !strings.Contains(stderr.String(), "ghost") {
+		t.Fatalf("diagnostics missing from stderr: %q", stderr.String())
+	}
+}
+
+func TestServeStopsAtEOF(t *testing.T) {
+	backend := newTestBackend(t, t.TempDir())
+	srv := New(Config{Caller: handlerCaller{h: bridge.NewHandler(backend)}, Log: log.New(io.Discard, "", 0)})
+	if err := srv.Serve(context.Background(), strings.NewReader(""), io.Discard); err != nil {
+		t.Fatalf("empty stream: %v", err)
+	}
+	var out strings.Builder
+	err := srv.Serve(context.Background(), strings.NewReader("\n\n  \n"), &out)
+	if err != nil || out.Len() != 0 {
+		t.Fatalf("blank lines: err=%v out=%q", err, out.String())
+	}
+}
+
+func TestServerWithoutCaller(t *testing.T) {
+	srv := New(Config{Log: log.New(io.Discard, "", 0)})
+	var out strings.Builder
+	in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"wishframe_ping"}}` + "\n")
+	if err := srv.Serve(context.Background(), in, &out); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	var resp wireResponse
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out.String())), &resp); err != nil {
+		t.Fatal(err)
+	}
+	var res toolResult
+	if err := json.Unmarshal(resp.Result, &res); err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError || !strings.Contains(res.text(t), "no transport") {
+		t.Fatalf("result = %+v", res)
+	}
+}
+
+func TestCancelledContext(t *testing.T) {
+	srv := New(Config{Log: log.New(io.Discard, "", 0)})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := srv.Serve(ctx, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n"), io.Discard)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}

@@ -1,0 +1,278 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/eachgo/wishframe/internal/bridge"
+	"github.com/eachgo/wishframe/internal/command"
+	"github.com/eachgo/wishframe/internal/document"
+)
+
+// Tool 是一个 MCP 工具：名字、说明、完整 JSON Schema，以及执行函数。
+//
+// Call 返回的值会被编成紧凑 JSON 放进一个 text content block，
+// 因此智能体拿到的就是 bridge 原语的原始结构，而不是二次包装的字符串。
+type Tool struct {
+	Name        string                                                       `json:"name"`
+	Description string                                                       `json:"description"`
+	InputSchema json.RawMessage                                              `json:"inputSchema"`
+	Call        func(ctx context.Context, args json.RawMessage) (any, error) `json:"-"`
+}
+
+// 七个工具名。与 bridge 的方法一一对应，方便人机对照。
+const (
+	ToolPing    = "wishframe_ping"
+	ToolSummary = "wishframe_summary"
+	ToolTree    = "wishframe_tree"
+	ToolInspect = "wishframe_inspect"
+	ToolDiff    = "wishframe_diff"
+	ToolPatch   = "wishframe_patch"
+	ToolSave    = "wishframe_save"
+)
+
+// ToolNames 按定义顺序列出全部工具名。
+var ToolNames = []string{
+	ToolPing, ToolSummary, ToolTree, ToolInspect, ToolDiff, ToolPatch, ToolSave,
+}
+
+// 空对象的 JSON Schema（ping / summary 不需要参数）。
+const emptySchema = `{"type":"object","properties":{},"additionalProperties":false}`
+
+func (s *Server) defineTools() []Tool {
+	return []Tool{
+		{
+			Name: ToolPing,
+			Description: "Ping the running Wishframe GUI. Returns the pid, the current revision " +
+				"and the file being edited.",
+			InputSchema: json.RawMessage(emptySchema),
+			Call:        s.toolPing,
+		},
+		{
+			Name: ToolSummary,
+			Description: "Read a compact document overview: revision, pages with viewports, " +
+				"node and annotation counts and unresolved annotations. Start here.",
+			InputSchema: json.RawMessage(emptySchema),
+			Call:        s.toolSummary,
+		},
+		{
+			Name: ToolTree,
+			Description: "Export a page's semantic node tree: ids, names, kinds, rects, a derived " +
+				"spatial hint such as top-bar or left-sidebar, and annotation counts.",
+			InputSchema: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"page": {
+						"type": "string",
+						"description": "Page id or name. Defaults to the first page."
+					}
+				},
+				"additionalProperties": false
+			}`),
+			Call: s.toolTree,
+		},
+		{
+			Name: ToolInspect,
+			Description: "Inspect one node by name or id: full rect, parent, props, states, " +
+				"annotations, and the computed rect when the node sits in an auto-layout container.",
+			InputSchema: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"target": {
+						"type": "string",
+						"description": "Node id (n_0007) or semantic name (sidebar_tree)."
+					},
+					"page": {
+						"type": "string",
+						"description": "Page id or name to search in. Defaults to all pages."
+					}
+				},
+				"required": ["target"],
+				"additionalProperties": false
+			}`),
+			Call: s.toolInspect,
+		},
+		{
+			Name: ToolDiff,
+			Description: "Read what changed since a revision: moves, resizes, renames, added and " +
+				"removed nodes and annotation updates. Cheap to poll.",
+			InputSchema: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"since_revision": {
+						"type": "integer",
+						"description": "The revision the client last saw.",
+						"minimum": 0
+					}
+				},
+				"required": ["since_revision"],
+				"additionalProperties": false
+			}`),
+			Call: s.toolDiff,
+		},
+		{
+			Name: ToolPatch,
+			Description: "Apply a batch of node operations atomically as one agent transaction. " +
+				"The whole batch either lands or rolls back; nothing is half written.",
+			InputSchema: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"summary": {
+						"type": "string",
+						"description": "One line shown in the GUI undo history."
+					},
+					"ops": {
+						"type": "array",
+						"description": "Operations: add_node, move_resize, rename, update_props, reparent, delete_node, set_state, add_annotation, resolve_annotation.",
+						"items": {"type": "object"}
+					}
+				},
+				"required": ["summary", "ops"],
+				"additionalProperties": false
+			}`),
+			Call: s.toolPatch,
+		},
+		{
+			Name:        ToolSave,
+			Description: "Save the document to disk. Omit path to write back to the current file.",
+			InputSchema: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"path": {
+						"type": "string",
+						"description": "Destination path, e.g. docs/prototype.wishframe.json."
+					}
+				},
+				"additionalProperties": false
+			}`),
+			Call: s.toolSave,
+		},
+	}
+}
+
+// ── 各工具实现 ──────────────────────────────────────────────────────────────
+
+func (s *Server) toolPing(ctx context.Context, _ json.RawMessage) (any, error) {
+	var out bridge.PingResult
+	if err := s.caller.Call(ctx, bridge.MethodPing, nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Server) toolSummary(ctx context.Context, _ json.RawMessage) (any, error) {
+	var out document.Summary
+	if err := s.caller.Call(ctx, bridge.MethodSummary, nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Server) toolTree(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		Page string `json:"page"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	var out document.TreeNode
+	if err := s.caller.Call(ctx, bridge.MethodTree, bridge.TreeParams{Page: args.Page}, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Server) toolInspect(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		Target string `json:"target"`
+		Page   string `json:"page"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(args.Target) == "" {
+		return nil, fmt.Errorf("inspect requires \"target\" (a node id or name)")
+	}
+	var out bridge.InspectResult
+	if err := s.caller.Call(ctx, bridge.MethodInspect,
+		bridge.InspectParams{Page: args.Page, Target: args.Target}, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Server) toolDiff(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		SinceRevision *int64 `json:"since_revision"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	if args.SinceRevision == nil {
+		return nil, fmt.Errorf("diff requires \"since_revision\"")
+	}
+	var out document.DocumentDiff
+	if err := s.caller.Call(ctx, bridge.MethodDiff,
+		bridge.DiffParams{SinceRevision: *args.SinceRevision}, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Server) toolPatch(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		Summary string       `json:"summary"`
+		Ops     []command.Op `json:"ops"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(args.Summary) == "" {
+		return nil, fmt.Errorf("patch requires \"summary\"")
+	}
+	if len(args.Ops) == 0 {
+		return nil, fmt.Errorf("patch requires at least one op")
+	}
+	var out command.Event
+	if err := s.caller.Call(ctx, bridge.MethodApply, bridge.ApplyParams{
+		Summary: args.Summary,
+		Ops:     args.Ops,
+	}, &out); err != nil {
+		return nil, err
+	}
+	// Headless 模式：事务成功后立刻原子写回磁盘（Live 模式由 GUI 决定何时保存）。
+	if s.autosave != nil {
+		if err := s.autosave(ctx); err != nil {
+			return nil, fmt.Errorf("transaction applied (revision %d) but saving failed: %w", out.Revision, err)
+		}
+	}
+	return out, nil
+}
+
+func (s *Server) toolSave(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		Path string `json:"path"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	var out bridge.SaveResult
+	if err := s.caller.Call(ctx, bridge.MethodSave, bridge.SaveParams{Path: args.Path}, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// decodeArgs 解码工具参数：缺省、null、空对象都表示"没有参数"。
+func decodeArgs(raw json.RawMessage, into any) error {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	if err := json.Unmarshal(raw, into); err != nil {
+		return fmt.Errorf("invalid arguments: %w", err)
+	}
+	return nil
+}

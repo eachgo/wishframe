@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"github.com/eachgo/wishframe/internal/bridge"
 	"github.com/eachgo/wishframe/internal/command"
 	"github.com/eachgo/wishframe/internal/document"
+	"github.com/eachgo/wishframe/internal/mcp"
 	"github.com/eachgo/wishframe/internal/storage"
 )
 
@@ -60,6 +62,7 @@ const usage = `wf — 愿型（Wishframe）命令行工具
   patch --summary "<msg>" [--ops '<json>' | --ops-file <path>]
                                         提交一批事务（省略 ops 时从 stdin 读 JSON 数组）
   save [--path <path>]                  保存当前文档
+  mcp                                  以 stdio MCP 服务器运行（供 Claude Desktop 等客户端接入）
 
 示例:
   wf summary
@@ -199,6 +202,14 @@ func (s *session) call(method string, params, result any) error {
 	return s.caller.Call(ctx, method, params, result)
 }
 
+// callCtx 用于需要沿用调用方 ctx 的场景（MCP 会话里的保存）。
+func (s *session) callCtx(ctx context.Context, method string, params, result any) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return s.caller.Call(ctx, method, params, result)
+}
+
 type app struct {
 	opts   globalOptions
 	stdin  io.Reader
@@ -209,7 +220,7 @@ type app struct {
 // knownCommands 是全部子命令，用于在连接任何东西之前先拒绝拼写错误。
 var knownCommands = map[string]bool{
 	"ping": true, "summary": true, "tree": true,
-	"inspect": true, "diff": true, "patch": true, "save": true,
+	"inspect": true, "diff": true, "patch": true, "save": true, "mcp": true,
 }
 
 func (a *app) run() error {
@@ -241,6 +252,8 @@ func (a *app) run() error {
 		return a.runPatch(sess)
 	case "save":
 		return a.runSave(sess)
+	case "mcp":
+		return a.runMCP(sess)
 	default:
 		return usagef("未知子命令 %q（可用：ping summary tree inspect diff patch save）", a.opts.cmd)
 	}
@@ -468,6 +481,24 @@ func (a *app) runSave(sess *session) error {
 		out.Path = sess.path
 	}
 	return a.printJSON(out)
+}
+
+// runMCP 把 stdio 变成 MCP 端点：stdout 只写协议帧，日志走 stderr。
+func (a *app) runMCP(sess *session) error {
+	cfg := mcp.Config{
+		Caller:  sess.caller,
+		Log:     log.New(a.stderr, "wf mcp: ", log.LstdFlags),
+		Version: bridge.Version(),
+	}
+	if sess.mode == ModeHeadless {
+		// 无头模式没有人替我们保存：每次 patch 成功后原子写回磁盘。
+		cfg.Autosave = func(ctx context.Context) error {
+			var saved bridge.SaveResult
+			return sess.callCtx(ctx, bridge.MethodSave, bridge.SaveParams{Path: sess.path}, &saved)
+		}
+	}
+	srv := mcp.New(cfg)
+	return srv.Serve(context.Background(), a.stdin, a.stdout)
 }
 
 // readOps 按优先级取事务 JSON：--ops > --ops-file > stdin。
