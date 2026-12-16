@@ -1,0 +1,354 @@
+{
+  "schema_version": "0.1",
+  "revision": 14,
+  "meta": {
+    "title": "Workspace Main Prototype",
+    "description": "愿型 M0 样例：桌面端三栏工作区线框，含工具栏、分栏、树形大纲、占位区、动态状态与批注。",
+    "design_refs": [
+      "docs/design.md"
+    ]
+  },
+  "pages": [
+    {
+      "id": "p_main",
+      "name": "main_window",
+      "viewport": {
+        "w": 1280,
+        "h": 800
+      },
+      "states": [
+        {
+          "name": "default"
+        },
+        {
+          "name": "loading"
+        }
+      ],
+      "active_state": "default",
+      "root": {
+        "id": "n_root",
+        "name": "window_root",
+        "kind": "container",
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "w": 1280,
+          "h": 800
+        },
+        "layout": {
+          "mode": "column"
+        },
+        "children": [
+          {
+            "id": "n_tb",
+            "name": "top_toolbar",
+            "kind": "toolbar",
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "w": 1280,
+              "h": 44
+            },
+            "props": {
+              "items": [
+                "Open",
+                "Save",
+                "Export"
+              ]
+            }
+          },
+          {
+            "id": "n_body",
+            "name": "workspace_split",
+            "kind": "split_pane",
+            "rect": {
+              "x": 0,
+              "y": 44,
+              "w": 1280,
+              "h": 712
+            },
+            "props": {
+              "direction": "horizontal",
+              "ratio": 0.22
+            },
+            "children": [
+              {
+                "id": "n_side",
+                "name": "sidebar",
+                "kind": "container",
+                "rect": {
+                  "x": 0,
+                  "y": 44,
+                  "w": 282,
+                  "h": 712
+                },
+                "layout": {
+                  "mode": "column",
+                  "gap": 8,
+                  "padding": 8
+                },
+                "children": [
+                  {
+                    "id": "n_tree",
+                    "name": "sidebar_tree",
+                    "kind": "tree",
+                    "rect": {
+                      "x": 8,
+                      "y": 52,
+                      "w": 266,
+                      "h": 480
+                    },
+                    "props": {
+                      "label": "Pages"
+                    },
+                    "states": [
+                      {
+                        "name": "default"
+                      },
+                      {
+                        "name": "empty",
+                        "text": "No pages yet"
+                      }
+                    ],
+                    "active_state": "default"
+                  },
+                  {
+                    "id": "n_palette",
+                    "name": "widget_palette",
+                    "kind": "list",
+                    "rect": {
+                      "x": 8,
+                      "y": 540,
+                      "w": 266,
+                      "h": 208
+                    },
+                    "props": {
+                      "label": "Widgets",
+                      "items": [
+                        "Container",
+                        "Button",
+                        "Input",
+                        "Table"
+                      ]
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "n_canvas",
+                "name": "editor_canvas",
+                "kind": "placeholder",
+                "rect": {
+                  "x": 282,
+                  "y": 44,
+                  "w": 998,
+                  "h": 712
+                },
+                "props": {
+                  "label": "Main Viewport",
+                  "ref": "docs/design.md#canvas"
+                }
+              }
+            ]
+          },
+          {
+            "id": "n_status",
+            "name": "status_bar",
+            "kind": "statusbar",
+            "rect": {
+              "x": 0,
+              "y": 756,
+              "w": 1280,
+              "h": 44
+            },
+            "props": {
+              "items": [
+                "Ready",
+                "rev 14",
+                "agent: offline"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "p_settings",
+      "name": "settings_dialog",
+      "viewport": {
+        "w": 640,
+        "h": 480
+      },
+      "states": [
+        {
+          "name": "default"
+        }
+      ],
+      "active_state": "default",
+      "root": {
+        "id": "n_modal",
+        "name": "settings_modal",
+        "kind": "modal",
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "w": 640,
+          "h": 480
+        },
+        "layout": {
+          "mode": "column",
+          "gap": 12,
+          "padding": 16
+        },
+        "children": [
+          {
+            "id": "n_title",
+            "name": "settings_title",
+            "kind": "text",
+            "rect": {
+              "x": 16,
+              "y": 16,
+              "w": 608,
+              "h": 32
+            },
+            "props": {
+              "text": "Settings"
+            }
+          },
+          {
+            "id": "n_tabs",
+            "name": "settings_tabs",
+            "kind": "tabs",
+            "rect": {
+              "x": 16,
+              "y": 60,
+              "w": 608,
+              "h": 40
+            },
+            "props": {
+              "items": [
+                "General",
+                "Appearance"
+              ],
+              "active_tab": "General"
+            }
+          },
+          {
+            "id": "n_breadcrumb",
+            "name": "settings_path",
+            "kind": "breadcrumb",
+            "rect": {
+              "x": 16,
+              "y": 112,
+              "w": 608,
+              "h": 24
+            },
+            "props": {
+              "items": [
+                "Home",
+                "Settings"
+              ]
+            }
+          },
+          {
+            "id": "n_toggle",
+            "name": "grid_toggle",
+            "kind": "toggle",
+            "rect": {
+              "x": 16,
+              "y": 148,
+              "w": 200,
+              "h": 24
+            },
+            "props": {
+              "label": "Show grid",
+              "checked": true
+            }
+          },
+          {
+            "id": "n_confirm",
+            "name": "confirm_button",
+            "kind": "button",
+            "rect": {
+              "x": 528,
+              "y": 424,
+              "w": 96,
+              "h": 32
+            },
+            "props": {
+              "label": "OK"
+            }
+          },
+          {
+            "id": "n_cancel",
+            "name": "cancel_button",
+            "kind": "button",
+            "rect": {
+              "x": 420,
+              "y": 424,
+              "w": 96,
+              "h": 32
+            },
+            "props": {
+              "label": "Cancel"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "annotations": [
+    {
+      "id": "a_0001",
+      "target": {
+        "node_id": "n_tree"
+      },
+      "author": "human",
+      "kind": "behavior",
+      "body": "支持双击直接重命名，右键弹出新建与删除菜单",
+      "status": "open"
+    },
+    {
+      "id": "a_0002",
+      "target": {
+        "node_id": "n_canvas"
+      },
+      "author": "agent",
+      "kind": "design_ref",
+      "body": "画布的高保真视觉稿见 docs/design.md#canvas，此处仅保留语义占位。",
+      "status": "open"
+    },
+    {
+      "id": "a_0003",
+      "target": {
+        "node_id": "n_palette"
+      },
+      "author": "human",
+      "kind": "constraint",
+      "body": "控件托盘只放 M0 已支持的 18 种控件，不要引入自定义图形。",
+      "status": "open"
+    },
+    {
+      "id": "a_0004",
+      "target": {
+        "node_id": "n_confirm"
+      },
+      "author": "agent",
+      "kind": "intent",
+      "body": "确认后写盘并关闭弹窗，失败时原地提示错误。",
+      "status": "open"
+    },
+    {
+      "id": "a_0005",
+      "target": {
+        "page_id": "p_settings",
+        "x": 320,
+        "y": 240
+      },
+      "author": "human",
+      "kind": "question",
+      "body": "设置页是否也需要 empty / loading 状态？",
+      "status": "resolved"
+    }
+  ]
+}
