@@ -31,8 +31,9 @@
 
 ### GUI（`internal/gui`）额外约定
 
-- **mygo 只出现在 `internal/gui` 与 `cmd/`**：`internal/document`、`internal/command`、
-  `internal/storage` 保持零 GUI 依赖，M2 的 CLI 与 Bridge 才能复用同一内核。
+- **mygo 只出现在 `internal/gui` 与 `cmd/wishframe`**：`internal/document`、`internal/command`、
+  `internal/storage`、`internal/bridge`、`internal/cli`、`cmd/wf` 全部保持零 GUI 依赖。
+  新增包若想 import `internal/gui`，先问一句“CLI 需要它吗”。
 - **几何与吸附保持纯 Go**：`canvas_math.go` / `snap.go` 不 import mygo，
   这样 `go test -race ./...` 在无显示器环境也能全量验证。
 - **拖拽/缩放只改本地预览**：过程中只更新 `DragDraft` 与 `SnapGuides`，
@@ -41,12 +42,35 @@
   不要只靠“看起来对”。改了 `wireframe.go` 的绘制就要过 `wireframe_test.go`。
 - `p.Line` 只画轴对齐线段，斜线必须用 `strokeSeg`（内部走 `Path`），否则会退化成 1px 边线。
 - 提交 GUI 相关改动前建议多跑一条：`go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.13 vet ./...`。
+- **跨协程只能经 `ui.Context.Post` 更新 UI**：Bridge 的 HTTP 协程会触发重绘，
+  `App.requestRefresh()` 已经把这件事收口；不要从任意协程直接写 mygo 信号。
+
+### 智能体平面（`internal/bridge`、`internal/cli`、`cmd/wf`）额外约定
+
+- **这两个包与 `cmd/wf` 严禁 import mygo**（间接也不行）：`go list -deps ./cmd/wf`
+  里出现 `github.com/egoist/mygo` 就是回归。`wf` 要始终是几 MB、毫秒启动的纯命令行程序。
+- **同一套分发**：Live（Bridge）与 Headless（磁盘）必须走同一个 `bridge.Handler`，
+  新增方法只写一份；用 `bridge.Backend` 抽象两端差异，不要在 CLI 里另写一份语义。
+- **协议强类型**：新增 RPC 方法必须同时给出 typed Params/Result、错误码映射与回滚测试；
+  参数与结果不使用 `map[string]any`。`tx.apply` 的作者由服务端强制写成 `agent`，
+  请求里不得出现 author 字段。
+- **安全边界不许放宽**：只监听 `127.0.0.1` 的随机端口，每次启动新随机 token，
+  `X-Wishframe-Token` 必须常量时间比较；`.wf-bridge.json` 固定 `0600` 且不进版本库；
+  GUI 退出必须删除发现文件，并对残骸做探活清理。
+- **CLI 输出契约**：stdout 只有一行紧凑 JSON，诊断走 stderr，退出码 `0/1/2`。
+  改动输出结构等于改 API，必须同步 README 的 `wf` 速查表。
 
 ## 里程碑纪律
 
-**M0（文档内核、统一命令总线与存储层）、M1（`mygo` 线框画布 MVP）已完成，当前进入 M2
-（DevTools 协议与 CLI）。**
-`internal/document` / `internal/command` / `internal/storage` 已定型：画布与检查器
-只能经命令总线提交修改，不得绕过总线直接改 AST；GUI 代码放 `internal/gui/`，
-入口放 `cmd/wishframe/`，继续保持纯 Go 零 cgo。M2 的 Bridge 应订阅
-`command.Bus` 并用 `Controller.SetHighlighted` 驱动画布上的变更高亮。
+**M0（文档内核）、M1（`mygo` 线框画布 MVP）、M2（DevTools Bridge 与 `wf` CLI）已完成，
+当前进入 M3（动态 States、自动布局、MCP Server 与打包格式定稿）。**
+
+已定型、不要随手改动的边界：
+
+- `internal/document` / `internal/command` / `internal/storage` 是内核：画布、检查器、Bridge、
+  CLI 都只能经命令总线提交修改，不得绕过总线直接改 AST。
+- `internal/bridge` 是协议与分发的唯一实现；`internal/cli` 只是它的一层薄外壳，
+  M3 的 MCP Server 也必须复用它，而不是另起一套方法表。
+- `internal/gui` 负责人类平面：`Controller` 已满足 `bridge.Backend`（经由 `BridgeBackend`），
+  外部事务由 `onBusEvent` 自动归一化（脏标记、选区清理、智能体高亮）。
+- 继续保持纯 Go 零 cgo；除 `mygo` 外不新增第三方依赖。

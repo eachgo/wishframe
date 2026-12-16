@@ -19,6 +19,26 @@ go run ./cmd/wishframe testdata/sample.wishframe.json   # 直接打开一份完�
 首个窗口会自动把整页缩放到窗口内（"适应窗口"随时可用）。`go run ./cmd/wishframe` 是唯一的入口，
 原型文件是可直接 `git diff` 的单文件 JSON（`*.wishframe.json`）。
 
+GUI 启动时会在原型文件所在目录（未打开文件时是当前工作目录）写出 `.wf-bridge.json`
+（权限 `0600`，含随机 token），终端里的智能体用 `wf` 连上来就能实时读写同一份文档：
+
+```bash
+go run ./cmd/wf summary                       # 自动发现在线 GUI，读文档概览
+go run ./cmd/wf tree --page main_window       # 精简语义树（带派生方位标签）
+go run ./cmd/wf inspect sidebar_tree          # 单个部件的 rect / props / 批注
+echo '[{"type":"rename","node_id":"n_tree","name":"outline_tree"}]' \
+  | go run ./cmd/wf patch --summary "rename the outline"   # 实时写回画布
+go run ./cmd/wf diff --since 14               # 读取人类自上次以来的改动
+```
+
+没有在线 GUI 时用 `--file` 直接操作磁盘（同一套校验与回滚语义）：
+
+```bash
+go run ./cmd/wf --file testdata/sample.wishframe.json --headless summary
+```
+
+`wf` 只输出一行紧凑 JSON 到 stdout，诊断信息走 stderr，退出码 `0` / `1`（运行失败）/ `2`（用法错误）。
+
 ### 交互速查
 
 | 操作 | 手势 / 快捷键 |
@@ -35,12 +55,66 @@ go run ./cmd/wishframe testdata/sample.wishframe.json   # 直接打开一份完�
 | 撤销 / 重做 | `Ctrl+Z` / `Ctrl+Y`、`Ctrl+Shift+Z` |
 | 保存 / 另存为 | `Ctrl+S` / 顶部按钮（首次保存会弹出路径输入） |
 | 网格吸附 | 顶部"网格"复选框（`Ctrl+G`） |
+| 清除智能体高亮 | 工具栏"清除高亮"（仅在有智能体改动时出现） |
+
+## 智能体协作（DevTools 协议）
+
+GUI 与 CLI 共用一套 JSON-RPC 2.0 方法与同一份命令总线：智能体的每一次批量修改都是一个
+`Transaction{Author: agent}`，人类在 GUI 里按一次 `Ctrl+Z` 就能整条撤回。
+
+### `wf` 子命令
+
+| 命令 | 作用 | 输出要点 |
+| :--- | :--- | :--- |
+| `wf ping` | 探活在线 GUI | `pid`、`revision`、`file_path` |
+| `wf summary` | 文档概览 | 页面清单、视口、`design_refs`、未解决批注数 |
+| `wf tree [--page <p>]` | 页面语义树 | 节点层级 + 简略 `rect` + 派生方位标签（`top-bar`、`left-sidebar`…） |
+| `wf inspect <name-or-id>` | 单个部件详情 | 完整 `rect`、父子关系、`props`、`states`、关联批注 |
+| `wf diff --since <rev>` | 增量变更 | 人类自 `rev` 以来的移动/缩放/改名/增删/批注变化 |
+| `wf patch --summary "<msg>"` | 提交事务 | `--ops '<json>'`、`--ops-file <path>` 或 stdin 的 JSON 数组 |
+| `wf save [--path <p>]` | 落盘 | 写回当前文件或指定路径 |
+
+全局选项：`--file <path>`（无头模式必需）、`--bridge <discovery.json>`、`--headless`。
+
+### 写入原语（`tx.apply`）
+
+`add_node`、`move_resize`、`rename`、`update_props`、`reparent`、`delete_node`、`set_state`、
+`add_annotation`、`resolve_annotation`。整批要么全部生效，要么完全回滚——被拒绝的事务连
+一个字节都不会写进磁盘。
+
+```bash
+# 智能体在画布上搭一行操作按钮，人类随即在 GUI 里看到并可以直接拖拽微调
+echo '[
+  {"type":"add_node","page_id":"p_main","parent_id":"n_body","node":{
+    "name":"action_row","kind":"toolbar","rect":{"x":0,"y":756,"w":1280,"h":44},
+    "props":{"items":["Save","Cancel"]}}},
+  {"type":"add_annotation","annotation":{
+    "target":{"node_id":"n_root"},"author":"agent","kind":"intent",
+    "body":"底部操作栏先固定居右，等视觉稿确定后再调"}}
+]' | go run ./cmd/wf patch --summary "agent drafts the action row"
+```
+
+### 连接与安全
+
+- Bridge 只监听 `127.0.0.1` 的**随机空闲端口**，每次启动生成新的 32 字节随机 token；
+- 发现文件 `.wf-bridge.json`（`0600`，已在 `.gitignore` 中排除）记录 `{pid, addr, token, file_path, started_at}`；
+- 每个请求必须带 `X-Wishframe-Token`，不匹配直接 `401`；
+- GUI 正常退出会删掉发现文件；被强杀留下的残骸由 `wf` 探活失败时自动清理；
+- `--no-bridge` 可以完全关掉上述能力（纯离线画图）。
+
+### 一次完整的人机来回
+
+1. 人类在 GUI 里拖出骨架、给区域命名（`filter_bar`、`result_table`），并给关键部件钉批注；
+2. 智能体 `wf summary` + `wf tree` 摸清结构，`wf inspect result_table` 看细节，据此写代码；
+3. 智能体 `wf patch` 补上新部件，人类屏幕立刻出现变更高亮，可以直接拖拽微调或一键撤回；
+4. 智能体 `wf diff --since <rev>` 精确拿到人类的微调，不必重读整张图。
 
 ## 当前状态
 
-**M1 已完成 · 线框画布 MVP 可用**：三栏工作区、18 种控件线框渲染、拖拽/缩放/吸附、大纲与检查器、
-批注、本地 JSON 读写全部打通；人类的所有修改都经统一命令总线提交，与 M0 的撤销栈、diff 引擎共用一套。
-`gofmt` / `go build` / `go vet` / `go test -race ./...` 全绿，零 cgo。
+**M2 已完成 · 人机实时联动可用**：在 M1 的三栏线框工作区之上，加入了本地 DevTools Bridge
+（JSON-RPC 2.0，只监听 `127.0.0.1`）+ `wf` CLI（Live / Headless 双模式）。智能体改画布时人类屏幕
+毫秒级热更新并打出变更高亮，人类按 `Ctrl+Z` 一键撤回智能体的批量修改。
+`gofmt` / `go build` / `go vet` / `go test -race ./...` 全绿，零 cgo，除 `mygo` 外无第三方依赖。
 
 | 文档 / 包 | 内容 |
 | :--- | :--- |
@@ -49,7 +123,10 @@ go run ./cmd/wishframe testdata/sample.wishframe.json   # 直接打开一份完�
 | [`internal/command`](internal/command) | 统一命令总线、原子事务、共享撤销栈 |
 | [`internal/storage`](internal/storage) | `Store` 抽象与原子 JSON 单文件存储 |
 | [`internal/gui`](internal/gui) | 画布几何与吸附、视图状态机、线框渲染、三栏工作区 |
-| [`cmd/wishframe`](cmd/wishframe) | GUI 入口 |
+| [`internal/bridge`](internal/bridge) | JSON-RPC 2.0 协议、方法分发、本地服务、发现文件、客户端 |
+| [`internal/cli`](internal/cli) | `wf` 命令实现：模式路由、Live / Headless 传输、紧凑 JSON 输出 |
+| [`cmd/wishframe`](cmd/wishframe) | GUI 入口（同时开启 Bridge） |
+| [`cmd/wf`](cmd/wf) | CLI 入口（不依赖 mygo，单独几 MB 的轻量二进制） |
 
 `internal/gui` 内部分四层，越靠前越可无头测试：
 
@@ -66,13 +143,16 @@ go run ./cmd/wishframe testdata/sample.wishframe.json   # 直接打开一份完�
 Wishframe/
 ├── .github/workflows/ci.yml  gofmt / build / vet / test -race
 ├── cmd/
-│   └── wishframe/            GUI 入口：wishframe [file.wishframe.json]
+│   ├── wishframe/            GUI 入口：wishframe [--no-bridge] [file.wishframe.json]
+│   └── wf/                   CLI 入口：wf <ping|summary|tree|inspect|diff|patch|save>
 ├── doc/
 │   └── spec.md               规格与设计文档
 ├── internal/
 │   ├── document/             语义树 AST、派生方位标签、diff 引擎
 │   ├── command/              统一命令总线、原子事务、共享撤销栈
 │   ├── storage/              Store 抽象与原子 JSON 单文件存储
+│   ├── bridge/               JSON-RPC 2.0 协议、分发、本地服务、发现文件、客户端
+│   ├── cli/                  wf 命令：模式路由、Live / Headless 传输、JSON 输出
 │   └── gui/                  画布几何与吸附、视图状态机、线框渲染、三栏工作区
 ├── testdata/
 │   └── sample.wishframe.json 完整合法的桌面端原型样例
@@ -84,7 +164,8 @@ Wishframe/
 └── .editorconfig
 ```
 
-M2 起将新增 `internal/bridge/`（DevTools Bridge，JSON-RPC 2.0）。
+M3 的 MCP Server 会作为 `internal/cli` 之上的一层薄封装出现，仍然复用
+`internal/bridge` 的同一套方法与错误码。
 
 ## 路线图
 
@@ -92,7 +173,7 @@ M2 起将新增 `internal/bridge/`（DevTools Bridge，JSON-RPC 2.0）。
 | :--- | :--- |
 | M0 | ✅ 已完成 · 文档内核与命令总线：数据结构、Undo 栈、Diff 引擎、Storage 抽象 |
 | M1 | ✅ 已完成 · mygo 线框画布 MVP：三栏工作区、18 种控件渲染、拖拽/吸附、命名、批注、本地读写 |
-| M2 | DevTools 协议与 CLI：本地 Bridge、`wf` 命令行、实时热更新与变更高亮 |
+| M2 | ✅ 已完成 · DevTools 协议与 CLI：本地 Bridge、`wf` 命令行、实时热更新与变更高亮 |
 | M3 | 动态 States、Row/Column 自动布局、MCP Server、定稿打包格式 |
 
 ## 开发前提
