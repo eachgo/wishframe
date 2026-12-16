@@ -45,7 +45,7 @@
 - **跨协程只能经 `ui.Context.Post` 更新 UI**：Bridge 的 HTTP 协程会触发重绘，
   `App.requestRefresh()` 已经把这件事收口；不要从任意协程直接写 mygo 信号。
 
-### 智能体平面（`internal/bridge`、`internal/cli`、`cmd/wf`）额外约定
+### 智能体平面（`internal/bridge`、`internal/cli`、`internal/mcp`、`cmd/wf`）额外约定
 
 - **这两个包与 `cmd/wf` 严禁 import mygo**（间接也不行）：`go list -deps ./cmd/wf`
   里出现 `github.com/egoist/mygo` 就是回归。`wf` 要始终是几 MB、毫秒启动的纯命令行程序。
@@ -60,17 +60,33 @@
 - **CLI 输出契约**：stdout 只有一行紧凑 JSON，诊断走 stderr，退出码 `0/1/2`。
   改动输出结构等于改 API，必须同步 README 的 `wf` 速查表。
 
+### MCP（`internal/mcp`）额外约定
+
+- **stdout 只写协议帧**：一行一个 JSON 对象；任何日志、告警、调试输出一律走 stderr，
+  写错一行就会让 MCP 客户端断开连接。
+- **工具失败 != 协议失败**：事务回滚、找不到节点这类问题必须返回 `isError: true` 的**结果**
+  （会话继续、模型可读），只有 JSON-RPC 层面的错误才用 error 帧。
+- 新增工具要同时写 JSON Schema、`ToolNames`、以及 mcp_test 里的成功与失败用例；
+  工具名统一 `wishframe_` 前缀，必须一一对应 `bridge` 的既有方法，不要在 MCP 里发明新语义。
+- 与 CLI 一样**严禁 import mygo**。
+
 ## 里程碑纪律
 
-**M0（文档内核）、M1（`mygo` 线框画布 MVP）、M2（DevTools Bridge 与 `wf` CLI）已完成，
-当前进入 M3（动态 States、自动布局、MCP Server 与打包格式定稿）。**
+**M0（文档内核）、M1（`mygo` 线框画布 MVP）、M2（DevTools Bridge 与 `wf` CLI）、
+M3（动态 States、自动布局、MCP Server、ZIP 归档）已完成，当前进入 M4。**
 
 已定型、不要随手改动的边界：
 
 - `internal/document` / `internal/command` / `internal/storage` 是内核：画布、检查器、Bridge、
-  CLI 都只能经命令总线提交修改，不得绕过总线直接改 AST。
-- `internal/bridge` 是协议与分发的唯一实现；`internal/cli` 只是它的一层薄外壳，
-  M3 的 MCP Server 也必须复用它，而不是另起一套方法表。
+  CLI、MCP 都只能经命令总线提交修改，不得绕过总线直接改 AST。
+- **自动布局只产出结果、不改 AST**：`ComputePageLayout` 返回 `节点 ID → Rect`，
+  画布与命中检测都经 `RenderState.RectOf` 取同一份坐标；不要在绘制里另算一遍。
+- **动态状态只有一处求值**：可见子节点与覆盖文案统一走
+  `document.VisibleChildren` / `EffectiveText` / `EffectiveNodeView`，不要在 GUI 或协议里重复判断。
+- `internal/bridge` 是协议与分发的唯一实现；`internal/cli` 与 `internal/mcp` 只是它的外壳，
+  新能力一律加在 bridge 方法上，再薄封装到 CLI / MCP。
 - `internal/gui` 负责人类平面：`Controller` 已满足 `bridge.Backend`（经由 `BridgeBackend`），
   外部事务由 `onBusEvent` 自动归一化（脏标记、选区清理、智能体高亮）。
+- 存储按扩展名分派：`storage.OpenStore(path)` 是唯一入口，`.wishframe` 走 ZIP、其余走单文件 JSON；
+  新增格式要同时补 `OpenStore` 分支、往返测试与 `wf pack/unpack`。
 - 继续保持纯 Go 零 cgo；除 `mygo` 外不新增第三方依赖。

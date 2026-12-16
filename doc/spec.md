@@ -147,16 +147,35 @@
 }
 ```
 
-## 4. 存储格式策略（待定项）
+## 4. 存储格式策略（已定案）
 
-底层数据全面采用 **JSON**（复用 Go 标准库，零外部依赖）。物理封装通过 `Storage` 接口隔离，以下两种方案留待原型验证阶段最终拍板：
+底层数据全面采用 **JSON**（复用 Go 标准库，零外部依赖）。物理封装通过 `storage.Store` 接口隔离，
+**两种形态同时支持**，由扩展名选择实现（`storage.OpenStore`）：
 
-| 方案 | 物理形态 | 优势 | 权衡 |
+| 形态 | 路径 | 何时用 | 结构 |
 | :--- | :--- | :--- | :--- |
-| 方案 A：单文件 JSON | `*.wishframe.json` | 零解压开销、可直接 `git diff`、任意编辑器可打开 | 多页大型原型单文件较长，不便内嵌参考缩略图 |
-| 方案 B：标准 ZIP 多层级 JSON 包 | `*.wishframe`（ZIP 归档，内含 `manifest.json`、`pages/<name>.json`、`annotations.json`、`refs/`） | 模块化清晰、按页加载、可打包外部位图参考或快照 | 二进制归档无法直接文本 `git diff`（可辅以解压目录模式） |
+| 单文件 JSON | `*.wishframe.json` | 默认形态：小中型原型、需要 `git diff` 与任意编辑器打开 | 整份 `Document` 的 2 空格缩进 JSON |
+| 标准 ZIP 多层级包 | `*.wishframe` | 大型多页原型、需要按页拆分或将来内嵌参考位图/快照 | 见下 |
 
-架构约定：核心引擎仅依赖逻辑 `Document` 结构，不感知物理存储形态，必要时可同时支持“解压目录/单 JSON”与“ZIP 归档”互相转换。
+ZIP 归档的固定布局：
+
+```
+manifest.json         {schema_version, revision, meta, format: "wishframe-zip", page_order[]}
+pages/<page_id>.json   每页一份独立 JSON（2 空格缩进）
+annotations.json      {annotations[]}
+```
+
+约定与取舍：
+
+- **两种形态无损互转**：`wf pack <src.json> <dst.wishframe>` 与
+  `wf unpack <src.wishframe> <dst.json>`，往返后文档逐字段相同。
+- **归档条目时间戳固定**：同一份文档两次保存得到完全相同的字节，
+  因此 ZIP 归档也能进 Git 并保持空 diff（保住方案 A 的核心好处）。
+- **写盘一律原子**：同目录临时文件 → `Sync` → `Chmod` → `os.Rename`，失败不留半截文件、
+  也不留临时文件；读盘必须先过 `document.Validate()`。
+- **拒绝 zip slip**：条目名出现绝对路径、反斜杠或任何 `..` 段直接报错，归档不能决定文件写到哪。
+- **页面 ID 也是文件名片段**：写盘前校验它不含 `/ \ : * ? " < > |` 且不以 `.` 开头。
+- 核心引擎仅依赖逻辑 `Document`，不感知物理存储形态；GUI、`wf`、MCP 全部经同一个 `storage.OpenStore`。
 
 ## 5. 人类交互平面（`mygo` GUI 规格）
 
@@ -189,7 +208,8 @@
 
 - **联机模式（Live Bridge）**：`mygo` GUI 启动时自动在本地监听回环端口（`127.0.0.1` 或 Unix Socket / Windows Named Pipe），并在工作目录或用户运行时目录写入连接发现信息，智能体可实时读取并驱动当前打开的画布。
 - **无头模式（Headless CLI）**：当 GUI 未启动时，CLI 可直接对磁盘上的原型文件执行 `tree`、`inspect`、`patch` 等操作，适合纯终端自动化工作流。
-- **双入口适配**：底层统一为 JSON-RPC 2.0 协议，向上薄封装出 **CLI 命令（`wf` / `wishframe`）** 与 **MCP Server**，兼容任意终端 Coding Agent。
+- **双入口适配**：底层统一为 JSON-RPC 2.0 协议，向上薄封装出 **CLI 命令（`wf` / `wishframe`）** 与 **MCP Server**（`wf mcp`，stdio 传输，七个工具与 §6.2/§6.3 方法一一对应），
+  兼容任意终端 Coding Agent 与 MCP 客户端。两个入口共用同一份 `bridge.Handler`，语义不会漂移。
 
 ### 6.2 核心读取原语（Context-Efficient Read）
 
@@ -235,16 +255,26 @@
 
 | 阶段 | 目标范围 | 验收标准 |
 | :--- | :--- | :--- |
-| M0：文档内核与命令总线 | 定义 Go 数据结构、语义树操作、Command Bus、Undo 栈、Diff 引擎与 Storage 抽象 | 纯 Go 单元测试覆盖所有原子操作、回滚与 diff 准确性，通过 `go test -race ./...` |
-| M1：`mygo` 线框画布 MVP | 三栏工作区、基础控件渲染、拖拽/缩放/吸附、部件命名、批注钉、JSON 本地读写 | 人类可在 2 分钟内独立画出一套带命名与批注的桌面端线框图并保存重开 |
-| M2：DevTools 协议与 CLI | 本地 Bridge、CLI（`summary / tree / inspect / diff / patch`）、GUI 实时热更新与变更高亮 | 终端 Agent 可读取人类画布并实时回写节点，人类在 GUI 按 `Ctrl+Z` 可撤回 Agent 修改 |
-| M3：状态机、布局与生态完善 | 动态面板 States、Row/Column 自动布局、MCP Server 封装、最终确定 ZIP/JSON 打包格式 | 跑通多状态原型与外部 Coding Agent 的完整闭环 |
+| M0：文档内核与命令总线 ✅ | 定义 Go 数据结构、语义树操作、Command Bus、Undo 栈、Diff 引擎与 Storage 抽象 | 纯 Go 单元测试覆盖所有原子操作、回滚与 diff 准确性，通过 `go test -race ./...` |
+| M1：`mygo` 线框画布 MVP ✅ | 三栏工作区、基础控件渲染、拖拽/缩放/吸附、部件命名、批注钉、JSON 本地读写 | 人类可在 2 分钟内独立画出一套带命名与批注的桌面端线框图并保存重开 |
+| M2：DevTools 协议与 CLI ✅ | 本地 Bridge、CLI（`summary / tree / inspect / diff / patch`）、GUI 实时热更新与变更高亮 | 终端 Agent 可读取人类画布并实时回写节点，人类在 GUI 按 `Ctrl+Z` 可撤回 Agent 修改 |
+| M3：状态机、布局与生态完善 | 动态面板 States、Row/Column/Grid 自动布局、MCP Server 封装、ZIP/JSON 双存储定案 | ✅ 已完成：状态解析与布局求解在 `internal/document`，GUI 可切换状态与布局，`wf mcp` 提供七个 MCP 工具，`*.wishframe` 归档与 `wf pack/unpack` 落地 |
 
 ## 9. 待决事项（Open Questions）
 
-以下细节留待后续讨论逐步定案，不阻塞 M0 启动：
+已定案（M3 收口）：
 
-1. **存储打包最终形态**：默认采用单文件 JSON，还是默认采用标准 ZIP 多层级 JSON 包（或提供双向导出/目录模式）？
-2. **页面跳转连线（Flow）优先级**：是否需要在 M2/M3 中支持 Axure 式的按钮点击跳转页面/切换状态连线，还是前期仅靠批注表达即可？
-3. **语义名约束策略**：同页面内部件 `name` 是否强制唯一（自动加后缀如 `button_2`），还是允许重名并在协议层通过路径/ID 消歧？
-4. **快照渲染方式**：`page.snapshot` 是复用 `mygo` 离屏渲染，还是由纯 Go 2D 光栅器按线框规则独立绘制（以便无头 CLI 模式也能出图）？
+1. ~~**存储打包最终形态**~~ → **两种形态并存**，由扩展名选择：`*.wishframe.json`（单文件，默认）与
+   `*.wishframe`（ZIP 多层级包）。二者经 `wf pack` / `wf unpack` 无损互转，写盘都走原子替换。详见 §4。
+3. ~~**语义名约束策略**~~ → **同页内强制唯一**。新插入部件由 `NextUniqueName` 自动加后缀
+   （`button` → `button_2`），`document.Validate()` 把重名视为非法文档，命令总线的 `rename`
+   在撞名时整批回滚并返回明确错误。这样"按名指代"始终成立，智能体无需再拼路径消歧。
+
+仍待讨论：
+
+2. **页面跳转连线（Flow）优先级**：是否需要在 M4 支持 Axure 式的按钮点击跳转页面/切换状态连线，
+   还是继续仅靠批注表达即可？当前动态状态已经能表达"同一区域的不同分支"，
+   跨页面跳转仍建议先用 `behavior` 批注记录。
+4. **快照渲染方式**：`page.snapshot` 是复用 `mygo` 离屏渲染（GUI 侧）还是由纯 Go 2D 光栅器
+   按线框规则独立绘制（无头 CLI / MCP 也能出图）？当前 `page.snapshot` 未实现，
+   线框绘制已收敛在 `internal/gui/wireframe.go`，可参照它抽取纯 Go 光栅器。

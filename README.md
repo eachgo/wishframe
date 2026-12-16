@@ -37,6 +37,14 @@ go run ./cmd/wf diff --since 14               # 读取人类自上次以来的�
 go run ./cmd/wf --file testdata/sample.wishframe.json --headless summary
 ```
 
+原型可以存成单文件 JSON，也可以存成标准 ZIP 归档（`*.wishframe`，按页拆分的多层级包），两者无损互转：
+
+```bash
+go run ./cmd/wf pack   testdata/sample.wishframe.json proto.wishframe
+go run ./cmd/wf unpack proto.wishframe back.wishframe.json
+go run ./cmd/wf --file proto.wishframe --headless tree   # 归档同样能读、能改、能写回
+```
+
 `wf` 只输出一行紧凑 JSON 到 stdout，诊断信息走 stderr，退出码 `0` / `1`（运行失败）/ `2`（用法错误）。
 
 ### 交互速查
@@ -56,6 +64,8 @@ go run ./cmd/wf --file testdata/sample.wishframe.json --headless summary
 | 保存 / 另存为 | `Ctrl+S` / 顶部按钮（首次保存会弹出路径输入） |
 | 网格吸附 | 顶部"网格"复选框（`Ctrl+G`） |
 | 清除智能体高亮 | 工具栏"清除高亮"（仅在有智能体改动时出现） |
+| 自动布局 | 检查器 "布局 layout"：`free` / `row` / `column` / `grid` + `gap` / `padding` / `align` |
+| 动态状态 | 检查器 "动态状态 states"：新建（名称 + 覆盖文案 + 可见子节点）、激活、删除；页面级状态在工具栏"状态"下拉里切换 |
 
 ## 智能体协作（DevTools 协议）
 
@@ -94,6 +104,28 @@ echo '[
 ]' | go run ./cmd/wf patch --summary "agent drafts the action row"
 ```
 
+### MCP 客户端接入（`wf mcp`）
+
+`wf mcp` 把同一批原语以 [MCP](https://modelcontextprotocol.io) 工具的形式暴露给
+Claude Desktop、Cursor 等客户端（stdio 传输，stdout 只有协议帧，日志走 stderr）：
+
+```jsonc
+// Claude Desktop 的 claude_desktop_config.json
+{
+  "mcpServers": {
+    "wishframe": {
+      "command": "wf",
+      "args": ["mcp"],                       // 连正在运行的 GUI
+      // 或者完全离线：["--file", "testdata/sample.wishframe.json", "--headless", "mcp"]
+    }
+  }
+}
+```
+
+七个工具：`wishframe_ping`、`wishframe_summary`、`wishframe_tree`、`wishframe_inspect`、
+`wishframe_diff`、`wishframe_patch`、`wishframe_save`，参数与下表一一对应。
+事务被回滚时工具返回 `isError: true` 与原因，会话不会中断。
+
 ### 连接与安全
 
 - Bridge 只监听 `127.0.0.1` 的**随机空闲端口**，每次启动生成新的 32 字节随机 token；
@@ -111,20 +143,22 @@ echo '[
 
 ## 当前状态
 
-**M2 已完成 · 人机实时联动可用**：在 M1 的三栏线框工作区之上，加入了本地 DevTools Bridge
-（JSON-RPC 2.0，只监听 `127.0.0.1`）+ `wf` CLI（Live / Headless 双模式）。智能体改画布时人类屏幕
-毫秒级热更新并打出变更高亮，人类按 `Ctrl+Z` 一键撤回智能体的批量修改。
+**M3 已完成 · 状态、布局与生态闭环**：在 M1 的线框画布与 M2 的实时 Bridge/CLI 之上，补齐了
+动态面板 States（按状态隐藏子节点与覆盖文案）、Row/Column/Grid 自动布局（纯 Go 求解器，
+不改写 AST）、`wf mcp`（stdio MCP Server，七个工具）以及 ZIP 多层级归档
+（`*.wishframe`，与单文件 JSON 无损互转，固定时间戳因此仍可进 Git）。
 `gofmt` / `go build` / `go vet` / `go test -race ./...` 全绿，零 cgo，除 `mygo` 外无第三方依赖。
 
 | 文档 / 包 | 内容 |
 | :--- | :--- |
 | [`doc/spec.md`](doc/spec.md) | 产品定位、数据模型、GUI 规格、DevTools 协议、里程碑与待决事项（唯一事实来源） |
-| [`internal/document`](internal/document) | 语义文档模型、派生方位标签、diff 引擎 |
+| [`internal/document`](internal/document) | 语义文档模型、派生方位标签、diff 引擎、自动布局求解器、动态状态解析 |
 | [`internal/command`](internal/command) | 统一命令总线、原子事务、共享撤销栈 |
-| [`internal/storage`](internal/storage) | `Store` 抽象与原子 JSON 单文件存储 |
+| [`internal/storage`](internal/storage) | `Store` 抽象、原子 JSON 单文件存储与 ZIP 多层级归档（`OpenStore` 按扩展名选择） |
 | [`internal/gui`](internal/gui) | 画布几何与吸附、视图状态机、线框渲染、三栏工作区 |
 | [`internal/bridge`](internal/bridge) | JSON-RPC 2.0 协议、方法分发、本地服务、发现文件、客户端 |
-| [`internal/cli`](internal/cli) | `wf` 命令实现：模式路由、Live / Headless 传输、紧凑 JSON 输出 |
+| [`internal/cli`](internal/cli) | `wf` 命令实现：模式路由、Live / Headless 传输、pack/unpack、紧凑 JSON 输出 |
+| [`internal/mcp`](internal/mcp) | stdio MCP Server：七个强类型工具、isError 语义、零 mygo 依赖 |
 | [`cmd/wishframe`](cmd/wishframe) | GUI 入口（同时开启 Bridge） |
 | [`cmd/wf`](cmd/wf) | CLI 入口（不依赖 mygo，单独几 MB 的轻量二进制） |
 
@@ -144,14 +178,15 @@ Wishframe/
 ├── .github/workflows/ci.yml  gofmt / build / vet / test -race
 ├── cmd/
 │   ├── wishframe/            GUI 入口：wishframe [--no-bridge] [file.wishframe.json]
-│   └── wf/                   CLI 入口：wf <ping|summary|tree|inspect|diff|patch|save>
+│   └── wf/                   CLI 入口：wf <ping|summary|tree|inspect|diff|patch|save|mcp|pack|unpack>
 ├── doc/
 │   └── spec.md               规格与设计文档
 ├── internal/
 │   ├── document/             语义树 AST、派生方位标签、diff 引擎
 │   ├── command/              统一命令总线、原子事务、共享撤销栈
-│   ├── storage/              Store 抽象与原子 JSON 单文件存储
+│   ├── storage/              Store 抽象、原子 JSON 单文件与 ZIP 多层级归档
 │   ├── bridge/               JSON-RPC 2.0 协议、分发、本地服务、发现文件、客户端
+│   ├── mcp/                  stdio MCP Server（七个工具）
 │   ├── cli/                  wf 命令：模式路由、Live / Headless 传输、JSON 输出
 │   └── gui/                  画布几何与吸附、视图状态机、线框渲染、三栏工作区
 ├── testdata/
@@ -164,8 +199,8 @@ Wishframe/
 └── .editorconfig
 ```
 
-M3 的 MCP Server 会作为 `internal/cli` 之上的一层薄封装出现，仍然复用
-`internal/bridge` 的同一套方法与错误码。
+M4 会继续复用 `internal/bridge` 的同一套方法与错误码：MCP 已经证明"再包一层"不需要
+重写语义，`page.snapshot` 也应沿这条路加一个方法而不是另开一套协议。
 
 ## 路线图
 
@@ -174,7 +209,8 @@ M3 的 MCP Server 会作为 `internal/cli` 之上的一层薄封装出现，仍�
 | M0 | ✅ 已完成 · 文档内核与命令总线：数据结构、Undo 栈、Diff 引擎、Storage 抽象 |
 | M1 | ✅ 已完成 · mygo 线框画布 MVP：三栏工作区、18 种控件渲染、拖拽/吸附、命名、批注、本地读写 |
 | M2 | ✅ 已完成 · DevTools 协议与 CLI：本地 Bridge、`wf` 命令行、实时热更新与变更高亮 |
-| M3 | 动态 States、Row/Column 自动布局、MCP Server、定稿打包格式 |
+| M3 | ✅ 已完成 · 动态 States、Row/Column/Grid 自动布局、MCP Server、ZIP/JSON 双存储定案 |
+| M4 | 页面跳转连线、`page.snapshot` 位图快照、打包分发 |
 
 ## 开发前提
 
