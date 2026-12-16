@@ -796,3 +796,50 @@ func TestBeginDragRefusedUnderAutoLayout(t *testing.T) {
 		t.Fatalf("width = %g, want %g", got, rect.W+50)
 	}
 }
+
+// TestControllerOpensZipArchive GUI 也能打开 ZIP 归档：
+// 存储按扩展名选择，Save 写回同一份归档。
+func TestControllerOpensZipArchive(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "proto.wishframe")
+
+	seed := NewDefaultDocument()
+	seed.Pages[0].Root.Children = append(seed.Pages[0].Root.Children, &document.Node{
+		ID: "n_0100", Name: "seed_label", Kind: document.KindText,
+		Rect: document.Rect{X: 10, Y: 10, W: 120, H: 24},
+	})
+	if err := storage.NewZipStore().Save(path, seed); err != nil {
+		t.Fatalf("save archive: %v", err)
+	}
+
+	c := newTestController(t)
+	if err := c.Open(path); err != nil {
+		t.Fatalf("Open archive: %v", err)
+	}
+	if c.Path() != path || c.Dirty() {
+		t.Fatalf("path = %q dirty = %v", c.Path(), c.Dirty())
+	}
+	page, ok := c.Page()
+	if !ok || len(page.Root.Children) != 1 {
+		t.Fatalf("page = %+v ok=%v", page, ok)
+	}
+
+	// 编辑之后 Save 必须写回归档（而不是在别处生成一个 JSON）。
+	c.Select(page.Root.ID)
+	if _, err := c.AddWidget(document.KindButton); err != nil {
+		t.Fatalf("AddWidget: %v", err)
+	}
+	if err := c.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	reloaded, err := storage.NewZipStore().Load(path)
+	if err != nil {
+		t.Fatalf("reload archive: %v", err)
+	}
+	if got := len(reloaded.Pages[0].Root.Children); got != 2 {
+		t.Fatalf("archive children = %d, want 2", got)
+	}
+	if reloaded.Revision != 1 {
+		t.Fatalf("revision = %d, want 1", reloaded.Revision)
+	}
+}

@@ -3,6 +3,7 @@ package gui
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -202,8 +203,22 @@ func (c *Controller) currentBus() *command.Bus {
 // Bus 返回底层命令总线。
 func (c *Controller) Bus() *command.Bus { return c.currentBus() }
 
-// Store 返回当前存储实现。
+// Store 返回创建控制器时注入的默认存储实现。
 func (c *Controller) Store() storage.Store { return c.store }
+
+// storeFor 返回某个路径应当使用的存储：`.wishframe` 用 ZIP 归档，
+// 其余走注入的默认实现（通常是单文件 JSON）。
+//
+// 因此同一个 Controller 既能打开 *.wishframe.json，也能打开 *.wishframe。
+func (c *Controller) storeFor(path string) storage.Store {
+	if strings.EqualFold(filepath.Ext(path), ".wishframe") {
+		return storage.NewZipStore()
+	}
+	if c.store != nil {
+		return c.store
+	}
+	return storage.NewJSONFileStore()
+}
 
 // Document 返回当前文档的安全副本。
 func (c *Controller) Document() *document.Document { return c.currentBus().Document() }
@@ -1196,7 +1211,7 @@ func normalizeLayout(l *document.Layout) document.Layout {
 
 // Open 从磁盘加载文档，替换当前文档并清空选择与撤销栈。
 func (c *Controller) Open(path string) error {
-	doc, err := c.store.Load(path)
+	doc, err := c.storeFor(path).Load(path)
 	if err != nil {
 		return err
 	}
@@ -1280,7 +1295,7 @@ func (c *Controller) SaveAs(path string) error {
 }
 
 func (c *Controller) writeTo(path string) error {
-	if err := c.store.Save(path, c.Document()); err != nil {
+	if err := c.storeFor(path).Save(path, c.Document()); err != nil {
 		return err
 	}
 	c.mu.Lock()

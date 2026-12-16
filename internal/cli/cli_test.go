@@ -661,3 +661,120 @@ func TestMCPRequiresTransport(t *testing.T) {
 		t.Fatalf("stderr = %q", errOut)
 	}
 }
+
+// ── pack / unpack ──────────────────────────────────────────────────────────
+
+// TestPackUnpackRoundTrip 单文件 JSON ⇄ ZIP 归档无损互转，且不依赖 GUI。
+func TestPackUnpackRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	jsonPath := writeFixture(t, dir)
+	archivePath := filepath.Join(dir, "packed.wishframe")
+	backPath := filepath.Join(dir, "unpacked.wishframe.json")
+
+	// pack
+	code, out, errOut := run(t, "", "pack", jsonPath, archivePath)
+	if code != ExitOK {
+		t.Fatalf("pack code = %d err = %q", code, errOut)
+	}
+	var packed packResult
+	if err := json.Unmarshal([]byte(out), &packed); err != nil {
+		t.Fatal(err)
+	}
+	if packed.Format != "zip" || packed.Pages != 2 || packed.Revision != 3 {
+		t.Fatalf("pack result = %+v", packed)
+	}
+	if packed.Bytes <= 0 {
+		t.Fatalf("pack size = %d", packed.Bytes)
+	}
+	if _, err := os.Stat(archivePath); err != nil {
+		t.Fatalf("archive missing: %v", err)
+	}
+
+	// unpack 回到单文件
+	code, out, errOut = run(t, "", "unpack", archivePath, backPath)
+	if code != ExitOK {
+		t.Fatalf("unpack code = %d err = %q", code, errOut)
+	}
+	var unpacked packResult
+	if err := json.Unmarshal([]byte(out), &unpacked); err != nil {
+		t.Fatal(err)
+	}
+	if unpacked.Format != "json" || unpacked.Pages != 2 {
+		t.Fatalf("unpack result = %+v", unpacked)
+	}
+
+	// 三次往返之后内容必须一致。
+	original, err := storage.OpenStore(jsonPath).Load(jsonPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roundTripped, err := storage.OpenStore(backPath).Load(backPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := json.Marshal(original)
+	b, _ := json.Marshal(roundTripped)
+	if string(a) != string(b) {
+		t.Fatalf("round trip mismatch:\n%s\n%s", a, b)
+	}
+}
+
+// TestPackValidation 参数与扩展名错误必须是用法错误（退出码 2）。
+func TestPackValidation(t *testing.T) {
+	dir := t.TempDir()
+	jsonPath := writeFixture(t, dir)
+
+	cases := [][]string{
+		{"pack", jsonPath}, // 少一个参数
+		{"pack", jsonPath, filepath.Join(dir, "x.json")},  // 目标不是 .wishframe
+		{"unpack", jsonPath, filepath.Join(dir, "x.txt")}, // 目标不是 .json
+		{"pack", jsonPath, jsonPath},                      // 源与目标相同
+	}
+	for _, args := range cases {
+		if code, _, errOut := run(t, "", args...); code != ExitUsage {
+			t.Fatalf("%v: code = %d err = %q", args, code, errOut)
+		}
+	}
+
+	// 源文件不存在 → 运行错误（1）。
+	if code, _, errOut := run(t, "", "pack", filepath.Join(dir, "nope.json"),
+		filepath.Join(dir, "x.wishframe")); code != ExitError {
+		t.Fatalf("missing source: code = %d err = %q", code, errOut)
+	}
+}
+
+// TestHeadlessOpensArchive 无头模式可以直接打开 ZIP 归档，
+// 并且 patch 之后仍然写回归档。
+func TestHeadlessOpensArchive(t *testing.T) {
+	dir := t.TempDir()
+	jsonPath := writeFixture(t, dir)
+	archivePath := filepath.Join(dir, "doc.wishframe")
+	if code, _, errOut := run(t, "", "pack", jsonPath, archivePath); code != ExitOK {
+		t.Fatalf("pack code = %d err = %q", code, errOut)
+	}
+
+	code, out, errOut := run(t, "", "--file", archivePath, "--headless", "summary")
+	if code != ExitOK {
+		t.Fatalf("summary code = %d err = %q", code, errOut)
+	}
+	if sum := decodeJSON[document.Summary](t, out); sum.PageCount != 2 {
+		t.Fatalf("summary = %+v", sum)
+	}
+
+	// 在归档上改一次名，事务成功后应当写回归档本身。
+	ops := `[{"type":"rename","page_id":"p_main","node_id":"n_tree","name":"zip_tree"}]`
+	code, _, errOut = run(t, ops, "--file", archivePath, "--headless", "patch", "--summary", "rename in archive")
+	if code != ExitOK {
+		t.Fatalf("patch code = %d err = %q", code, errOut)
+	}
+	reloaded, err := storage.NewZipStore().Load(archivePath)
+	if err != nil {
+		t.Fatalf("reload archive: %v", err)
+	}
+	if node, ok := reloaded.FindNodeByID("p_main", "n_tree"); !ok || node.Name != "zip_tree" {
+		t.Fatalf("archive node = %+v", node)
+	}
+	if reloaded.Revision != 4 {
+		t.Fatalf("revision = %d, want 4", reloaded.Revision)
+	}
+}

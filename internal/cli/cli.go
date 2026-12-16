@@ -63,6 +63,8 @@ const usage = `wf — 愿型（Wishframe）命令行工具
                                         提交一批事务（省略 ops 时从 stdin 读 JSON 数组）
   save [--path <path>]                  保存当前文档
   mcp                                  以 stdio MCP 服务器运行（供 Claude Desktop 等客户端接入）
+  pack <src.json> <dst.wishframe>      把单文件 JSON 打成标准 ZIP 归档
+  unpack <src.wishframe> <dst.json>    把 ZIP 归档拆回单文件 JSON
 
 示例:
   wf summary
@@ -221,11 +223,18 @@ type app struct {
 var knownCommands = map[string]bool{
 	"ping": true, "summary": true, "tree": true,
 	"inspect": true, "diff": true, "patch": true, "save": true, "mcp": true,
+	"pack": true, "unpack": true,
 }
 
 func (a *app) run() error {
 	if !knownCommands[a.opts.cmd] {
 		return usagef("未知子命令 %q（可用：ping summary tree inspect diff patch save）", a.opts.cmd)
+	}
+
+	// pack / unpack 是纯文件操作，不需要 GUI 也不需要 --file。
+	switch a.opts.cmd {
+	case "pack", "unpack":
+		return a.runPack()
 	}
 
 	// ping 只对在线 GUI 有意义，因此单独走强制 Live 的解析。
@@ -307,13 +316,12 @@ func (a *app) open(forceLive bool) (*session, error) {
 // openHeadless 直接在磁盘文件上构建与 GUI 完全相同的分发链路。
 func (a *app) openHeadless() (*session, error) {
 	path := a.opts.file
-	store := storage.NewJSONFileStore()
-	doc, err := store.Load(path)
+	doc, err := storage.OpenStore(path).Load(path)
 	if err != nil {
 		return nil, err
 	}
 	bus := command.NewBus(doc)
-	backend := &headlessBackend{bus: bus, path: path, store: store}
+	backend := &headlessBackend{bus: bus, path: path}
 	return &session{
 		mode:   ModeHeadless,
 		caller: handlerCaller{h: bridge.NewHandler(backend)},
@@ -567,4 +575,64 @@ func samePath(a, b string) bool {
 		return filepath.Clean(a) == filepath.Clean(b)
 	}
 	return strings.EqualFold(filepath.Clean(absA), filepath.Clean(absB))
+}
+
+// ── 打包 / 解包 ────────────────────────────────────────────────────────────
+
+// packResult 是 pack/unpack 的紧凑输出。
+type packResult struct {
+	Source   string `json:"source"`
+	Target   string `json:"target"`
+	Format   string `json:"format"`
+	Revision int64  `json:"revision"`
+	Pages    int    `json:"pages"`
+	Bytes    int64  `json:"bytes"`
+}
+
+// runPack 在单文件 JSON 与 ZIP 归档之间无损互转。
+func (a *app) runPack() error {
+	fs := a.flagSet(a.opts.cmd)
+	if err := fs.Parse(a.opts.rest); err != nil {
+		return usagef("%s: %v", a.opts.cmd, err)
+	}
+	if fs.NArg() != 2 {
+		return usagef("%s 需要两个参数：<源文件> <目标文件>", a.opts.cmd)
+	}
+	src, dst := fs.Arg(0), fs.Arg(1)
+
+	if src == dst {
+		return usagef("源文件与目标文件不能相同")
+	}
+	if a.opts.cmd == "pack" {
+		if !strings.EqualFold(filepath.Ext(dst), ".wishframe") {
+			return usagef("pack 的目标必须是 .wishframe 归档")
+		}
+	} else if !strings.HasSuffix(strings.ToLower(dst), ".json") {
+		return usagef("unpack 的目标必须是 .json 单文件")
+	}
+
+	doc, err := storage.OpenStore(src).Load(src)
+	if err != nil {
+		return err
+	}
+	if err := storage.OpenStore(dst).Save(dst, doc); err != nil {
+		return err
+	}
+	info, err := os.Stat(dst)
+	if err != nil {
+		return err
+	}
+
+	format := "json"
+	if strings.EqualFold(filepath.Ext(dst), ".wishframe") {
+		format = "zip"
+	}
+	return a.printJSON(packResult{
+		Source:   src,
+		Target:   dst,
+		Format:   format,
+		Revision: doc.Revision,
+		Pages:    len(doc.Pages),
+		Bytes:    info.Size(),
+	})
 }

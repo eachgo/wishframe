@@ -22,10 +22,12 @@ func (a *app) flagSet(name string) *flag.FlagSet {
 
 // headlessBackend 是"直接用磁盘文件"的 bridge.Backend 实现：
 // 与 GUI 的 BridgeBackend 只差在事务的宿主——这里是 CLI 进程内的内存文档。
+//
+// 落盘时按目标路径的扩展名选存储，因此 `--file x.json` 打开、`save --path x.wishframe`
+// 也能写成 ZIP 归档（反之亦然）。
 type headlessBackend struct {
-	bus   *command.Bus
-	path  string
-	store storage.Store
+	bus  *command.Bus
+	path string
 }
 
 var _ bridge.Backend = (*headlessBackend)(nil)
@@ -41,7 +43,7 @@ func (b *headlessBackend) Save(path string) error {
 	if path == "" {
 		path = b.path
 	}
-	if err := b.store.Save(path, b.bus.Document()); err != nil {
+	if err := storage.OpenStore(path).Save(path, b.bus.Document()); err != nil {
 		return err
 	}
 	b.path = path
