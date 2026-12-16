@@ -1,0 +1,1018 @@
+package gui
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+
+	"github.com/eachgo/wishframe/internal/command"
+	"github.com/eachgo/wishframe/internal/document"
+	"github.com/eachgo/wishframe/internal/storage"
+)
+
+// 交互层错误。GUI 把它们翻译成检查器里的原地提示，不弹窗、不崩溃。
+var (
+	// ErrNoDocument 表示当前没有可用页面。
+	ErrNoDocument = errors.New("gui: no page to edit")
+	// ErrNoChange 表示这次拖拽/缩放/改名没有产生实际改动，不必提交事务。
+	ErrNoChange = errors.New("gui: no change to commit")
+	// ErrNoSelection 表示当前没有选中的部件。
+	ErrNoSelection = errors.New("gui: nothing selected")
+	// ErrNoDrag 表示没有正在进行的拖拽或缩放。
+	ErrNoDrag = errors.New("gui: no drag or resize in progress")
+	// ErrNoPath 表示文档还没有落地路径，需要先 Save As。
+	ErrNoPath = errors.New("gui: document has no file path, use Save As")
+)
+
+// 默认常量。
+const (
+	// DefaultGridSize 是网格吸附的步长（画布坐标）。
+	DefaultGridSize = 8.0
+	// SnapDistance 是吸附阈值（屏幕 DIP），会按缩放换算为画布距离。
+	SnapDistance = 6.0
+	// DefaultPageID / DefaultPageName / DefaultViewport 描述空白文档的初始页面。
+	DefaultPageID   = "p_main"
+	DefaultPageName = "main_window"
+	DefaultWidth    = 1280.0
+	DefaultHeight   = 800.0
+)
+
+// DragMode 区分当前草稿是移动还是缩放。
+type DragMode int
+
+const (
+	// DragNone 表示没有进行中的操作。
+	DragNone DragMode = iota
+	// DragMove 表示正在拖动移动。
+	DragMove
+	// DragResize 表示正在拖拽缩放手柄。
+	DragResize
+)
+
+// String 返回操作名称。
+func (m DragMode) String() string {
+	switch m {
+	case DragMove:
+		return "move"
+	case DragResize:
+		return "resize"
+	}
+	return "none"
+}
+
+// DragDraft 是一次拖拽/缩放的临时草稿：过程中只更新这里的预览矩形，
+// 松手时才把它作为唯一一条 OpMoveResize 事务提交给命令总线。
+type DragDraft struct {
+	Mode   DragMode
+	NodeID string
+	Handle Handle
+	Orig   document.Rect // 按下瞬间的原始矩形，撤销语义的基准
+	Rect   document.Rect // 当前预览矩形（已应用吸附）
+	GrabX  float64       // 按下点的画布坐标
+	GrabY  float64
+}
+
+// Controller 是人类交互平面的状态机：持有命令总线、存储、当前选择、
+// 拖拽草稿、吸附参考线、网格开关与视图变换。
+//
+// 所有文档修改都经由 apply() 提交为 command.Transaction{Author: human}，
+// 绝不直接改 AST，因此人类与智能体共用同一套撤销栈与 diff。
+type Controller struct {
+	store storage.Store
+
+	mu       sync.RWMutex
+	bus      *command.Bus
+	path     string
+	dirty    bool
+	pageID   string
+	selected string
+
+	drag   DragDraft
+	guides []Guide
+
+	gridEnabled bool
+	gridSize    float64
+	viewport    ViewportTransform
+
+	highlighted []string
+
+	busSubs  map[int]func(command.Event)
+	busUnsub map[int]func()
+	nextSub  int
+
+	observers map[int]func()
+	nextObs   int
+}
+
+// NewController 以给定文档创建控制器。doc 为 nil 时使用 NewDefaultDocument()，
+// store 为 nil 时使用单文件 JSON 存储。
+func NewController(doc *document.Document, store storage.Store) *Controller {
+	if doc == nil {
+		doc = NewDefaultDocument()
+	}
+	if store == nil {
+		store = storage.NewJSONFileStore()
+	}
+	c := &Controller{
+		store:       store,
+		bus:         command.NewBus(doc),
+		gridSize:    DefaultGridSize,
+		viewport:    IdentityTransform(),
+		busSubs:     make(map[int]func(command.Event)),
+		busUnsub:    make(map[int]func()),
+		observers:   make(map[int]func()),
+		highlighted: nil,
+	}
+	c.pageID = firstPageID(doc)
+	if page, ok := doc.FindPage(c.pageID); ok && page.Root != nil {
+		c.selected = page.Root.ID
+	}
+	return c
+}
+
+// NewDefaultController 创建一个空白 main_window 文档的控制器。
+func NewDefaultController(store storage.Store) *Controller {
+	return NewController(NewDefaultDocument(), store)
+}
+
+// NewDefaultDocument 返回一份可直接编辑的空白文档：一个 1280x800 的
+// main_window 页面，根节点 window_root 为 column 容器。
+func NewDefaultDocument() *document.Document {
+	doc := document.NewDocument("Untitled Wishframe")
+	doc.Pages = []document.Page{{
+		ID:       DefaultPageID,
+		Name:     DefaultPageName,
+		Viewport: document.Viewport{W: DefaultWidth, H: DefaultHeight},
+		Root: &document.Node{
+			ID:   "n_0001",
+			Name: "window_root",
+			Kind: document.KindContainer,
+			Rect: document.Rect{X: 0, Y: 0, W: DefaultWidth, H: DefaultHeight},
+			Layout: &document.Layout{
+				Mode: document.LayoutColumn,
+			},
+		},
+	}}
+	return doc
+}
+
+func firstPageID(doc *document.Document) string {
+	if doc == nil || len(doc.Pages) == 0 {
+		return ""
+	}
+	return doc.Pages[0].ID
+}
+
+// ── 只读访问 ────────────────────────────────────────────────────────────────
+
+// Bus 返回底层命令总线。
+func (c *Controller) Bus() *command.Bus { return c.bus }
+
+// Store 返回当前存储实现。
+func (c *Controller) Store() storage.Store { return c.store }
+
+// Document 返回当前文档的安全副本。
+func (c *Controller) Document() *document.Document { return c.bus.Document() }
+
+// Revision 返回当前修订号。
+func (c *Controller) Revision() int64 { return c.bus.Revision() }
+
+// Path 返回当前文件路径（未保存时为空）。
+func (c *Controller) Path() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.path
+}
+
+// Dirty 报告是否有未保存改动。
+func (c *Controller) Dirty() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.dirty
+}
+
+// PageID 返回当前页面 ID。
+func (c *Controller) PageID() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.pageID
+}
+
+// SelectedNodeID 返回当前选中的部件 ID（可能为空）。
+func (c *Controller) SelectedNodeID() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.selected
+}
+
+// GridEnabled 报告网格吸附是否开启。
+func (c *Controller) GridEnabled() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.gridEnabled
+}
+
+// GridSize 返回网格步长。
+func (c *Controller) GridSize() float64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.gridSize
+}
+
+// Viewport 返回当前视图变换。
+func (c *Controller) Viewport() ViewportTransform {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.viewport
+}
+
+// Guides 返回当前吸附参考线的副本。
+func (c *Controller) Guides() []Guide {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return append([]Guide(nil), c.guides...)
+}
+
+// HighlightedNodeIDs 返回需要高亮的部件 ID（M2 智能体变更高亮预留）。
+func (c *Controller) HighlightedNodeIDs() []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return append([]string(nil), c.highlighted...)
+}
+
+// Dragging 返回当前拖拽草稿，第二个返回值为 false 表示没有进行中的操作。
+func (c *Controller) Dragging() (DragDraft, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.drag, c.drag.Mode != DragNone
+}
+
+// Page 返回当前页面（文档副本中的指针，只读）。
+func (c *Controller) Page() (*document.Page, bool) {
+	doc := c.bus.Document()
+	return doc.FindPage(c.PageID())
+}
+
+// SelectedNode 返回当前选中的部件（文档副本中的指针，只读）。
+func (c *Controller) SelectedNode() (*document.Node, bool) {
+	page, ok := c.Page()
+	if !ok {
+		return nil, false
+	}
+	sel := c.SelectedNodeID()
+	if sel == "" {
+		return nil, false
+	}
+	return page.FindNode(sel)
+}
+
+// AnnotationsFor 返回绑定到指定部件（nodeID 非空）或页面的批注副本。
+func (c *Controller) AnnotationsFor(nodeID, pageID string) []document.Annotation {
+	doc := c.bus.Document()
+	out := make([]document.Annotation, 0, len(doc.Annotations))
+	for _, a := range doc.Annotations {
+		switch {
+		case nodeID != "" && a.Target.NodeID == nodeID:
+			out = append(out, a)
+		case nodeID == "" && pageID != "" && a.Target.NodeID == "" && a.Target.PageID == pageID:
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// ── 订阅 ────────────────────────────────────────────────────────────────────
+
+// Subscribe 订阅命令总线事件。Open 会替换底层总线，订阅会自动重新绑定，
+// 因此调用方只需订阅一次。
+func (c *Controller) Subscribe(fn func(command.Event)) (unsubscribe func()) {
+	if fn == nil {
+		return func() {}
+	}
+	c.mu.Lock()
+	id := c.nextSub
+	c.nextSub++
+	c.busSubs[id] = fn
+	c.busUnsub[id] = c.bus.Subscribe(fn)
+	c.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			c.mu.Lock()
+			unsub := c.busUnsub[id]
+			delete(c.busUnsub, id)
+			delete(c.busSubs, id)
+			c.mu.Unlock()
+			if unsub != nil {
+				unsub()
+			}
+		})
+	}
+}
+
+// OnChange 注册本地状态变更回调（选中、拖拽预览、视图变换、保存状态等）。
+// 总线事务同样会触发它，因此 GUI 只需关心"重绘"一件事。
+func (c *Controller) OnChange(fn func()) (unsubscribe func()) {
+	if fn == nil {
+		return func() {}
+	}
+	c.mu.Lock()
+	id := c.nextObs
+	c.nextObs++
+	c.observers[id] = fn
+	c.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			c.mu.Lock()
+			delete(c.observers, id)
+			c.mu.Unlock()
+		})
+	}
+}
+
+func (c *Controller) notify() {
+	c.mu.RLock()
+	fns := make([]func(), 0, len(c.observers))
+	for _, fn := range c.observers {
+		fns = append(fns, fn)
+	}
+	c.mu.RUnlock()
+	for _, fn := range fns {
+		safely(fn)
+	}
+}
+
+// safely 隔离观察者回调：GUI 里的一个 panic 不应牵连状态机。
+func safely(fn func()) {
+	defer func() { _ = recover() }()
+	fn()
+}
+
+// ── 视图与选择 ──────────────────────────────────────────────────────────────
+
+// Select 选中一个部件；传空字符串取消选择。未知 ID 会被忽略。
+func (c *Controller) Select(nodeID string) {
+	if nodeID != "" {
+		page, ok := c.Page()
+		if !ok {
+			return
+		}
+		if _, ok := page.FindNode(nodeID); !ok {
+			return
+		}
+	}
+	c.mu.Lock()
+	changed := c.selected != nodeID
+	c.selected = nodeID
+	c.mu.Unlock()
+	if changed {
+		c.notify()
+	}
+}
+
+// SetPage 切换当前页面并清空选择。
+func (c *Controller) SetPage(pageID string) error {
+	doc := c.bus.Document()
+	page, ok := doc.FindPage(pageID)
+	if !ok {
+		return fmt.Errorf("gui: unknown page %q", pageID)
+	}
+	c.mu.Lock()
+	c.pageID = page.ID
+	c.selected = ""
+	if page.Root != nil {
+		c.selected = page.Root.ID
+	}
+	c.drag = DragDraft{}
+	c.guides = nil
+	c.mu.Unlock()
+	c.notify()
+	return nil
+}
+
+// SetGridEnabled 开关网格吸附。
+func (c *Controller) SetGridEnabled(on bool) {
+	c.mu.Lock()
+	changed := c.gridEnabled != on
+	c.gridEnabled = on
+	c.mu.Unlock()
+	if changed {
+		c.notify()
+	}
+}
+
+// ToggleGrid 翻转网格开关，返回新状态。
+func (c *Controller) ToggleGrid() bool {
+	c.mu.Lock()
+	c.gridEnabled = !c.gridEnabled
+	on := c.gridEnabled
+	c.mu.Unlock()
+	c.notify()
+	return on
+}
+
+// SetGridSize 设置网格步长（非正值忽略）。
+func (c *Controller) SetGridSize(size float64) {
+	if size <= 0 {
+		return
+	}
+	c.mu.Lock()
+	c.gridSize = size
+	c.mu.Unlock()
+	c.notify()
+}
+
+// PanBy 平移视图。
+func (c *Controller) PanBy(dx, dy float64) {
+	c.mu.Lock()
+	c.viewport.PanBy(dx, dy)
+	c.mu.Unlock()
+	c.notify()
+}
+
+// ZoomAt 以屏幕坐标 (x, y) 为锚点缩放。
+func (c *Controller) ZoomAt(x, y, factor float64) {
+	c.mu.Lock()
+	c.viewport.ZoomAt(x, y, factor)
+	c.mu.Unlock()
+	c.notify()
+}
+
+// ResetView 复位缩放与平移。
+func (c *Controller) ResetView() {
+	c.mu.Lock()
+	c.viewport.Reset()
+	c.mu.Unlock()
+	c.notify()
+}
+
+// SetViewport 直接设置视图变换（缩放会被夹紧）。
+func (c *Controller) SetViewport(v ViewportTransform) {
+	c.mu.Lock()
+	c.viewport = v.Normalized()
+	c.mu.Unlock()
+	c.notify()
+}
+
+// SetHighlighted 设置需要高亮的部件 ID（M2 智能体变更高亮），传 nil 清空。
+func (c *Controller) SetHighlighted(ids []string) {
+	c.mu.Lock()
+	c.highlighted = append([]string(nil), ids...)
+	c.mu.Unlock()
+	c.notify()
+}
+
+// ClearHighlighted 清除全部变更高亮。
+func (c *Controller) ClearHighlighted() { c.SetHighlighted(nil) }
+
+// ── 事务提交 ────────────────────────────────────────────────────────────────
+
+// apply 提交一个事务并在成功后刷新本地状态。刻意不在持锁状态下调用总线：
+// 总线在释放自己的锁之后同步派发事件，订阅者会回到本控制器读状态。
+func (c *Controller) apply(tx command.Transaction) (command.Event, error) {
+	ev, err := c.bus.Apply(tx)
+	if err != nil {
+		return command.Event{}, err
+	}
+	c.afterApply()
+	return ev, nil
+}
+
+func (c *Controller) afterApply() {
+	doc := c.bus.Document()
+
+	c.mu.Lock()
+	c.dirty = true
+	c.drag = DragDraft{}
+	c.guides = nil
+	if _, ok := doc.FindPage(c.pageID); !ok {
+		c.pageID = firstPageID(doc)
+		c.selected = ""
+	}
+	if c.selected != "" {
+		if page, ok := doc.FindPage(c.pageID); !ok || page.Root == nil {
+			c.selected = ""
+		} else if _, ok := page.FindNode(c.selected); !ok {
+			c.selected = ""
+		}
+	}
+	c.mu.Unlock()
+
+	c.notify()
+}
+
+// Undo 撤销最近一次事务（人类与智能体的修改共用同一个撤销栈）。
+func (c *Controller) Undo() (command.Event, error) {
+	ev, err := c.bus.Undo()
+	if err != nil {
+		return command.Event{}, err
+	}
+	c.afterApply()
+	return ev, nil
+}
+
+// Redo 重做最近一次被撤销的事务。
+func (c *Controller) Redo() (command.Event, error) {
+	ev, err := c.bus.Redo()
+	if err != nil {
+		return command.Event{}, err
+	}
+	c.afterApply()
+	return ev, nil
+}
+
+// CanUndo / CanRedo 报告撤销栈与重做栈是否可用。
+func (c *Controller) CanUndo() bool { return c.bus.CanUndo() }
+func (c *Controller) CanRedo() bool { return c.bus.CanRedo() }
+
+func (c *Controller) snapThreshold() float64 {
+	v := c.Viewport()
+	return SnapDistance / v.Zoom
+}
+
+func (c *Controller) gridStep() float64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if !c.gridEnabled {
+		return 0
+	}
+	return c.gridSize
+}
+
+// ── 拖拽移动 ────────────────────────────────────────────────────────────────
+
+// BeginDrag 在画布坐标 (x, y) 处开始拖动指定部件。
+func (c *Controller) BeginDrag(nodeID string, x, y float64) error {
+	node, _, err := c.lookupNode(nodeID)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.selected = node.ID
+	c.drag = DragDraft{
+		Mode:   DragMove,
+		NodeID: node.ID,
+		Orig:   node.Rect,
+		Rect:   node.Rect,
+		GrabX:  x,
+		GrabY:  y,
+	}
+	c.guides = nil
+	c.mu.Unlock()
+	c.notify()
+	return nil
+}
+
+// UpdateDrag 更新拖拽预览：只改本地草稿与吸附线，不碰文档。
+func (c *Controller) UpdateDrag(x, y float64) error {
+	c.mu.RLock()
+	d := c.drag
+	c.mu.RUnlock()
+	if d.Mode != DragMove {
+		return ErrNoDrag
+	}
+	page, ok := c.Page()
+	if !ok {
+		return ErrNoDocument
+	}
+
+	dx, dy := x-d.GrabX, y-d.GrabY
+	draft := document.Rect{X: d.Orig.X + dx, Y: d.Orig.Y + dy, W: d.Orig.W, H: d.Orig.H}
+	draft, guides := ComputeSnap(d.NodeID, draft, siblingsOf(page, d.NodeID), page.Viewport, c.gridStep(), c.snapThreshold())
+
+	d.Rect = draft
+	c.mu.Lock()
+	c.drag = d
+	c.guides = guides
+	c.mu.Unlock()
+	c.notify()
+	return nil
+}
+
+// CommitDrag 在松手时提交唯一一条 move 事务；没有实际位移时返回 ErrNoChange。
+func (c *Controller) CommitDrag() (command.Event, error) {
+	c.mu.RLock()
+	d := c.drag
+	pageID := c.pageID
+	c.mu.RUnlock()
+
+	if d.Mode != DragMove {
+		return command.Event{}, ErrNoDrag
+	}
+	if rectEqual(d.Rect, d.Orig) {
+		c.CancelDrag()
+		return command.Event{}, ErrNoChange
+	}
+	rect := d.Rect
+	ev, err := c.apply(command.Transaction{
+		Author:  document.AuthorHuman,
+		Summary: "move " + c.nodeName(d.NodeID),
+		Ops: []command.Op{{
+			Type:   command.OpMoveResize,
+			PageID: pageID,
+			NodeID: d.NodeID,
+			Rect:   &rect,
+		}},
+	})
+	if err != nil {
+		return command.Event{}, err
+	}
+	return ev, nil
+}
+
+// ── 拖拽缩放 ────────────────────────────────────────────────────────────────
+
+// BeginResize 开始用指定手柄缩放部件。
+func (c *Controller) BeginResize(nodeID string, h Handle, x, y float64) error {
+	if h == HandleNone {
+		return ErrNoDrag
+	}
+	node, _, err := c.lookupNode(nodeID)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.selected = node.ID
+	c.drag = DragDraft{
+		Mode:   DragResize,
+		NodeID: node.ID,
+		Handle: h,
+		Orig:   node.Rect,
+		Rect:   node.Rect,
+		GrabX:  x,
+		GrabY:  y,
+	}
+	c.guides = nil
+	c.mu.Unlock()
+	c.notify()
+	return nil
+}
+
+// UpdateResize 更新缩放预览：只吸附被拖拽的那条边。
+func (c *Controller) UpdateResize(x, y float64) error {
+	c.mu.RLock()
+	d := c.drag
+	c.mu.RUnlock()
+	if d.Mode != DragResize {
+		return ErrNoDrag
+	}
+	page, ok := c.Page()
+	if !ok {
+		return ErrNoDocument
+	}
+
+	draft := ApplyResize(d.Orig, d.Handle, x-d.GrabX, y-d.GrabY)
+	draft, guides := ComputeResizeSnap(d.NodeID, draft, d.Handle, siblingsOf(page, d.NodeID), page.Viewport, c.gridStep(), c.snapThreshold())
+
+	d.Rect = draft
+	c.mu.Lock()
+	c.drag = d
+	c.guides = guides
+	c.mu.Unlock()
+	c.notify()
+	return nil
+}
+
+// CommitResize 在松手时提交唯一一条 move_resize 事务。
+func (c *Controller) CommitResize() (command.Event, error) {
+	c.mu.RLock()
+	d := c.drag
+	pageID := c.pageID
+	c.mu.RUnlock()
+
+	if d.Mode != DragResize {
+		return command.Event{}, ErrNoDrag
+	}
+	if rectEqual(d.Rect, d.Orig) {
+		c.CancelDrag()
+		return command.Event{}, ErrNoChange
+	}
+	rect := d.Rect
+	ev, err := c.apply(command.Transaction{
+		Author:  document.AuthorHuman,
+		Summary: "resize " + c.nodeName(d.NodeID),
+		Ops: []command.Op{{
+			Type:   command.OpMoveResize,
+			PageID: pageID,
+			NodeID: d.NodeID,
+			Rect:   &rect,
+		}},
+	})
+	if err != nil {
+		return command.Event{}, err
+	}
+	return ev, nil
+}
+
+// CancelDrag 放弃当前预览，文档保持不变。
+func (c *Controller) CancelDrag() {
+	c.mu.Lock()
+	c.drag = DragDraft{}
+	c.guides = nil
+	c.mu.Unlock()
+	c.notify()
+}
+
+// ── 编辑操作 ────────────────────────────────────────────────────────────────
+
+// AddWidget 在当前选中的容器（或页面根）里插入一个新部件，并选中它。
+func (c *Controller) AddWidget(kind document.NodeKind) (command.Event, error) {
+	if !kind.Valid() {
+		return command.Event{}, fmt.Errorf("gui: invalid kind %q", kind)
+	}
+	doc := c.bus.Document()
+	c.mu.RLock()
+	pageID, selID := c.pageID, c.selected
+	c.mu.RUnlock()
+
+	page, ok := doc.FindPage(pageID)
+	if !ok || page.Root == nil {
+		return command.Event{}, ErrNoDocument
+	}
+
+	parent := page.Root
+	if selID != "" {
+		if node, ok := page.FindNode(selID); ok && KindHostsChildren(node.Kind) {
+			parent = node
+		}
+	}
+
+	w, h := defaultSize(kind)
+	offset := 16 + float64(len(parent.Children)%6)*14
+	rect := document.Rect{X: parent.Rect.X + offset, Y: parent.Rect.Y + offset, W: w, H: h}
+
+	node := &document.Node{
+		ID:    doc.NextNodeID(),
+		Name:  doc.NextUniqueName(page, kind.String()),
+		Kind:  kind,
+		Rect:  rect,
+		Props: defaultProps(kind),
+	}
+	if KindHostsChildren(kind) {
+		node.Layout = &document.Layout{Mode: document.LayoutFree}
+	}
+
+	ev, err := c.apply(command.Transaction{
+		Author:  document.AuthorHuman,
+		Summary: "add " + kind.String(),
+		Ops: []command.Op{{
+			Type:     command.OpAddNode,
+			PageID:   page.ID,
+			ParentID: parent.ID,
+			Node:     node,
+		}},
+	})
+	if err != nil {
+		return command.Event{}, err
+	}
+	c.Select(node.ID)
+	return ev, nil
+}
+
+// RenameSelected 修改选中部件的语义名。重名会返回总线给出的明确错误，
+// 检查器据此原地提示，文档保持不变。
+func (c *Controller) RenameSelected(name string) (command.Event, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return command.Event{}, errors.New("gui: name cannot be empty")
+	}
+	c.mu.RLock()
+	sel, pageID := c.selected, c.pageID
+	c.mu.RUnlock()
+	if sel == "" {
+		return command.Event{}, ErrNoSelection
+	}
+	node, _, err := c.lookupNode(sel)
+	if err != nil {
+		return command.Event{}, err
+	}
+	if node.Name == name {
+		return command.Event{}, ErrNoChange
+	}
+	return c.apply(command.Transaction{
+		Author:  document.AuthorHuman,
+		Summary: "rename " + node.Name + " to " + name,
+		Ops: []command.Op{{
+			Type:   command.OpRename,
+			PageID: pageID,
+			NodeID: sel,
+			Name:   name,
+		}},
+	})
+}
+
+// DeleteSelected 删除选中部件及其子树，并一并清理指向它们的批注。
+func (c *Controller) DeleteSelected() (command.Event, error) {
+	c.mu.RLock()
+	sel, pageID := c.selected, c.pageID
+	c.mu.RUnlock()
+	if sel == "" {
+		return command.Event{}, ErrNoSelection
+	}
+	node, _, err := c.lookupNode(sel)
+	if err != nil {
+		return command.Event{}, err
+	}
+	name := node.Name
+	ev, err := c.apply(command.Transaction{
+		Author:  document.AuthorHuman,
+		Summary: "delete " + name,
+		Ops: []command.Op{{
+			Type:   command.OpDeleteNode,
+			PageID: pageID,
+			NodeID: sel,
+		}},
+	})
+	if err != nil {
+		return command.Event{}, err
+	}
+	return ev, nil
+}
+
+// AddAnnotation 新增一条人类批注。target 必须指向部件或页面坐标。
+func (c *Controller) AddAnnotation(target document.AnnotationTarget, kind document.AnnotationKind, body string) (command.Event, error) {
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return command.Event{}, errors.New("gui: annotation body is required")
+	}
+	if !kind.Valid() {
+		kind = document.AnnotationIntent
+	}
+	if target.NodeID == "" && target.PageID == "" {
+		return command.Event{}, errors.New("gui: annotation needs a node or page target")
+	}
+	if target.NodeID != "" {
+		if page, ok := c.Page(); !ok || page.Root == nil {
+			return command.Event{}, ErrNoDocument
+		} else if _, ok := page.FindNode(target.NodeID); !ok {
+			return command.Event{}, fmt.Errorf("gui: unknown node %q", target.NodeID)
+		}
+	}
+	doc := c.bus.Document()
+	ann := &document.Annotation{
+		ID:     doc.NextAnnotationID(),
+		Target: target,
+		Author: document.AuthorHuman,
+		Kind:   kind,
+		Body:   body,
+		Status: document.StatusOpen,
+	}
+	return c.apply(command.Transaction{
+		Author:  document.AuthorHuman,
+		Summary: "add annotation",
+		Ops: []command.Op{{
+			Type:       command.OpAddAnnotation,
+			PageID:     target.PageID,
+			Annotation: ann,
+		}},
+	})
+}
+
+// AddNodeAnnotation 是在选中部件上钉批注的便捷入口。
+func (c *Controller) AddNodeAnnotation(nodeID string, kind document.AnnotationKind, body string) (command.Event, error) {
+	c.mu.RLock()
+	pageID := c.pageID
+	c.mu.RUnlock()
+	return c.AddAnnotation(document.AnnotationTarget{NodeID: nodeID, PageID: pageID}, kind, body)
+}
+
+// ToggleAnnotationStatus 在 open / resolved 之间切换批注状态。
+func (c *Controller) ToggleAnnotationStatus(annotationID string) (command.Event, error) {
+	doc := c.bus.Document()
+	ann, ok := doc.FindAnnotation(annotationID)
+	if !ok {
+		return command.Event{}, fmt.Errorf("gui: unknown annotation %q", annotationID)
+	}
+	next := document.StatusResolved
+	if ann.Status == document.StatusResolved {
+		next = document.StatusOpen
+	}
+	return c.apply(command.Transaction{
+		Author:  document.AuthorHuman,
+		Summary: string(next) + " annotation",
+		Ops: []command.Op{{
+			Type:         command.OpResolveAnnotation,
+			AnnotationID: annotationID,
+			Status:       next,
+		}},
+	})
+}
+
+// ── 文件 ────────────────────────────────────────────────────────────────────
+
+// Open 从磁盘加载文档，替换当前文档并清空选择与撤销栈。
+func (c *Controller) Open(path string) error {
+	doc, err := c.store.Load(path)
+	if err != nil {
+		return err
+	}
+	bus := command.NewBus(doc)
+
+	c.mu.Lock()
+	oldUnsubs := make([]func(), 0, len(c.busUnsub))
+	for id, unsub := range c.busUnsub {
+		if unsub != nil {
+			oldUnsubs = append(oldUnsubs, unsub)
+		}
+		delete(c.busUnsub, id)
+	}
+	c.bus = bus
+	c.path = path
+	c.dirty = false
+	c.pageID = firstPageID(doc)
+	c.selected = ""
+	if page, ok := doc.FindPage(c.pageID); ok && page.Root != nil {
+		c.selected = page.Root.ID
+	}
+	c.drag = DragDraft{}
+	c.guides = nil
+	c.highlighted = nil
+	subs := make(map[int]func(command.Event), len(c.busSubs))
+	for id, fn := range c.busSubs {
+		subs[id] = fn
+	}
+	c.mu.Unlock()
+
+	for _, unsub := range oldUnsubs {
+		unsub()
+	}
+
+	c.mu.Lock()
+	for id, fn := range subs {
+		c.busUnsub[id] = bus.Subscribe(fn)
+	}
+	c.mu.Unlock()
+
+	c.notify()
+	return nil
+}
+
+// Save 把当前文档写回已知路径。
+func (c *Controller) Save() error {
+	path := c.Path()
+	if path == "" {
+		return ErrNoPath
+	}
+	return c.writeTo(path)
+}
+
+// SaveAs 把当前文档写到新路径，并把它设为当前文件。
+func (c *Controller) SaveAs(path string) error {
+	if strings.TrimSpace(path) == "" {
+		return ErrNoPath
+	}
+	return c.writeTo(path)
+}
+
+func (c *Controller) writeTo(path string) error {
+	if err := c.store.Save(path, c.bus.Document()); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.path = path
+	c.dirty = false
+	c.mu.Unlock()
+	c.notify()
+	return nil
+}
+
+// ── 内部工具 ────────────────────────────────────────────────────────────────
+
+// lookupNode 在当前页面里定位部件，同时返回文档副本中的页面指针。
+func (c *Controller) lookupNode(nodeID string) (*document.Node, *document.Page, error) {
+	if nodeID == "" {
+		return nil, nil, ErrNoSelection
+	}
+	page, ok := c.Page()
+	if !ok {
+		return nil, nil, ErrNoDocument
+	}
+	node, ok := page.FindNode(nodeID)
+	if !ok {
+		return nil, nil, fmt.Errorf("gui: unknown node %q", nodeID)
+	}
+	return node, page, nil
+}
+
+func (c *Controller) nodeName(nodeID string) string {
+	if node, _, err := c.lookupNode(nodeID); err == nil {
+		return node.Name
+	}
+	return nodeID
+}
+
+// siblingsOf 返回与 nodeID 同级的节点（不含自身），供吸附使用。
+// 页面根没有兄弟，返回 nil，此时只吸附视口与网格。
+func siblingsOf(page *document.Page, nodeID string) []*document.Node {
+	if page == nil || page.Root == nil {
+		return nil
+	}
+	if parent, ok := page.FindParent(nodeID); ok && parent != nil {
+		return parent.Children
+	}
+	return nil
+}
