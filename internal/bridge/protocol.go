@@ -165,13 +165,16 @@ type PingResult struct {
 // InspectResult 是 node.inspect 的返回体：部件全量信息、父子关系、
 // 派生方位标签与全部关联批注。
 type InspectResult struct {
-	PageID      string                `json:"page_id"`
-	NodeID      string                `json:"node_id"`
-	ParentID    string                `json:"parent_id,omitempty"`
-	ParentName  string                `json:"parent_name,omitempty"`
-	SpatialHint string                `json:"spatial_hint"`
-	Node        *document.Node        `json:"node"`
-	Annotations []document.Annotation `json:"annotations,omitempty"`
+	PageID      string         `json:"page_id"`
+	NodeID      string         `json:"node_id"`
+	ParentID    string         `json:"parent_id,omitempty"`
+	ParentName  string         `json:"parent_name,omitempty"`
+	SpatialHint string         `json:"spatial_hint"`
+	Node        *document.Node `json:"node"`
+	// ComputedRect 是自动布局（row / column / grid）算出来的实际矩形。
+	// 只在它与 node.rect 不同时出现：智能体据此判断"声明的位置"与"最终落点"的差异。
+	ComputedRect *document.Rect        `json:"computed_rect,omitempty"`
+	Annotations  []document.Annotation `json:"annotations,omitempty"`
 }
 
 // SaveResult 是 doc.save 的返回体。

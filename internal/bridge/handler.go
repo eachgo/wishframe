@@ -134,6 +134,10 @@ func (h *Handler) inspect(raw json.RawMessage) (any, *RPCError) {
 		SpatialHint: document.SpatialHint(node.Rect, page.Viewport),
 		Node:        node,
 	}
+	// 自动布局容器下的部件"声明位置"与"最终落点"可以不同，把计算结果一并给出。
+	if computed, ok := document.ComputePageLayout(page)[node.ID]; ok && !computed.Equal(node.Rect) {
+		out.ComputedRect = &computed
+	}
 	if parent, ok := page.FindParent(node.ID); ok && parent != nil {
 		out.ParentID = parent.ID
 		out.ParentName = parent.Name

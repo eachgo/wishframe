@@ -887,3 +887,55 @@ func mkRequest(t *testing.T, method string, params any) Request {
 }
 
 func stringReader(s string) io.Reader { return strings.NewReader(s) }
+
+// ── 自动布局计算结果 ────────────────────────────────────────────────────────
+
+// TestInspectReportsComputedRect 自动布局容器下的部件，其"声明位置"与
+// "最终落点"可能不同：node.inspect 要把计算结果一并给出。
+func TestInspectReportsComputedRect(t *testing.T) {
+	doc := fixtureDoc(t)
+	// 把 body 改成横向自动布局：工具栏与侧栏会被重排。
+	body, ok := doc.Pages[0].FindNode("n_body")
+	if !ok {
+		t.Fatal("fixture node missing")
+	}
+	body.Layout = &document.Layout{Mode: document.LayoutRow, Padding: 12, Gap: 10}
+
+	b := &stubBackend{bus: command.NewBus(doc), store: storage.NewJSONFileStore()}
+	h := NewHandler(b)
+
+	// 侧栏声明在 (0,44)，行布局会把它放到 (12,12)，因此必须出现 computed_rect。
+	_, raw := rpc(t, h, MethodInspect, InspectParams{Target: "sidebar_tree"})
+	var got InspectResult
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ComputedRect == nil {
+		t.Fatal("computed_rect missing under a row container")
+	}
+	// body 自身在 (0,44)，行布局从 padding 处开始 → (12, 44+12)。
+	want := document.Rect{X: 12, Y: 56, W: 320, H: 712}
+	if !got.ComputedRect.Equal(want) {
+		t.Fatalf("computed_rect = %+v, want %+v", *got.ComputedRect, want)
+	}
+	if got.Node.Rect.Equal(*got.ComputedRect) {
+		t.Fatal("computed_rect should differ from the declared rect here")
+	}
+
+	// 自由布局下没有 computed_rect。
+	if resp := h.Handle(mkRequest(t, MethodInspect, InspectParams{Target: "n_tb"})); resp.Error != nil {
+		t.Fatal(resp.Error)
+	} else {
+		var plain InspectResult
+		raw, err := json.Marshal(resp.Result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &plain); err != nil {
+			t.Fatal(err)
+		}
+		if plain.ComputedRect != nil {
+			t.Fatalf("free layout reported computed_rect %+v", *plain.ComputedRect)
+		}
+	}
+}

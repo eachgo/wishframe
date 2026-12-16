@@ -95,6 +95,11 @@ func (r Rect) Center() (x, y float64) {
 	return r.X + r.W/2, r.Y + r.H/2
 }
 
+// Equal 报告两个矩形是否几何相同（逐字段精确比较，不做容差）。
+func (r Rect) Equal(o Rect) bool {
+	return r.X == o.X && r.Y == o.Y && r.W == o.W && r.H == o.H
+}
+
 // Layout 描述容器的排布参数。rect 在 free 模式下是来源，在 row/column/grid
 // 模式下是计算结果。
 type Layout struct {
