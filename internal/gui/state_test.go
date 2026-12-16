@@ -843,3 +843,88 @@ func TestControllerOpensZipArchive(t *testing.T) {
 		t.Fatalf("revision = %d, want 1", reloaded.Revision)
 	}
 }
+
+// TestBeginDragAllowsOverlayChild 自动布局容器里的 overlay 子节点位置由自己决定，
+// 因此必须允许拖动；流式子节点仍然拒绝。
+func TestBeginDragAllowsOverlayChild(t *testing.T) {
+	c := newTestController(t)
+	panel := mustAddWidget(t, c, document.KindCard)
+	root := mustPage(t, c).Root.ID
+	if _, err := c.SetNodeLayout(root, &document.Layout{Mode: document.LayoutColumn}); err != nil {
+		t.Fatalf("SetNodeLayout: %v", err)
+	}
+
+	// 流式：拒绝。
+	if err := c.BeginDrag(panel, 10, 10); err != ErrAutoLayout {
+		t.Fatalf("flow child BeginDrag = %v, want ErrAutoLayout", err)
+	}
+
+	// 叠层：允许。
+	if _, err := c.SetPlacement(panel, &document.PlacementSpec{
+		Position: document.PlacementOverlay, Anchor: document.AnchorBottomCenter,
+	}); err != nil {
+		t.Fatalf("SetPlacement: %v", err)
+	}
+	if err := c.BeginDrag(panel, 10, 10); err != nil {
+		t.Fatalf("overlay child BeginDrag: %v", err)
+	}
+	if err := c.UpdateDrag(40, 60); err != nil {
+		t.Fatalf("UpdateDrag: %v", err)
+	}
+	if _, err := c.CommitDrag(); err != nil {
+		t.Fatalf("CommitDrag: %v", err)
+	}
+}
+
+// TestSetPlacementCommitsAndClears 定位参数的编辑接口。
+func TestSetPlacementCommitsAndClears(t *testing.T) {
+	c := newTestController(t)
+	id := mustAddWidget(t, c, document.KindCard)
+	pageID := c.PageID()
+
+	rev := c.Revision()
+	if _, err := c.SetPlacement(id, &document.PlacementSpec{
+		Position: document.PlacementOverlay,
+		WMode:    document.SizePercent, WPct: f64ptr(50),
+		Anchor: document.AnchorTopRight,
+	}); err != nil {
+		t.Fatalf("SetPlacement: %v", err)
+	}
+	if c.Revision() != rev+1 {
+		t.Fatalf("revision = %d, want one transaction", c.Revision())
+	}
+	got := mustNode(t, c, id).Placement
+	if got == nil || got.Anchor != document.AnchorTopRight || *got.WPct != 50 {
+		t.Fatalf("placement = %+v", got)
+	}
+
+	// 相同参数再设一次：不产生事务。
+	if _, err := c.SetPlacement(id, got.Clone()); err != ErrNoChange {
+		t.Fatalf("repeat = %v, want ErrNoChange", err)
+	}
+
+	// 撤销 → 回到没有定位。
+	if _, err := c.Undo(); err != nil {
+		t.Fatal(err)
+	}
+	if mustNode(t, c, id).Placement != nil {
+		t.Fatal("undo did not remove the placement")
+	}
+
+	// 清空接口（上面撤销后本来就是空的，先设再清）。
+	if _, err := c.SetPlacement(id, &document.PlacementSpec{Anchor: document.AnchorCenter}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ClearPlacement(id); err != nil {
+		t.Fatalf("ClearPlacement: %v", err)
+	}
+	if mustNode(t, c, id).Placement != nil {
+		t.Fatal("ClearPlacement did not clear")
+	}
+	if _, err := c.ClearPlacement(id); err != ErrNoChange {
+		t.Fatalf("clear twice = %v, want ErrNoChange", err)
+	}
+	_ = pageID
+}
+
+func f64ptr(v float64) *float64 { return &v }

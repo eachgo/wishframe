@@ -623,9 +623,11 @@ func (c *Controller) BeginDrag(nodeID string, x, y float64) error {
 	if err != nil {
 		return err
 	}
-	// 自动布局容器决定子节点位置：拖动它只会产生一条"被布局覆盖"的空事务，
-	// 因此明确拒绝，让调用方提示人类。
-	if parent, ok := page.FindParent(nodeID); ok && document.UsesAutoLayout(parent) {
+	// 自动布局容器决定**流式**子节点的位置：拖动它只会产生一条"被布局覆盖"
+	// 的空事务，因此明确拒绝。叠层（overlay）子节点按父矩形定位，位置本来就
+	// 由自己决定，可以正常拖动。
+	if parent, ok := page.FindParent(nodeID); ok && document.UsesAutoLayout(parent) &&
+		!node.Placement.IsOverlay() {
 		return ErrAutoLayout
 	}
 	c.mu.Lock()
@@ -1035,6 +1037,74 @@ func (c *Controller) SetNodeLayout(nodeID string, layout *document.Layout) (comm
 			Layout: clone,
 		}},
 	})
+}
+
+// SetPlacement 设置部件的定位参数（百分比/锚点/fill 权重）。
+//
+// 与其它编辑一样走 OpUpdateProps，因此和改名、布局共享同一条撤销栈。
+func (c *Controller) SetPlacement(nodeID string, placement *document.PlacementSpec) (command.Event, error) {
+	if placement == nil {
+		return c.ClearPlacement(nodeID)
+	}
+	node, _, err := c.lookupNode(nodeID)
+	if err != nil {
+		return command.Event{}, err
+	}
+	if samePlacement(node.Placement, placement) {
+		return command.Event{}, ErrNoChange
+	}
+	clone := placement.Clone()
+	return c.apply(command.Transaction{
+		Author:  document.AuthorHuman,
+		Summary: "set placement of " + node.Name,
+		Ops: []command.Op{{
+			Type:      command.OpUpdateProps,
+			PageID:    c.PageID(),
+			NodeID:    nodeID,
+			Placement: clone,
+		}},
+	})
+}
+
+// ClearPlacement 移除部件的定位参数（回到自由坐标/流式排布）。
+func (c *Controller) ClearPlacement(nodeID string) (command.Event, error) {
+	node, _, err := c.lookupNode(nodeID)
+	if err != nil {
+		return command.Event{}, err
+	}
+	if node.Placement == nil {
+		return command.Event{}, ErrNoChange
+	}
+	return c.apply(command.Transaction{
+		Author:  document.AuthorHuman,
+		Summary: "clear placement of " + node.Name,
+		Ops: []command.Op{{
+			Type:           command.OpUpdateProps,
+			PageID:         c.PageID(),
+			NodeID:         nodeID,
+			ClearPlacement: true,
+		}},
+	})
+}
+
+// samePlacement 比较两套定位参数是否等价（nil 视为全空）。
+func samePlacement(a, b *document.PlacementSpec) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	// 逐字段比较：PlacementSpec 里的百分比是指针，直接比较结构体只会比指针地址。
+	return a.Position == b.Position && a.WMode == b.WMode && a.HMode == b.HMode &&
+		samePtr(a.WPct, b.WPct) && samePtr(a.HPct, b.HPct) && a.Weight == b.Weight &&
+		a.MinW == b.MinW && a.MinH == b.MinH && a.MaxW == b.MaxW && a.MaxH == b.MaxH &&
+		a.Anchor == b.Anchor && samePtr(a.XPct, b.XPct) && samePtr(a.YPct, b.YPct) &&
+		a.OffsetX == b.OffsetX && a.OffsetY == b.OffsetY
+}
+
+func samePtr(a, b *float64) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
 }
 
 // SetActiveState 切换激活的动态状态。nodeID 为空时切换页面级状态。

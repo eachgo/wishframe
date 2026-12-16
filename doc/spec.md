@@ -64,23 +64,54 @@
 | `id` | string | 不可变机器唯一标识（如 `n_01j9x...`），用于内部引用与稳定 diff |
 | `name` | string | 人类与智能体共用的可读语义名（如 `sidebar_tree`），同页内建议唯一，支持直接寻址 |
 | `kind` | enum | 语义控件类型（见 3.3 节） |
-| `rect` | object | 几何位置与尺寸 `{x, y, w, h}`（在自由布局中为主值，在自动布局中为计算结果） |
-| `layout` | object | 容器排布模式：`free`（绝对定位）或 `row` / `column` / `grid`（含 `gap`、`padding`、`align`） |
-| `text` / `props` | object | 控件语义属性（如按钮文案、输入框 placeholder、表格列头、当前激活 tab 等） |
-| `states` | map | 可选动态状态定义，描述不同状态下可见子节点或属性覆盖 |
+| `rect` | object | 声明的几何 `{x, y, w, h}`。自由布局下它就是最终位置；自动布局/百分比定位下它是**计算的输入**（尺寸基数与兜底坐标） |
+| `layout` | object | 容器排布：`mode`（`free` / `row` / `column` / `grid`）+ `gap`、`padding`、`align`（`start` / `center` / `end` / `stretch`）、`justify`（`start` / `center` / `end` / `space-between` / `space-evenly`）、`clip` |
+| `placement` | object | 可选定位与尺寸策略，见 3.2.1；决定部件参与流式排布还是按父容器做百分比/锚点定位 |
+| `text` / `props` | object | 控件语义属性（按钮文案、输入框 placeholder、表格列头、当前激活 tab、`shape`、`arrange` 等） |
+| `states` | array | 可选动态状态定义，描述不同状态下可见子节点或覆盖文案 |
 | `children` | array | 子节点列表 |
 
-### 3.3 MVP 内置语义控件集
+#### 3.2.1 `PlacementSpec`（定位与尺寸）
 
-线框绘制重在“一眼认出是什么部件”，不追求复杂样式配置。第一版内置以下高频桌面与通用软件控件：
+`placement` 只在有父容器时有意义（页面根节点忽略它）。它把"部件放在哪、多大"
+从容器布局里解耦出来，解决仪表盘/移动端两种完全不同的排版诉求：
+
+| 字段 | 取值 | 语义 |
+| :--- | :--- | :--- |
+| `position` | `flow`（默认）/ `overlay` | `flow` 参与父容器 row/column/grid 的流式排布；`overlay` 脱离流式、按父矩形定位（悬浮 Dock、角标、出血图形） |
+| `w_mode` / `h_mode` | `fixed`（默认）/ `fill` / `percent` | `fixed` 用 `rect` 尺寸；`fill` 按 `weight` 瓜分剩余主轴空间（交叉轴/叠层时等于撑满）；`percent` 用父容器比例 |
+| `w_pct` / `h_pct` | 数字 | 相对父容器宽/高的百分比。**允许 > 100**，用于贴边出血（如右侧 140% 的异形图） |
+| `weight` | 数字 | `fill` 的权重，`<= 0` 按 1 处理；校验拒绝负数 |
+| `min_w` / `min_h` / `max_w` / `max_h` | 数字 | 计算结果的夹紧范围，0 表示不限 |
+| `anchor` | 9 点锚点 | `top-left` / `top-center` / `top-right` / `center-left` / `center` / `center-right` / `bottom-left` / `bottom-center` / `bottom-right`，把部件按边缘或中心对齐父矩形 |
+| `x_pct` / `y_pct` | 数字 | 相对父容器宽/高的坐标百分比（优先级高于 `anchor`） |
+| `offset_x` / `offset_y` | 数字 | 在上述定位之上叠加的像素偏移，允许负数（负值常用于"悬浮在容器下沿之外"） |
+
+单轴优先级：`x_pct`/`y_pct` > `anchor` > 保留声明坐标，三者都叠加 `offset`。
+参照系约定：**流式排布**以容器内容区（去掉 `padding`）为基准；
+**百分比/锚点定位**以父节点矩形为基准，因此 `w_pct: 140` 会真的画出父容器之外。
+
+求解器只产出 `节点 ID → Rect` 的计算结果，绝不回写 AST 的 `rect`；
+画布、命中检测、协议里的方位标签都读同一份结果，人机两侧因此看到的坐标一致。
+
+### 3.3 内置语义控件集（21 种）
+
+线框绘制重在“一眼认出是什么部件”，不追求复杂样式配置。内置以下高频桌面、通用软件与车机/仪表盘控件：
 
 | 类别 | 控件 `kind` | 典型用途与关键语义属性 |
 | :--- | :--- | :--- |
-| 容器与结构 | `container`、`split_pane`、`tabs`、`modal` | 区域划分、可拖拽分栏、选项卡切换、弹窗容器 |
-| 基础交互 | `button`、`input`、`textarea`、`checkbox`、`toggle`、`select` | 表单与操作触发；含 `label`、`placeholder`、`disabled`、`checked` |
+| 容器与结构 | `container`、`split_pane`、`tabs`、`modal`、`card` | 区域划分、可拖拽分栏、选项卡切换、弹窗、卡片（带明确边界与可选 `label` 的容器，仪表盘常用） |
+| 基础交互 | `button`、`input`、`textarea`、`checkbox`、`toggle`、`select`、`segmented`、`slider` | 表单与操作触发；`segmented` 用 `items` + `active_index` + `direction` 表达档位条；`slider` 用 `value` / `min` / `max` / `direction` / `label` 表达连续量 |
 | 信息与导航 | `text`、`toolbar`、`statusbar`、`breadcrumb` | 标题/正文文本、顶部工具栏、底部状态栏、路径导航 |
 | 数据展示 | `list`、`table`、`tree` | 列表、多列表格（含 `columns`）、树形大纲 |
-| 外部衔接 | `placeholder` | 图表、自定义画布或外部高保真位图占位；支持 `ref` 指向外部设计稿或 `design.md` 条目 |
+| 外部衔接 | `placeholder` | 图表、自定义画布或外部高保真位图占位；`shape` 取 `rect` / `circle` / `capsule` / `irregular`，`ref` 指向外部设计稿或 `design.md` 条目 |
+
+控件级附加属性：
+
+- `button`：`icon`（图标名，线框阶段画成占位图形）与 `arrange`
+  （`text_only` / `icon_only` / `icon_left` / `icon_top`），用于"图标为主"的工具栏与操作条。
+- `placeholder`：`shape` 决定轮廓——`rect`（虚线框 + 对角叉）、`circle`（圆形 + 十字）、
+  `capsule`（胶囊）、`irregular`（波浪异形，表达自绘图形/趋势图）。
 
 ### 3.4 批注（Annotation）结构
 

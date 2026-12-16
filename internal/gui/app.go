@@ -830,9 +830,9 @@ func (a *App) dialogs() {
 	ui.Dialog(a.pathOpen, func(panel ui.Element) {
 		panel.Style(s.Of(s.Padding(16), s.Gap(10), s.Direction(s.Vertical), s.Width(520)))
 		ui.Text(a.pathTitle).Style(paneHeadSty)
-		ui.Text("输入 *.wishframe.json 的路径；保存会原子写盘。").Style(paneMutedSty)
+		ui.Text("输入 *.wishframe.json（单文件）或 *.wishframe（ZIP 归档）的路径；保存会原子写盘。").Style(paneMutedSty)
 		ui.TextInput(a.pathDraft).
-			Placeholder("testdata/sample.wishframe.json").
+			Placeholder("testdata/sample.wishframe.json 或 proto.wishframe").
 			OnSubmit(a.commitPathDialog).
 			Label("文件路径")
 		ui.Row().Style(rowSty).Children(func() {

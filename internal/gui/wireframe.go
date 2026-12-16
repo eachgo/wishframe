@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"math"
 	"strconv"
 
 	s "github.com/egoist/mygo/style"
@@ -119,7 +120,7 @@ func DrawCanvas(p *ui.Painter, box ui.Rect, st RenderState) {
 		}
 
 		drawGuides(p, st.Guides, vp, ox, oy)
-		drawHighlights(p, st.Highlighted, st.Page, toScreen)
+		drawHighlights(p, st, toScreen)
 
 		if st.PageAnnotations > 0 {
 			drawBadge(p, annotationBadge{
@@ -231,7 +232,7 @@ func drawKind(p *ui.Painter, n *document.Node, r ui.Rect, zoom float32, override
 			p.Border(r, ink, 1, 2)
 		}
 		p.Fill(r, fill, 2)
-		paintText(p, firstNonEmpty(override, props.Label, name), inset(r, 6*zoom, 2), 12, zoom, s.Medium, wireText, true, false)
+		drawButtonContent(p, props, r, zoom, firstNonEmpty(override, props.Label, name))
 
 	case document.KindInput:
 		p.Fill(r, wirePaper, 0)
@@ -329,29 +330,17 @@ func drawKind(p *ui.Painter, n *document.Node, r ui.Rect, zoom float32, override
 		p.Border(r, wireInk, 1, 0)
 		drawTree(p, props, r, zoom)
 
-	case document.KindSegmented, document.KindSlider, document.KindCard:
-		// 新控件的专属线框在 M4 渲染阶段补齐；先保证"画得出、认得准"：
-		// 容器画带标题的边框，其余画带标签的空框。
-		p.Fill(r, wireFillSoft, 0)
-		p.Border(r, wireInk, 1, 0)
-		paintText(p, firstNonEmpty(override, props.Label, name), inset(r, 6*zoom, 4*zoom),
-			11, zoom, s.Regular, wireMuted, false, false)
+	case document.KindSegmented:
+		drawSegmented(p, props, r, zoom, override)
+
+	case document.KindSlider:
+		drawSlider(p, props, r, zoom, override)
+
+	case document.KindCard:
+		drawCard(p, props, r, zoom, firstNonEmpty(override, props.Label, name))
 
 	case document.KindPlaceholder:
-		p.Fill(r, wireFillSoft, 0)
-		p.StrokeDashed(r, wireInk, 0, 1)
-		strokeSeg(p, r.X, r.Y, r.X+r.W, r.Y+r.H, 1, wireInk)
-		strokeSeg(p, r.X+r.W, r.Y, r.X, r.Y+r.H, 1, wireInk)
-		chipH := minf(18*zoom, r.H)
-		chip := ui.Rect{X: r.X + 4, Y: r.Y + r.H - chipH - 2, W: maxf(0, r.W-8), H: chipH}
-		p.Fill(chip, wirePaper, 0)
-		paintText(p, firstNonEmpty(override, props.Label, name), chip, 11, zoom, s.Medium, wireText, true, false)
-		if props.Ref != "" {
-			refH := minf(16*zoom, r.H)
-			refChip := ui.Rect{X: r.X + 4, Y: r.Y + 2, W: maxf(0, r.W-8), H: refH}
-			p.Fill(refChip, wirePaper, 0)
-			paintText(p, "ref: "+props.Ref, refChip, 10, zoom, s.Regular, wireMuted, false, false)
-		}
+		drawPlaceholder(p, props, r, zoom, firstNonEmpty(override, props.Label, name))
 	}
 }
 
@@ -661,16 +650,17 @@ func drawGuides(p *ui.Painter, guides []Guide, vp ViewportTransform, ox, oy floa
 
 // drawHighlights 为智能体刚改动过的部件画一圈高亮轮廓与左上角叉标，
 // 人类据此一眼看出"哪里被改了"。
-func drawHighlights(p *ui.Painter, ids []string, page *document.Page, toScreen func(document.Rect) ui.Rect) {
-	if len(ids) == 0 || page == nil {
+func drawHighlights(p *ui.Painter, st RenderState, toScreen func(document.Rect) ui.Rect) {
+	if len(st.Highlighted) == 0 || st.Page == nil {
 		return
 	}
-	for _, id := range ids {
-		n, ok := page.FindNode(id)
+	for _, id := range st.Highlighted {
+		n, ok := st.Page.FindNode(id)
 		if !ok {
 			continue
 		}
-		r := toScreen(n.Rect)
+		// 高亮框必须贴在"实际落点"上，否则自动布局/百分比定位的部件会被框错位置。
+		r := toScreen(st.RectOf(n))
 		p.Border(r, wireHighlight, 2, 2)
 		tag := ui.Rect{X: r.X, Y: r.Y, W: 8, H: 8}
 		p.Fill(tag, wireHighlight, 0)
@@ -754,4 +744,258 @@ func minf(a, b float32) float32 {
 		return a
 	}
 	return b
+}
+
+// ── M4 控件：按钮图文、分段、滑杆、卡片、异形占位符 ─────────────────────────
+
+// drawButtonContent 按 props.Arrange 摆放图标与文案。
+//
+// 线框阶段不追求具体图形：图标统一画成带对角线的圆角方块（一眼是"图形占位"），
+// 具体图标名留在 props.Icon 里，进入视觉阶段后替换即可。
+func drawButtonContent(p *ui.Painter, props *document.NodeProps, r ui.Rect, zoom float32, label string) {
+	arrange := props.Arrange
+	if arrange == "" {
+		arrange = document.ArrangeTextOnly
+	}
+	pad := 6 * zoom
+	inner := inset(r, pad, 3*zoom)
+	iconSize := minf(minf(inner.H, inner.W), 16*zoom)
+	if iconSize < 4 {
+		iconSize = minf(inner.H, inner.W)
+	}
+
+	switch arrange {
+	case document.ArrangeIconOnly:
+		box := ui.Rect{
+			X: inner.X + (inner.W-iconSize)/2, Y: inner.Y + (inner.H-iconSize)/2,
+			W: iconSize, H: iconSize,
+		}
+		drawIconBox(p, box, zoom)
+	case document.ArrangeIconLeft:
+		box := ui.Rect{X: inner.X, Y: inner.Y + (inner.H-iconSize)/2, W: iconSize, H: iconSize}
+		drawIconBox(p, box, zoom)
+		text := ui.Rect{X: box.X + iconSize + 4*zoom, Y: inner.Y,
+			W: maxf(0, inner.W-iconSize-4*zoom), H: inner.H}
+		paintText(p, label, text, 12, zoom, s.Medium, wireText, false, false)
+	case document.ArrangeIconTop:
+		stack := iconSize + 3*zoom + 14*zoom
+		top := inner.Y + (inner.H-stack)/2
+		box := ui.Rect{X: inner.X + (inner.W-iconSize)/2, Y: top, W: iconSize, H: iconSize}
+		drawIconBox(p, box, zoom)
+		text := ui.Rect{X: inner.X, Y: box.Y + iconSize + 3*zoom, W: inner.W, H: 14 * zoom}
+		paintText(p, label, text, 11, zoom, s.Medium, wireText, true, false)
+	default:
+		paintText(p, label, inset(r, 6*zoom, 2), 12, zoom, s.Medium, wireText, true, false)
+	}
+}
+
+// drawIconBox 画一个通用的图标占位：圆角方块 + 一条对角线。
+func drawIconBox(p *ui.Painter, box ui.Rect, zoom float32) {
+	if box.W < 3 || box.H < 3 {
+		return
+	}
+	p.Fill(box, wirePaper, 2*zoom)
+	p.Border(box, wireInkStrong, 1, 2*zoom)
+	strokeSeg(p, box.X+box.W*0.22, box.Y+box.H*0.78,
+		box.X+box.W*0.78, box.Y+box.H*0.22, 1.2, wireInkStrong)
+}
+
+// drawSegmented 画分段控件（档位条 / 模式切换）。
+func drawSegmented(p *ui.Painter, props *document.NodeProps, r ui.Rect, zoom float32, override string) {
+	items := props.Items
+	if len(items) == 0 {
+		items = []string{"One", "Two"}
+	}
+	active := props.ActiveIndex
+	if active < 0 || active >= len(items) {
+		active = 0
+	}
+	radius := minf(6*zoom, minf(r.W, r.H)/2)
+	p.Fill(r, wireFillSoft, radius)
+	p.Border(r, wireInk, 1, radius)
+
+	vertical := props.Direction == "vertical"
+	n := float32(len(items))
+	for i, item := range items {
+		var seg ui.Rect
+		if vertical {
+			h := r.H / n
+			seg = ui.Rect{X: r.X, Y: r.Y + h*float32(i), W: r.W, H: h}
+		} else {
+			w := r.W / n
+			seg = ui.Rect{X: r.X + w*float32(i), Y: r.Y, W: w, H: r.H}
+		}
+		if i == active {
+			p.Fill(seg, wirePaper, radius)
+			p.Border(seg, wireInkStrong, 1, radius)
+		} else if i > 0 {
+			// 非激活段之间用一条细线分隔。
+			if vertical {
+				p.Line(seg.X+2, seg.Y, seg.X+seg.W-2, seg.Y, 1, wireFill)
+			} else {
+				p.Line(seg.X, seg.Y+2, seg.X, seg.Y+seg.H-2, 1, wireFill)
+			}
+		}
+		text := item
+		if i == active && override != "" {
+			text = override
+		}
+		paintText(p, text, inset(seg, 4*zoom, 0), 11, zoom,
+			weightOf(i == active), wireText, true, false)
+	}
+}
+
+// drawSlider 画滑杆：轨道 + 已填部分 + 圆钮，可选标签与数值。
+func drawSlider(p *ui.Painter, props *document.NodeProps, r ui.Rect, zoom float32, override string) {
+	minV, maxV := props.Min, props.Max
+	if maxV <= minV {
+		maxV = minV + 100
+	}
+	t := (props.Value - minV) / (maxV - minV)
+	if t < 0 {
+		t = 0
+	}
+	if t > 1 {
+		t = 1
+	}
+
+	label := firstNonEmpty(override, props.Label)
+	vertical := props.Direction == "vertical"
+	labelH := float32(0)
+	if label != "" && 11*zoom >= wireMinTextPx {
+		labelH = 14 * zoom
+		paintText(p, label, ui.Rect{X: r.X, Y: r.Y, W: r.W, H: labelH},
+			11, zoom, s.Regular, wireMuted, false, false)
+	}
+
+	if vertical {
+		track := ui.Rect{
+			X: r.X + (r.W-minf(6*zoom, r.W))/2,
+			Y: r.Y + labelH + 4*zoom,
+			W: minf(6*zoom, r.W),
+			H: maxf(0, r.H-labelH-8*zoom),
+		}
+		radius := track.W / 2
+		p.Fill(track, wireFill, radius)
+		p.Border(track, wireInk, 1, radius)
+		filled := ui.Rect{X: track.X, Y: track.Y + track.H*(1-float32(t)), W: track.W,
+			H: track.H * float32(t)}
+		p.Fill(filled, wireInkStrong, radius)
+		knobD := minf(maxf(track.W+8*zoom, 12*zoom), maxf(r.W, 12*zoom))
+		knobY := track.Y + track.H*(1-float32(t)) - knobD/2
+		knob := ui.Rect{X: r.X + (r.W-knobD)/2, Y: knobY, W: knobD, H: knobD}
+		p.Fill(knob, wirePaper, knobD/2)
+		p.Border(knob, wireInkStrong, 1, knobD/2)
+		return
+	}
+
+	track := ui.Rect{
+		X: r.X + 2*zoom,
+		Y: r.Y + labelH + (r.H-labelH)/2 - minf(3*zoom, 3),
+		W: maxf(0, r.W-4*zoom),
+		H: minf(6*zoom, maxf(2, r.H-labelH)),
+	}
+	radius := track.H / 2
+	p.Fill(track, wireFill, radius)
+	p.Border(track, wireInk, 1, radius)
+	p.Fill(ui.Rect{X: track.X, Y: track.Y, W: track.W * float32(t), H: track.H},
+		wireInkStrong, radius)
+	knobD := minf(maxf(track.H+8*zoom, 12*zoom), maxf(r.H-labelH, 12*zoom))
+	knob := ui.Rect{
+		X: track.X + track.W*float32(t) - knobD/2,
+		Y: track.Y + track.H/2 - knobD/2,
+		W: knobD, H: knobD,
+	}
+	p.Fill(knob, wirePaper, knobD/2)
+	p.Border(knob, wireInkStrong, 1, knobD/2)
+}
+
+// drawCard 画卡片：纸面 + 明确的边界 + 可选标题条。
+func drawCard(p *ui.Painter, props *document.NodeProps, r ui.Rect, zoom float32, title string) {
+	radius := minf(6*zoom, minf(r.W, r.H)/2)
+	p.Fill(r, wirePaper, radius)
+	p.Border(r, wireInkStrong, 1, radius)
+	if title == "" {
+		return
+	}
+	barH := minf(26*zoom, r.H*0.3)
+	if barH < 8 {
+		return
+	}
+	bar := ui.Rect{X: r.X, Y: r.Y, W: r.W, H: barH}
+	p.Fill(bar, wireFillSoft, radius)
+	p.Line(r.X+1, r.Y+barH, r.X+r.W-1, r.Y+barH, 1, wireInk)
+	paintText(p, title, ui.Rect{X: bar.X + 8*zoom, Y: bar.Y, W: maxf(0, bar.W-16*zoom), H: barH},
+		12, zoom, s.Semibold, wireText, false, false)
+}
+
+// drawPlaceholder 按 props.Shape 画四种占位轮廓。
+func drawPlaceholder(p *ui.Painter, props *document.NodeProps, r ui.Rect, zoom float32, label string) {
+	shape := props.Shape
+	if shape == "" {
+		shape = document.ShapeRect
+	}
+	chipH := minf(18*zoom, r.H)
+	chip := ui.Rect{X: r.X + 4, Y: r.Y + r.H - chipH - 2, W: maxf(0, r.W-8), H: chipH}
+
+	switch shape {
+	case document.ShapeCircle:
+		cx, cy := r.X+r.W/2, r.Y+r.H/2
+		radius := minf(r.W, r.H) / 2
+		var ring ui.Path
+		ring.Circle(cx, cy, radius)
+		p.FillPath(&ring, wireFillSoft)
+		p.StrokePath(&ring, 1, wireInk)
+		// 十字定位线：经典"图片占位"记号。
+		inner := radius * 0.72
+		p.Line(cx-inner, cy, cx+inner, cy, 1, wireInk)
+		p.Line(cx, cy-inner, cx, cy+inner, 1, wireInk)
+
+	case document.ShapeCapsule:
+		radius := minf(r.W, r.H) / 2
+		p.Fill(r, wireFillSoft, radius)
+		p.StrokeDashed(r, wireInk, radius, 1)
+		strokeSeg(p, r.X+radius, r.Y+r.H/2, r.X+r.W-radius, r.Y+r.H/2, 1, wireInk)
+
+	case document.ShapeIrregular:
+		p.FillPath(irregularPath(r), wireFillSoft)
+		p.StrokePath(irregularPath(r), 1, wireInk)
+
+	default:
+		p.Fill(r, wireFillSoft, 0)
+		p.StrokeDashed(r, wireInk, 0, 1)
+		strokeSeg(p, r.X, r.Y, r.X+r.W, r.Y+r.H, 1, wireInk)
+		strokeSeg(p, r.X+r.W, r.Y, r.X, r.Y+r.H, 1, wireInk)
+	}
+
+	p.Fill(chip, wirePaper, 0)
+	paintText(p, label, chip, 11, zoom, s.Medium, wireText, true, false)
+	if props.Ref != "" {
+		refH := minf(16*zoom, r.H)
+		refChip := ui.Rect{X: r.X + 4, Y: r.Y + 2, W: maxf(0, r.W-8), H: refH}
+		p.Fill(refChip, wirePaper, 0)
+		paintText(p, "ref: "+props.Ref, refChip, 10, zoom, s.Regular, wireMuted, false, false)
+	}
+}
+
+// irregularPath 生成一条闭合的波浪轮廓，用来表达"异形图/自绘图形"。
+func irregularPath(r ui.Rect) *ui.Path {
+	const steps = 24
+	amp := minf(r.W, r.H) * 0.06
+	path := &ui.Path{}
+	for i := 0; i < steps; i++ {
+		angle := 2 * math.Pi * float64(i) / steps
+		// 先取椭圆上的点，再按正弦波纹把它往外推一点。
+		ex := float64(r.W/2) * math.Cos(angle)
+		ey := float64(r.H/2) * math.Sin(angle)
+		wobble := 1 + 0.18*math.Sin(angle*3)
+		x := r.X + r.W/2 + float32(ex*wobble+float64(amp)*math.Cos(angle*5)*0.5)
+		y := r.Y + r.H/2 + float32(ey*wobble+float64(amp)*math.Sin(angle*5)*0.5)
+		if i == 0 {
+			path.MoveTo(x, y)
+			continue
+		}
+		path.LineTo(x, y)
+	}
+	return path.Close()
 }

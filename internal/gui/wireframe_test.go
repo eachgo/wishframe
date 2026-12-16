@@ -303,3 +303,118 @@ func TestDrawCanvasThemeDark(t *testing.T) {
 		t.Fatalf("dark theme drew only %d bright pixels, want a visible wireframe", bright)
 	}
 }
+
+// ── M4：新控件、异形占位符与按钮图文 ────────────────────────────────────────
+
+// TestDrawCanvasNewKindsAndShapes 三个新控件、四种占位形状与四种按钮排布
+// 都必须真的画出东西，而且不 panic。
+func TestDrawCanvasNewKindsAndShapes(t *testing.T) {
+	root := &document.Node{
+		ID: "n_root", Name: "root", Kind: document.KindContainer,
+		Rect: document.Rect{W: 1000, H: 700},
+	}
+	add := func(id string, kind document.NodeKind, rect document.Rect, props *document.NodeProps) {
+		root.Children = append(root.Children, &document.Node{
+			ID: id, Name: id, Kind: kind, Rect: rect, Props: props,
+		})
+	}
+	// 三个新控件
+	add("seg", document.KindSegmented, document.Rect{X: 20, Y: 20, W: 300, H: 36},
+		&document.NodeProps{Items: []string{"Auto", "Manual", "Off"}, ActiveIndex: 1})
+	add("slider", document.KindSlider, document.Rect{X: 20, Y: 80, W: 300, H: 48},
+		&document.NodeProps{Label: "Level", Min: 0, Max: 100, Value: 62})
+	add("card", document.KindCard, document.Rect{X: 20, Y: 150, W: 300, H: 180},
+		&document.NodeProps{Label: "Tank pressure"})
+	// 四种占位形状
+	shapes := []string{document.ShapeRect, document.ShapeCircle,
+		document.ShapeCapsule, document.ShapeIrregular}
+	for i, shape := range shapes {
+		add("ph_"+shape, document.KindPlaceholder,
+			document.Rect{X: 360 + float64(i%2)*320, Y: 20 + float64(i/2)*180, W: 280, H: 150},
+			&document.NodeProps{Label: shape, Shape: shape})
+	}
+	// 四种按钮图文排布
+	arranges := []string{document.ArrangeTextOnly, document.ArrangeIconOnly,
+		document.ArrangeIconLeft, document.ArrangeIconTop}
+	for i, arrange := range arranges {
+		add("btn_"+arrange, document.KindButton,
+			document.Rect{X: 20 + float64(i)*130, Y: 360, W: 120, H: 48},
+			&document.NodeProps{Label: "Start", Icon: "play", Arrange: arrange})
+	}
+
+	page := &document.Page{
+		ID: "p", Name: "p", Viewport: document.Viewport{W: 1000, H: 700}, Root: root,
+	}
+	st := RenderState{Page: page, Viewport: IdentityTransform(), GridSize: DefaultGridSize}
+	img, box := renderCanvas(t, st)
+
+	// 每个部件在自己的矩形里都必须留下墨迹。
+	for _, n := range root.Children {
+		r := ui.Rect{
+			X: box.X + float32(n.Rect.X), Y: box.Y + float32(n.Rect.Y),
+			W: float32(n.Rect.W), H: float32(n.Rect.H),
+		}
+		if ink := inkIn(img, r); ink < 12 {
+			t.Errorf("%s (%s) drew %d ink pixels, want at least 12", n.Name, n.Kind, ink)
+		}
+	}
+}
+
+// TestDrawCanvasShapesDiffer 四种占位形状必须画出不同的像素，
+// 否则"异形"就只是同一张占位图。
+func TestDrawCanvasShapesDiffer(t *testing.T) {
+	render := func(shape string) *image.RGBA {
+		page := &document.Page{
+			ID: "p", Name: "p", Viewport: document.Viewport{W: 400, H: 300},
+			Root: &document.Node{
+				ID: "n_root", Name: "root", Kind: document.KindContainer,
+				Rect: document.Rect{W: 400, H: 300},
+				Children: []*document.Node{{
+					ID: "ph", Name: "ph", Kind: document.KindPlaceholder,
+					Rect:  document.Rect{X: 20, Y: 20, W: 200, H: 120},
+					Props: &document.NodeProps{Label: "shape", Shape: shape},
+				}},
+			},
+		}
+		img, _ := renderCanvas(t, RenderState{Page: page, Viewport: IdentityTransform()})
+		return img
+	}
+	base := render(document.ShapeRect)
+	for _, shape := range []string{document.ShapeCircle, document.ShapeCapsule, document.ShapeIrregular} {
+		if sameImage(base, render(shape)) {
+			t.Fatalf("shape %q renders exactly like rect", shape)
+		}
+	}
+}
+
+// TestDrawCanvasHighlightsFollowComputedRect 变更高亮要贴在计算后的位置。
+func TestDrawCanvasHighlightsFollowComputedRect(t *testing.T) {
+	root := &document.Node{
+		ID: "n_root", Name: "root", Kind: document.KindContainer,
+		Rect:   document.Rect{W: 600, H: 300},
+		Layout: &document.Layout{Mode: document.LayoutRow, Padding: 20, Gap: 10},
+		Children: []*document.Node{{
+			ID: "btn", Name: "btn", Kind: document.KindButton,
+			Rect: document.Rect{X: 400, Y: 200, W: 100, H: 40},
+		}},
+	}
+	page := &document.Page{ID: "p", Name: "p",
+		Viewport: document.Viewport{W: 600, H: 300}, Root: root}
+	st := RenderState{
+		Page:          page,
+		Viewport:      IdentityTransform(),
+		Highlighted:   []string{"btn"},
+		ComputedRects: document.ComputePageLayout(page),
+	}
+	img, box := renderCanvas(t, st)
+
+	// 高亮框画在 (20,20) 而不是声明的 (400,200)。
+	computed := ui.Rect{X: box.X + 20, Y: box.Y + 20, W: 100, H: 40}
+	if ink := inkIn(img, ui.Rect{X: computed.X, Y: computed.Y - 1, W: computed.W, H: 3}); ink < 20 {
+		t.Fatalf("highlight not drawn at the computed rect (%d ink)", ink)
+	}
+	declared := ui.Rect{X: box.X + 400, Y: box.Y + 200, W: 100, H: 40}
+	if ink := inkIn(img, ui.Rect{X: declared.X, Y: declared.Y - 1, W: declared.W, H: 3}); ink != 0 {
+		t.Fatalf("highlight still drawn at the declared rect (%d ink)", ink)
+	}
+}

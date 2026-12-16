@@ -1,0 +1,374 @@
+{
+  "schema_version": "0.1",
+  "revision": 3,
+  "meta": {
+    "title": "HMI Dashboard",
+    "description": "M4 综合示例：5 张水平均分胶囊卡片、分段档位条、滑杆、图标按钮、右侧出血异形占位符与底部悬浮 Dock。",
+    "design_refs": [
+      "docs/design.md#hmi"
+    ]
+  },
+  "pages": [
+    {
+      "id": "p_hmi",
+      "name": "hmi_dashboard",
+      "viewport": {
+        "w": 1280,
+        "h": 800
+      },
+      "states": [
+        {
+          "name": "default"
+        },
+        {
+          "name": "alarm",
+          "text": "Coolant over temperature",
+          "visible": [
+            "n_cards",
+            "n_ctrl"
+          ]
+        }
+      ],
+      "active_state": "default",
+      "root": {
+        "id": "n_root",
+        "name": "dashboard_root",
+        "kind": "container",
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "w": 1280,
+          "h": 800
+        },
+        "layout": {
+          "mode": "free"
+        },
+        "children": [
+          {
+            "id": "n_top",
+            "name": "status_strip",
+            "kind": "statusbar",
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "w": 1280,
+              "h": 44
+            },
+            "props": {
+              "items": [
+                "Drive",
+                "Monitor",
+                "Engine"
+              ]
+            }
+          },
+          {
+            "id": "n_cards",
+            "name": "tank_cards",
+            "kind": "container",
+            "rect": {
+              "x": 24,
+              "y": 64,
+              "w": 1232,
+              "h": 420
+            },
+            "layout": {
+              "mode": "row",
+              "gap": 16,
+              "align": "stretch",
+              "justify": "start"
+            },
+            "children": [
+              {
+                "id": "n_tank_1",
+                "name": "tank_1",
+                "kind": "placeholder",
+                "rect": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 200,
+                  "h": 420
+                },
+                "placement": {
+                  "w_mode": "fill",
+                  "weight": 1
+                },
+                "props": {
+                  "label": "Tank 1",
+                  "shape": "capsule",
+                  "ref": "design.md#tank"
+                }
+              },
+              {
+                "id": "n_tank_2",
+                "name": "tank_2",
+                "kind": "placeholder",
+                "rect": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 200,
+                  "h": 420
+                },
+                "placement": {
+                  "w_mode": "fill",
+                  "weight": 1
+                },
+                "props": {
+                  "label": "Tank 2",
+                  "shape": "capsule",
+                  "ref": "design.md#tank"
+                }
+              },
+              {
+                "id": "n_tank_3",
+                "name": "tank_3",
+                "kind": "placeholder",
+                "rect": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 200,
+                  "h": 420
+                },
+                "placement": {
+                  "w_mode": "fill",
+                  "weight": 1
+                },
+                "props": {
+                  "label": "Tank 3",
+                  "shape": "capsule",
+                  "ref": "design.md#tank"
+                }
+              },
+              {
+                "id": "n_tank_4",
+                "name": "tank_4",
+                "kind": "placeholder",
+                "rect": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 200,
+                  "h": 420
+                },
+                "placement": {
+                  "w_mode": "fill",
+                  "weight": 1
+                },
+                "props": {
+                  "label": "Tank 4",
+                  "shape": "capsule",
+                  "ref": "design.md#tank"
+                }
+              },
+              {
+                "id": "n_tank_5",
+                "name": "tank_5",
+                "kind": "placeholder",
+                "rect": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 200,
+                  "h": 420
+                },
+                "placement": {
+                  "w_mode": "fill",
+                  "weight": 1
+                },
+                "props": {
+                  "label": "Tank 5",
+                  "shape": "capsule",
+                  "ref": "design.md#tank"
+                }
+              }
+            ]
+          },
+          {
+            "id": "n_ctrl",
+            "name": "control_card",
+            "kind": "card",
+            "rect": {
+              "x": 24,
+              "y": 520,
+              "w": 700,
+              "h": 220
+            },
+            "layout": {
+              "mode": "free",
+              "clip": false
+            },
+            "props": {
+              "label": "Coolant loop"
+            },
+            "children": [
+              {
+                "id": "n_mode",
+                "name": "mode_switch",
+                "kind": "segmented",
+                "rect": {
+                  "x": 16,
+                  "y": 40,
+                  "w": 300,
+                  "h": 36
+                },
+                "placement": {
+                  "x_pct": 3,
+                  "y_pct": 10,
+                  "w_mode": "percent",
+                  "w_pct": 42
+                },
+                "props": {
+                  "items": [
+                    "Eco",
+                    "Comfort",
+                    "Sport"
+                  ],
+                  "active_index": 1,
+                  "direction": "horizontal"
+                }
+              },
+              {
+                "id": "n_temp",
+                "name": "temp_slider",
+                "kind": "slider",
+                "rect": {
+                  "x": 16,
+                  "y": 96,
+                  "w": 300,
+                  "h": 48
+                },
+                "placement": {
+                  "x_pct": 3,
+                  "y_pct": 36,
+                  "w_mode": "percent",
+                  "w_pct": 42
+                },
+                "props": {
+                  "label": "Coolant temp",
+                  "min": 0,
+                  "max": 120,
+                  "value": 78,
+                  "direction": "horizontal"
+                }
+              },
+              {
+                "id": "n_flush",
+                "name": "flush_button",
+                "kind": "button",
+                "rect": {
+                  "x": 16,
+                  "y": 160,
+                  "w": 150,
+                  "h": 40
+                },
+                "placement": {
+                  "x_pct": 3,
+                  "y_pct": 72
+                },
+                "props": {
+                  "label": "Flush",
+                  "icon": "refresh",
+                  "arrange": "icon_left"
+                }
+              },
+              {
+                "id": "n_trend",
+                "name": "trend_bleed",
+                "kind": "placeholder",
+                "rect": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 200,
+                  "h": 160
+                },
+                "placement": {
+                  "position": "overlay",
+                  "anchor": "center-right",
+                  "w_mode": "percent",
+                  "w_pct": 40,
+                  "h_mode": "percent",
+                  "h_pct": 92,
+                  "offset_x": 24
+                },
+                "props": {
+                  "label": "Trend",
+                  "shape": "irregular",
+                  "ref": "design.md#trend"
+                }
+              },
+              {
+                "id": "n_dock",
+                "name": "action_dock",
+                "kind": "card",
+                "rect": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 320,
+                  "h": 52
+                },
+                "placement": {
+                  "position": "overlay",
+                  "anchor": "bottom-center",
+                  "w_mode": "percent",
+                  "w_pct": 60,
+                  "h_mode": "fixed",
+                  "offset_y": 26
+                },
+                "props": {
+                  "label": "Dock"
+                }
+              }
+            ]
+          },
+          {
+            "id": "n_hint",
+            "name": "footer_hint",
+            "kind": "text",
+            "rect": {
+              "x": 24,
+              "y": 756,
+              "w": 600,
+              "h": 24
+            },
+            "props": {
+              "text": "5 tanks · evenly filled by weight · dock floats below the card"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "annotations": [
+    {
+      "id": "a_0001",
+      "target": {
+        "node_id": "n_mode",
+        "page_id": "p_hmi"
+      },
+      "author": "human",
+      "kind": "behavior",
+      "body": "三个档位切换后，滑杆的量程要跟着变（Eco 80 / Comfort 120 / Sport 160）。",
+      "status": "open"
+    },
+    {
+      "id": "a_0002",
+      "target": {
+        "node_id": "n_trend",
+        "page_id": "p_hmi"
+      },
+      "author": "human",
+      "kind": "constraint",
+      "body": "趋势图刻意向右出血 36% 宽，视觉稿确定后再决定是否裁切。",
+      "status": "open"
+    },
+    {
+      "id": "a_0003",
+      "target": {
+        "node_id": "n_dock",
+        "page_id": "p_hmi"
+      },
+      "author": "agent",
+      "kind": "intent",
+      "body": "悬浮 Dock 常驻卡片底部，只在选中卡片时出现。",
+      "status": "resolved"
+    }
+  ]
+}
