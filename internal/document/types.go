@@ -1,0 +1,411 @@
+package document
+
+// SchemaVersion 是当前内核支持的文档 schema 版本。校验时会拒绝任何其他取值，
+// 以便存储层在读盘的第一时间发现不兼容文件。
+const SchemaVersion = "0.1"
+
+// NodeKind 是语义控件类型，取值覆盖 doc/spec.md §3.3 列出的全部 18 种内置控件。
+type NodeKind string
+
+const (
+	// 容器与结构
+	KindContainer NodeKind = "container"  // 普通区域划分容器
+	KindSplitPane NodeKind = "split_pane" // 可拖拽分栏
+	KindTabs      NodeKind = "tabs"       // 选项卡容器
+	KindModal     NodeKind = "modal"      // 弹窗容器
+
+	// 基础交互
+	KindButton   NodeKind = "button"
+	KindInput    NodeKind = "input"
+	KindTextarea NodeKind = "textarea"
+	KindCheckbox NodeKind = "checkbox"
+	KindToggle   NodeKind = "toggle"
+	KindSelect   NodeKind = "select"
+
+	// 信息与导航
+	KindText       NodeKind = "text"
+	KindToolbar    NodeKind = "toolbar"
+	KindStatusbar  NodeKind = "statusbar"
+	KindBreadcrumb NodeKind = "breadcrumb"
+
+	// 数据展示
+	KindList  NodeKind = "list"
+	KindTable NodeKind = "table"
+	KindTree  NodeKind = "tree"
+
+	// 外部衔接
+	KindPlaceholder NodeKind = "placeholder"
+)
+
+// AllNodeKinds 按类别顺序列出全部合法控件类型，供校验、控件托盘与文档生成复用。
+var AllNodeKinds = []NodeKind{
+	KindContainer, KindSplitPane, KindTabs, KindModal,
+	KindButton, KindInput, KindTextarea, KindCheckbox, KindToggle, KindSelect,
+	KindText, KindToolbar, KindStatusbar, KindBreadcrumb,
+	KindList, KindTable, KindTree,
+	KindPlaceholder,
+}
+
+var nodeKinds = func() map[NodeKind]struct{} {
+	m := make(map[NodeKind]struct{}, len(AllNodeKinds))
+	for _, k := range AllNodeKinds {
+		m[k] = struct{}{}
+	}
+	return m
+}()
+
+// Valid 报告控件类型是否属于内置控件集。
+func (k NodeKind) Valid() bool {
+	_, ok := nodeKinds[k]
+	return ok
+}
+
+// String 返回控件类型的原始字符串。
+func (k NodeKind) String() string { return string(k) }
+
+// LayoutMode 是容器的排布模式。
+type LayoutMode string
+
+const (
+	LayoutFree   LayoutMode = "free"   // 绝对定位，rect 为主值
+	LayoutRow    LayoutMode = "row"    // 水平自动排布
+	LayoutColumn LayoutMode = "column" // 垂直自动排布
+	LayoutGrid   LayoutMode = "grid"   // 网格自动排布
+)
+
+// Valid 报告排布模式是否合法。
+func (m LayoutMode) Valid() bool {
+	switch m {
+	case LayoutFree, LayoutRow, LayoutColumn, LayoutGrid:
+		return true
+	}
+	return false
+}
+
+// Rect 是画布几何：左上角坐标与宽高。
+type Rect struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+	W float64 `json:"w"`
+	H float64 `json:"h"`
+}
+
+// Center 返回矩形的中心点坐标。
+func (r Rect) Center() (x, y float64) {
+	return r.X + r.W/2, r.Y + r.H/2
+}
+
+// Layout 描述容器的排布参数。rect 在 free 模式下是来源，在 row/column/grid
+// 模式下是计算结果。
+type Layout struct {
+	Mode    LayoutMode `json:"mode"`
+	Gap     float64    `json:"gap,omitempty"`
+	Padding float64    `json:"padding,omitempty"`
+	Align   string     `json:"align,omitempty"`
+}
+
+// Clone 深拷贝布局参数。
+func (l *Layout) Clone() *Layout {
+	if l == nil {
+		return nil
+	}
+	cp := *l
+	return &cp
+}
+
+// Viewport 是页面画布尺寸。
+type Viewport struct {
+	W float64 `json:"w"`
+	H float64 `json:"h"`
+}
+
+// NodeProps 是控件的语义属性。全部为可选字段，因此统一带 omitempty；
+// 刻意不做成 map，避免智能体与 GUI 在弱类型属性上各自猜测。
+type NodeProps struct {
+	Label       string   `json:"label,omitempty"`       // 按钮/输入框/占位区的显示名
+	Text        string   `json:"text,omitempty"`        // 文本类控件正文
+	Placeholder string   `json:"placeholder,omitempty"` // 输入占位提示
+	Items       []string `json:"items,omitempty"`       // 工具栏按钮、列表项、面包屑层级
+	Columns     []string `json:"columns,omitempty"`     // 表格列头
+	Direction   string   `json:"direction,omitempty"`   // 分栏方向：horizontal / vertical
+	Ratio       float64  `json:"ratio,omitempty"`       // 分栏比例：左/上侧占比
+	ActiveTab   string   `json:"active_tab,omitempty"`  // 当前激活的标签页
+	Ref         string   `json:"ref,omitempty"`         // 外部设计稿或 design.md 条目引用
+	Disabled    bool     `json:"disabled,omitempty"`
+	Checked     bool     `json:"checked,omitempty"`
+}
+
+// Clone 深拷贝属性（Items/Columns 切片独立）。
+func (p *NodeProps) Clone() *NodeProps {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	if p.Items != nil {
+		cp.Items = append([]string(nil), p.Items...)
+	}
+	if p.Columns != nil {
+		cp.Columns = append([]string(nil), p.Columns...)
+	}
+	return &cp
+}
+
+// NodeState 是动态面板的一个命名状态（如 default / empty / loading / error）。
+// 状态本身只描述“与默认相比的差异”，避免为每个分支复制整棵子树。
+type NodeState struct {
+	Name    string   `json:"name"`
+	Text    string   `json:"text,omitempty"`    // 该状态覆盖的文案
+	Visible []string `json:"visible,omitempty"` // 该状态下可见的子节点 ID；为空表示沿用默认
+}
+
+// Clone 深拷贝状态。
+func (s NodeState) Clone() NodeState {
+	cp := s
+	if s.Visible != nil {
+		cp.Visible = append([]string(nil), s.Visible...)
+	}
+	return cp
+}
+
+// Node 是语义部件树的一个节点。children 用指针切片，便于移动与重挂载；
+// 逻辑上仍是一棵严格的树（无环、ID 全局唯一）。
+type Node struct {
+	ID          string      `json:"id"`
+	Name        string      `json:"name"`
+	Kind        NodeKind    `json:"kind"`
+	Rect        Rect        `json:"rect"`
+	Layout      *Layout     `json:"layout,omitempty"`
+	Props       *NodeProps  `json:"props,omitempty"`
+	States      []NodeState `json:"states,omitempty"`
+	ActiveState string      `json:"active_state,omitempty"`
+	Children    []*Node     `json:"children,omitempty"`
+}
+
+// Clone 深拷贝节点及其整棵子树。
+func (n *Node) Clone() *Node {
+	if n == nil {
+		return nil
+	}
+	cp := *n
+	cp.Layout = n.Layout.Clone()
+	cp.Props = n.Props.Clone()
+	cp.States = cloneStates(n.States)
+	if n.Children != nil {
+		cp.Children = make([]*Node, len(n.Children))
+		for i, c := range n.Children {
+			cp.Children[i] = c.Clone()
+		}
+	}
+	return &cp
+}
+
+// Page 是独立画布页面或弹窗视口。
+type Page struct {
+	ID          string      `json:"id"`
+	Name        string      `json:"name"`
+	Viewport    Viewport    `json:"viewport"`
+	States      []NodeState `json:"states,omitempty"`
+	ActiveState string      `json:"active_state,omitempty"`
+	Root        *Node       `json:"root"`
+}
+
+// Clone 深拷贝页面（含整棵节点树）。
+func (p *Page) Clone() *Page {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	cp.States = cloneStates(p.States)
+	cp.Root = p.Root.Clone()
+	return &cp
+}
+
+// WalkNodes 深度优先（先序）遍历 root 及其所有后代。
+// fn 返回 false 时跳过该节点的子树，但继续遍历其兄弟节点。
+func WalkNodes(root *Node, fn func(n *Node) bool) {
+	if root == nil || fn == nil {
+		return
+	}
+	if !fn(root) {
+		return
+	}
+	for _, c := range root.Children {
+		WalkNodes(c, fn)
+	}
+}
+
+// FindNode 在当前页面内按不可变 ID 查找节点。
+func (p *Page) FindNode(id string) (*Node, bool) {
+	var found *Node
+	WalkNodes(p.Root, func(n *Node) bool {
+		if n.ID == id {
+			found = n
+			return false
+		}
+		return found == nil
+	})
+	return found, found != nil
+}
+
+// FindNodeByName 在当前页面内按语义名查找节点。
+func (p *Page) FindNodeByName(name string) (*Node, bool) {
+	var found *Node
+	WalkNodes(p.Root, func(n *Node) bool {
+		if n.Name == name {
+			found = n
+			return false
+		}
+		return found == nil
+	})
+	return found, found != nil
+}
+
+// FindParent 返回 nodeID 的父节点。根节点的父节点为 nil。
+func (p *Page) FindParent(nodeID string) (*Node, bool) {
+	var parent *Node
+	var walk func(n *Node) bool
+	walk = func(n *Node) bool {
+		for _, c := range n.Children {
+			if c.ID == nodeID {
+				parent = n
+				return true
+			}
+			if walk(c) {
+				return true
+			}
+		}
+		return false
+	}
+	if p.Root == nil {
+		return nil, false
+	}
+	if p.Root.ID == nodeID {
+		return nil, false
+	}
+	if walk(p.Root) {
+		return parent, true
+	}
+	return nil, false
+}
+
+// Meta 是文档级元信息。
+type Meta struct {
+	Title       string   `json:"title"`
+	Description string   `json:"description,omitempty"`
+	DesignRefs  []string `json:"design_refs,omitempty"` // 外部设计规范文档路径，如 docs/design.md
+}
+
+// Clone 深拷贝元信息。
+func (m Meta) Clone() Meta {
+	cp := m
+	if m.DesignRefs != nil {
+		cp.DesignRefs = append([]string(nil), m.DesignRefs...)
+	}
+	return cp
+}
+
+// Document 是顶层容器：元信息、schema 版本、单调递增修订号、页面与批注。
+type Document struct {
+	SchemaVersion string       `json:"schema_version"`
+	Revision      int64        `json:"revision"`
+	Meta          Meta         `json:"meta"`
+	Pages         []Page       `json:"pages"`
+	Annotations   []Annotation `json:"annotations"`
+}
+
+// AnnotationAuthor 区分批注与事务的发起方。
+type AnnotationAuthor string
+
+const (
+	AuthorHuman AnnotationAuthor = "human"
+	AuthorAgent AnnotationAuthor = "agent"
+)
+
+// Valid 报告作者取值是否合法。
+func (a AnnotationAuthor) Valid() bool {
+	return a == AuthorHuman || a == AuthorAgent
+}
+
+// AnnotationKind 是批注的语义分类。
+type AnnotationKind string
+
+const (
+	AnnotationIntent     AnnotationKind = "intent"     // 意图
+	AnnotationBehavior   AnnotationKind = "behavior"   // 交互行为
+	AnnotationConstraint AnnotationKind = "constraint" // 布局或业务约束
+	AnnotationDesignRef  AnnotationKind = "design_ref" // 外部视觉/设计规范引用
+	AnnotationQuestion   AnnotationKind = "question"   // 待确认问题
+)
+
+// Valid 报告批注分类是否合法。
+func (k AnnotationKind) Valid() bool {
+	switch k {
+	case AnnotationIntent, AnnotationBehavior, AnnotationConstraint, AnnotationDesignRef, AnnotationQuestion:
+		return true
+	}
+	return false
+}
+
+// AnnotationStatus 是批注的流转状态。
+type AnnotationStatus string
+
+const (
+	StatusOpen     AnnotationStatus = "open"
+	StatusResolved AnnotationStatus = "resolved"
+)
+
+// Valid 报告批注状态是否合法。
+func (s AnnotationStatus) Valid() bool {
+	return s == StatusOpen || s == StatusResolved
+}
+
+// AnnotationTarget 指向被批注的对象：具体部件，或页面上的一个坐标点。
+// 部件批注用 NodeID（可附带 PageID 做一致性校验）；坐标批注必须给出 X/Y。
+type AnnotationTarget struct {
+	NodeID string   `json:"node_id,omitempty"`
+	PageID string   `json:"page_id,omitempty"`
+	X      *float64 `json:"x,omitempty"`
+	Y      *float64 `json:"y,omitempty"`
+}
+
+// Clone 深拷贝批注目标。
+func (t AnnotationTarget) Clone() AnnotationTarget {
+	cp := t
+	if t.X != nil {
+		x := *t.X
+		cp.X = &x
+	}
+	if t.Y != nil {
+		y := *t.Y
+		cp.Y = &y
+	}
+	return cp
+}
+
+// Annotation 是钉在部件或画布坐标上的结构化说明。
+type Annotation struct {
+	ID     string           `json:"id"`
+	Target AnnotationTarget `json:"target"`
+	Author AnnotationAuthor `json:"author"`
+	Kind   AnnotationKind   `json:"kind"`
+	Body   string           `json:"body"`
+	Status AnnotationStatus `json:"status"`
+}
+
+// Clone 深拷贝批注。
+func (a Annotation) Clone() Annotation {
+	cp := a
+	cp.Target = a.Target.Clone()
+	return cp
+}
+
+func cloneStates(in []NodeState) []NodeState {
+	if in == nil {
+		return nil
+	}
+	out := make([]NodeState, len(in))
+	for i, s := range in {
+		out[i] = s.Clone()
+	}
+	return out
+}
