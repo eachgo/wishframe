@@ -1,6 +1,10 @@
 package document
 
-import "testing"
+import (
+	"math"
+	"reflect"
+	"testing"
+)
 
 // 布局求解器的测试：只依赖文档模型，不涉及 GUI。
 
@@ -260,4 +264,293 @@ func TestUsesAutoLayout(t *testing.T) {
 			t.Fatalf("%s should count as auto layout", m)
 		}
 	}
+}
+
+// ── Layout v2：fill / percent / justify / 锚点 / 叠层 ────────────────────────
+
+func almost(a, b float64) bool { return math.Abs(a-b) < 1e-6 }
+
+func requireRectNear(t *testing.T, got, want Rect) {
+	t.Helper()
+	if !almost(got.X, want.X) || !almost(got.Y, want.Y) ||
+		!almost(got.W, want.W) || !almost(got.H, want.H) {
+		t.Fatalf("rect = %+v, want %+v", got, want)
+	}
+}
+
+// fillNode 返回一个带 fill/percent 尺寸的子节点。
+func fillNode(id string, w, h float64, pl *PlacementSpec) *Node {
+	return &Node{ID: id, Name: id, Kind: KindCard, Rect: Rect{W: w, H: h}, Placement: pl}
+}
+
+func TestLayoutRowFillAndWeights(t *testing.T) {
+	// 内容区宽 = 600-20 = 580；固定项 100+50，gap 3*8=24，剩余 406 按权重 2:1 分。
+	row := &Node{
+		ID: "row", Name: "row", Kind: KindContainer,
+		Rect:   Rect{W: 600, H: 120},
+		Layout: &Layout{Mode: LayoutRow, Padding: 10, Gap: 8},
+		Children: []*Node{
+			fillNode("a", 100, 40, nil),
+			fillNode("b", 10, 40, &PlacementSpec{WMode: SizeFill, Weight: 2}),
+			fillNode("c", 10, 40, &PlacementSpec{WMode: SizeFill, Weight: 1}),
+			fillNode("d", 50, 40, nil),
+		},
+	}
+	got := ComputeNodeLayout(row)
+	requireRectNear(t, rectOf(t, got, "a"), Rect{X: 10, Y: 10, W: 100, H: 40})
+	requireRectNear(t, rectOf(t, got, "b"), Rect{X: 118, Y: 10, W: 406 * 2.0 / 3, H: 40})
+	requireRectNear(t, rectOf(t, got, "c"), Rect{X: 118 + 406*2.0/3 + 8, Y: 10, W: 406.0 / 3, H: 40})
+	requireRectNear(t, rectOf(t, got, "d"),
+		Rect{X: 118 + 406*2.0/3 + 8 + 406.0/3 + 8, Y: 10, W: 50, H: 40})
+	// 最后一个子项正好贴住内容区右边界。
+	last := rectOf(t, got, "d")
+	if !almost(last.X+last.W, 590) {
+		t.Fatalf("row does not fill the content box: right edge = %g, want 590", last.X+last.W)
+	}
+}
+
+func TestLayoutFillClampsToMax(t *testing.T) {
+	row := &Node{
+		ID: "row", Name: "row", Kind: KindContainer,
+		Rect:   Rect{W: 400, H: 100},
+		Layout: &Layout{Mode: LayoutRow},
+		Children: []*Node{
+			fillNode("a", 10, 40, &PlacementSpec{WMode: SizeFill, MaxW: 120}),
+		},
+	}
+	got := ComputeNodeLayout(row)
+	requireRectNear(t, rectOf(t, got, "a"), Rect{X: 0, Y: 0, W: 120, H: 40})
+}
+
+func TestLayoutPercentSizes(t *testing.T) {
+	// 内容区 580x80：percent 相对内容区。
+	row := &Node{
+		ID: "row", Name: "row", Kind: KindContainer,
+		Rect:   Rect{W: 600, H: 100},
+		Layout: &Layout{Mode: LayoutRow, Padding: 10},
+		Children: []*Node{
+			fillNode("a", 10, 10, &PlacementSpec{WMode: SizePercent, WPct: f64(50),
+				HMode: SizePercent, HPct: f64(50)}),
+		},
+	}
+	got := ComputeNodeLayout(row)
+	requireRectNear(t, rectOf(t, got, "a"), Rect{X: 10, Y: 10, W: 290, H: 40})
+}
+
+func TestLayoutJustifyModes(t *testing.T) {
+	build := func(justify string) *Node {
+		return &Node{
+			ID: "row", Name: "row", Kind: KindContainer,
+			Rect:   Rect{W: 500, H: 100},
+			Layout: &Layout{Mode: LayoutRow, Justify: justify},
+			Children: []*Node{
+				fillNode("a", 100, 40, nil),
+			},
+		}
+	}
+	cases := []struct {
+		justify string
+		wantX   float64
+	}{
+		{"", 0},
+		{JustifyStart, 0},
+		{JustifyCenter, 200},
+		{JustifyEnd, 400},
+		// 只剩一个子项时 space-* 退化为 start。
+		{JustifySpaceBetween, 0},
+		{JustifySpaceEvenly, 400.0 / 2}, // free/(n+1) = 400/2
+	}
+	for _, tc := range cases {
+		got := ComputeNodeLayout(build(tc.justify))
+		if r := rectOf(t, got, "a"); !almost(r.X, tc.wantX) {
+			t.Fatalf("justify %q: x = %g, want %g", tc.justify, r.X, tc.wantX)
+		}
+	}
+
+	// 两个子项：space-between 均分剩余，space-evenly 前后也留空。
+	two := func(justify string) Rect {
+		row := &Node{
+			ID: "row", Name: "row", Kind: KindContainer,
+			Rect:   Rect{W: 500, H: 100},
+			Layout: &Layout{Mode: LayoutRow, Justify: justify},
+			Children: []*Node{
+				fillNode("a", 100, 40, nil),
+				fillNode("b", 100, 40, nil),
+			},
+		}
+		return rectOf(t, ComputeNodeLayout(row), "b")
+	}
+	// free = 500-200 = 300
+	if r := two(JustifySpaceBetween); !almost(r.X, 100+300) {
+		t.Fatalf("space-between b.x = %g, want 400", r.X)
+	}
+	// space-evenly：前后与中间各留 100（free/(n+1)），b 从 300 起。
+	if r := two(JustifySpaceEvenly); !almost(r.X, 300) {
+		t.Fatalf("space-evenly b.x = %g, want 300", r.X)
+	}
+}
+
+func TestLayoutAlignStretch(t *testing.T) {
+	row := &Node{
+		ID: "row", Name: "row", Kind: KindContainer,
+		Rect:   Rect{W: 400, H: 100},
+		Layout: &Layout{Mode: LayoutRow, Padding: 10, Align: AlignStretch},
+		Children: []*Node{
+			fillNode("a", 50, 40, nil),
+		},
+	}
+	requireRectNear(t, rectOf(t, ComputeNodeLayout(row), "a"),
+		Rect{X: 10, Y: 10, W: 50, H: 80})
+}
+
+func TestLayoutOverlayDockDoesNotTakeFlowSpace(t *testing.T) {
+	col := &Node{
+		ID: "col", Name: "col", Kind: KindContainer,
+		Rect:   Rect{X: 0, Y: 0, W: 400, H: 300},
+		Layout: &Layout{Mode: LayoutColumn, Padding: 10, Gap: 10},
+		Children: []*Node{
+			fillNode("a", 380, 50, nil),
+			{ID: "dock", Name: "dock", Kind: KindCard, Rect: Rect{W: 200, H: 40},
+				Placement: &PlacementSpec{
+					Position: PlacementOverlay,
+					Anchor:   AnchorBottomCenter,
+					OffsetY:  -16,
+				}},
+			fillNode("b", 380, 50, nil),
+		},
+	}
+	got := ComputeNodeLayout(col)
+	// 流式子节点只看到 a 和 b，间距只有一个 gap。
+	requireRectNear(t, rectOf(t, got, "a"), Rect{X: 10, Y: 10, W: 380, H: 50})
+	requireRectNear(t, rectOf(t, got, "b"), Rect{X: 10, Y: 70, W: 380, H: 50})
+	// Dock：底部居中，再上移 16（负偏移）。
+	requireRectNear(t, rectOf(t, got, "dock"),
+		Rect{X: 100, Y: 300 - 40 - 16, W: 200, H: 40})
+}
+
+func TestLayoutOverlayBleedRight(t *testing.T) {
+	// 右侧出血：百分比超过 100，锚点 center-right，再向右推 20。
+	parent := &Node{
+		ID: "panel", Name: "panel", Kind: KindCard,
+		Rect: Rect{X: 0, Y: 0, W: 400, H: 300},
+		Children: []*Node{
+			{ID: "bleed", Name: "bleed", Kind: KindPlaceholder,
+				Rect: Rect{W: 10, H: 10},
+				Placement: &PlacementSpec{
+					Position: PlacementOverlay,
+					Anchor:   AnchorCenterRight,
+					WMode:    SizePercent, WPct: f64(140),
+					HMode: SizePercent, HPct: f64(120),
+					OffsetX: 20,
+				}},
+		},
+	}
+	got := ComputeNodeLayout(parent)
+	// w = 560, h = 360；右侧对齐后向左生长到 -160，再 +20。
+	requireRectNear(t, rectOf(t, got, "bleed"), Rect{X: -140, Y: -30, W: 560, H: 360})
+}
+
+func TestLayoutPercentPositionAndNested(t *testing.T) {
+	// 外层 free：面板按百分比定位；面板内部再按百分比给自己的子节点。
+	panel := &Node{
+		ID: "panel", Name: "panel", Kind: KindCard,
+		Rect:   Rect{W: 10, H: 10},
+		Layout: &Layout{Mode: LayoutColumn},
+		Placement: &PlacementSpec{
+			WMode: SizePercent, WPct: f64(50),
+			HMode: SizePercent, HPct: f64(50),
+			XPct: f64(10), YPct: f64(20),
+		},
+		Children: []*Node{
+			fillNode("inner", 10, 10, &PlacementSpec{WMode: SizePercent, WPct: f64(50)}),
+		},
+	}
+	root := &Node{
+		ID: "root", Name: "root", Kind: KindContainer,
+		Rect:     Rect{X: 0, Y: 0, W: 400, H: 300},
+		Children: []*Node{panel},
+	}
+	got := ComputeNodeLayout(root)
+	// 面板：宽 200、高 150，左上角 (40, 60)。
+	panelRect := rectOf(t, got, "panel")
+	requireRectNear(t, panelRect, Rect{X: 40, Y: 60, W: 200, H: 150})
+	// 内层百分比相对面板的计算宽度：100。
+	if r := rectOf(t, got, "inner"); !almost(r.W, 100) {
+		t.Fatalf("nested percent width = %g, want 100", r.W)
+	}
+}
+
+func TestLayoutFreeKeepsDeclaredRects(t *testing.T) {
+	// 回归：没有任何 Placement 的 free 子树必须逐像素保持原样。
+	root := &Node{
+		ID: "root", Name: "root", Kind: KindContainer,
+		Rect: Rect{W: 800, H: 600},
+		Children: []*Node{
+			{ID: "a", Name: "a", Kind: KindButton, Rect: Rect{X: 13, Y: 17, W: 96, H: 32}},
+			{ID: "b", Name: "b", Kind: KindCard, Rect: Rect{X: 200, Y: 300, W: 240, H: 160},
+				Children: []*Node{
+					{ID: "b1", Name: "b1", Kind: KindText, Rect: Rect{X: 210, Y: 310, W: 100, H: 20}},
+				}},
+		},
+	}
+	got := ComputeNodeLayout(root)
+	requireRectNear(t, rectOf(t, got, "a"), Rect{X: 13, Y: 17, W: 96, H: 32})
+	requireRectNear(t, rectOf(t, got, "b1"), Rect{X: 210, Y: 310, W: 100, H: 20})
+}
+
+func TestLayoutPlacementDoesNotMutateAST(t *testing.T) {
+	page := layoutFixture()
+	row := page.Root.Children[0]
+	row.Layout = &Layout{Mode: LayoutRow, Padding: 10, Gap: 8,
+		Justify: JustifySpaceBetween, Align: AlignStretch, Clip: true}
+	row.Children[0].Placement = &PlacementSpec{WMode: SizeFill, Weight: 2, MinW: 20}
+	row.Children[1].Placement = &PlacementSpec{WMode: SizePercent, WPct: f64(30)}
+	row.Children[2].Placement = &PlacementSpec{Position: PlacementOverlay,
+		Anchor: AnchorBottomRight, OffsetX: -8, OffsetY: -8}
+
+	before := page.Root.Clone()
+	ComputePageLayout(page)
+
+	var walk func(a, b *Node)
+	walk = func(a, b *Node) {
+		if !a.Rect.Equal(b.Rect) {
+			t.Fatalf("node %q rect changed: %+v → %+v", a.ID, a.Rect, b.Rect)
+		}
+		if !reflect.DeepEqual(a.Placement, b.Placement) {
+			t.Fatalf("node %q placement mutated: %+v → %+v", a.ID, a.Placement, b.Placement)
+		}
+		for i := range a.Children {
+			walk(a.Children[i], b.Children[i])
+		}
+	}
+	walk(before, page.Root)
+}
+
+func TestLayoutOverlayIgnoredAtPageRoot(t *testing.T) {
+	// 页面根节点没有父容器：它自己的 Placement 不参与计算。
+	page := &Page{ID: "p", Name: "p", Viewport: Viewport{W: 800, H: 600},
+		Root: &Node{ID: "root", Name: "root", Kind: KindContainer,
+			Rect:      Rect{W: 800, H: 600},
+			Placement: &PlacementSpec{Position: PlacementOverlay, WMode: SizePercent, WPct: f64(10)},
+		}}
+	got := ComputePageLayout(page)
+	requireRectNear(t, rectOf(t, got, "root"), Rect{W: 800, H: 600})
+}
+
+func TestLayoutGridFillCells(t *testing.T) {
+	grid := &Node{
+		ID: "grid", Name: "grid", Kind: KindContainer,
+		Rect:   Rect{W: 220, H: 200},
+		Layout: &Layout{Mode: LayoutGrid, Gap: 10},
+		Children: []*Node{
+			fillNode("g0", 100, 40, &PlacementSpec{WMode: SizeFill, HMode: SizeFill}),
+			fillNode("g1", 100, 40, &PlacementSpec{WMode: SizePercent, WPct: f64(50)}),
+			fillNode("g2", 100, 40, nil),
+		},
+	}
+	got := ComputeNodeLayout(grid)
+	// 内容宽 220，cellW=100，gap=10 → 每行 2 个。
+	requireRectNear(t, rectOf(t, got, "g0"), Rect{X: 0, Y: 0, W: 100, H: 40})
+	requireRectNear(t, rectOf(t, got, "g1"), Rect{X: 110, Y: 0, W: 50, H: 40})
+	requireRectNear(t, rectOf(t, got, "g2"), Rect{X: 0, Y: 50, W: 100, H: 40})
 }
