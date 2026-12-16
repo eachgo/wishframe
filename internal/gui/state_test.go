@@ -620,3 +620,179 @@ func TestBridgeBackendAdapter(t *testing.T) {
 		t.Fatalf("Save(\"\"): %v", err)
 	}
 }
+
+// ── M3：自动布局与动态状态的编辑接口 ────────────────────────────────────────
+
+func TestSetNodeLayoutValidation(t *testing.T) {
+	c := newTestController(t)
+	id := mustAddWidget(t, c, document.KindContainer)
+	root := mustPage(t, c).Root.ID
+
+	if _, err := c.SetNodeLayout(id, nil); err == nil {
+		t.Fatal("nil layout must be rejected")
+	}
+	if _, err := c.SetNodeLayout(id, &document.Layout{Mode: "diagonal"}); err == nil {
+		t.Fatal("invalid mode must be rejected")
+	}
+	if _, err := c.SetNodeLayout(id, &document.Layout{Mode: document.LayoutRow, Gap: -1}); err == nil {
+		t.Fatal("negative gap must be rejected")
+	}
+	if _, err := c.SetNodeLayout("n_ghost", &document.Layout{Mode: document.LayoutRow}); err == nil {
+		t.Fatal("unknown node must be rejected")
+	}
+
+	// 合法设置会提交一条可撤销事务。
+	rev := c.Revision()
+	if _, err := c.SetNodeLayout(root, &document.Layout{
+		Mode: document.LayoutRow, Gap: 8, Padding: 4, Align: document.AlignCenter,
+	}); err != nil {
+		t.Fatalf("SetNodeLayout: %v", err)
+	}
+	if c.Revision() != rev+1 {
+		t.Fatalf("revision = %d, want one transaction", c.Revision())
+	}
+	got := mustPage(t, c).Root.Layout
+	if got == nil || got.Mode != document.LayoutRow || got.Gap != 8 || got.Align != document.AlignCenter {
+		t.Fatalf("layout = %+v", got)
+	}
+
+	// 同一套参数再设一次：没有变化，不产生事务。
+	if _, err := c.SetNodeLayout(root, &document.Layout{
+		Mode: document.LayoutRow, Gap: 8, Padding: 4, Align: document.AlignCenter,
+	}); err != ErrNoChange {
+		t.Fatalf("repeat = %v, want ErrNoChange", err)
+	}
+	if _, err := c.Undo(); err != nil {
+		t.Fatalf("undo: %v", err)
+	}
+	if got := mustPage(t, c).Root.Layout; got == nil || got.Mode != document.LayoutFree {
+		t.Fatalf("after undo layout = %+v", got)
+	}
+}
+
+func TestStateEditing(t *testing.T) {
+	c := newTestController(t)
+	panel := mustAddWidget(t, c, document.KindContainer)
+	a := mustAddWidget(t, c, document.KindButton)
+	// 插入后选中态变成按钮，先选回容器，第二个按钮才落在容器里。
+	c.Select(panel)
+	b := mustAddWidget(t, c, document.KindButton)
+	c.Select(panel)
+	pageID := c.PageID()
+
+	// 未知状态不能激活。
+	if _, err := c.SetActiveState(pageID, panel, "nope"); err == nil {
+		t.Fatal("activating an unknown state must fail")
+	}
+	if _, err := c.SetActiveState(pageID, panel, "  "); err == nil {
+		t.Fatal("blank state name must fail")
+	}
+
+	// 新状态：只让 a 可见，并激活。
+	ev, err := c.UpsertState(pageID, panel, document.NodeState{
+		Name: "empty", Visible: []string{a}, Text: "Nothing",
+	}, true)
+	if err != nil {
+		t.Fatalf("UpsertState: %v", err)
+	}
+	if ev.Revision == 0 {
+		t.Fatal("state upsert did not commit")
+	}
+	states, active := c.NodeStates(pageID, panel)
+	if len(states) != 1 || states[0].Name != "empty" || active != "empty" {
+		t.Fatalf("states = %+v active = %q", states, active)
+	}
+	node := mustNode(t, c, panel)
+	if len(document.VisibleChildren(node)) != 1 {
+		t.Fatalf("visible children = %d, want 1", len(document.VisibleChildren(node)))
+	}
+	if got := document.EffectiveText(node); got != "Nothing" {
+		t.Fatalf("override text = %q", got)
+	}
+
+	// 未知子节点必须被拒绝，避免状态引用悬空 ID。
+	if _, err := c.UpsertState(pageID, panel, document.NodeState{
+		Name: "broken", Visible: []string{"n_ghost"},
+	}, false); err == nil {
+		t.Fatal("unknown visible child must be rejected")
+	}
+
+	// 激活已有状态时不能丢掉 Visible / Text。
+	if _, err := c.SetActiveState(pageID, panel, "empty"); err != nil {
+		t.Fatalf("SetActiveState: %v", err)
+	}
+	states, _ = c.NodeStates(pageID, panel)
+	if len(states[0].Visible) != 1 || states[0].Text != "Nothing" {
+		t.Fatalf("activation dropped the definition: %+v", states[0])
+	}
+
+	bID := b
+	if _, err := c.UpsertState(pageID, panel, document.NodeState{
+		Name: "both", Visible: []string{a, bID},
+	}, false); err != nil {
+		t.Fatalf("UpsertState: %v", err)
+	}
+	states, _ = c.NodeStates(pageID, panel)
+	if len(states) != 2 {
+		t.Fatalf("states = %d, want 2", len(states))
+	}
+
+	// 删除激活中的状态：激活值随之一并清空。
+	if _, err := c.DeleteState(pageID, panel, "empty"); err != nil {
+		t.Fatalf("DeleteState: %v", err)
+	}
+	states, active = c.NodeStates(pageID, panel)
+	if len(states) != 1 || states[0].Name != "both" || active != "" {
+		t.Fatalf("after delete states = %+v active = %q", states, active)
+	}
+	if _, err := c.DeleteState(pageID, panel, "empty"); err == nil {
+		t.Fatal("deleting a missing state must fail")
+	}
+}
+
+func TestPageLevelStates(t *testing.T) {
+	c := newTestController(t)
+	pageID := c.PageID()
+
+	if _, err := c.UpsertState(pageID, "", document.NodeState{Name: "loading", Text: "Loading…"}, true); err != nil {
+		t.Fatalf("UpsertState: %v", err)
+	}
+	states, active := c.NodeStates(pageID, "")
+	if len(states) != 1 || active != "loading" {
+		t.Fatalf("page states = %+v active = %q", states, active)
+	}
+	page := mustPage(t, c)
+	if state, ok := document.ActivePageState(page); !ok || state.Name != "loading" {
+		t.Fatalf("active page state = %+v ok=%v", state, ok)
+	}
+	if _, err := c.SetActiveState("p_ghost", "", "loading"); err == nil {
+		t.Fatal("unknown page must fail")
+	}
+}
+
+func TestBeginDragRefusedUnderAutoLayout(t *testing.T) {
+	c := newTestController(t)
+	panel := mustAddWidget(t, c, document.KindContainer)
+	root := mustPage(t, c).Root.ID
+	if _, err := c.SetNodeLayout(root, &document.Layout{Mode: document.LayoutColumn}); err != nil {
+		t.Fatalf("SetNodeLayout: %v", err)
+	}
+	// panel 现在由 column 排布：位置由容器决定，拖动应当被明确拒绝。
+	if err := c.BeginDrag(panel, 10, 10); err != ErrAutoLayout {
+		t.Fatalf("BeginDrag = %v, want ErrAutoLayout", err)
+	}
+	// 缩放仍然允许（尺寸在自动布局里是有意义的）。
+	rect := mustNode(t, c, panel).Rect
+	if err := c.BeginResizeAt(panel, HandleE, rect.X+rect.W, rect.Y+rect.H/2, rect); err != nil {
+		t.Fatalf("BeginResizeAt: %v", err)
+	}
+	if err := c.UpdateResize(rect.X+rect.W+50, rect.Y+rect.H/2); err != nil {
+		t.Fatalf("UpdateResize: %v", err)
+	}
+	if _, err := c.CommitResize(); err != nil {
+		t.Fatalf("CommitResize: %v", err)
+	}
+	if got := mustNode(t, c, panel).Rect.W; !nearly(got, rect.W+50) {
+		t.Fatalf("width = %g, want %g", got, rect.W+50)
+	}
+}

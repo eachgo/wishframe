@@ -543,3 +543,308 @@ func TestHumanUndoRevertsAgentBatch(t *testing.T) {
 		t.Fatal("undo of an agent batch should leave a redo entry")
 	}
 }
+
+// ── M3：自动布局与动态状态 ──────────────────────────────────────────────────
+
+// setupTwoButtons 在根容器里放两个按钮，返回它们的 ID 与声明矩形。
+func setupTwoButtons(t *testing.T, a *App) (string, string, document.Rect, document.Rect) {
+	t.Helper()
+	if _, err := a.ctl.AddWidget(document.KindButton); err != nil {
+		t.Fatal(err)
+	}
+	first := a.ctl.SelectedNodeID()
+	if _, err := a.ctl.AddWidget(document.KindButton); err != nil {
+		t.Fatal(err)
+	}
+	second := a.ctl.SelectedNodeID()
+	return first, second, mustNodeIn(t, a.ctl, first).Rect, mustNodeIn(t, a.ctl, second).Rect
+}
+
+// TestLayoutModeRowReflowsChildrenOnCanvas 把容器切成 row 后，
+// 子部件必须按行重排——画布像素要真的跟着走，而不是只改了模型。
+func TestLayoutModeRowReflowsChildrenOnCanvas(t *testing.T) {
+	a := newTestApp(t)
+	first, second, f0, s0 := setupTwoButtons(t, a)
+	rootID := a.ctl.PageID()
+	page, _ := a.ctl.Page()
+	root := page.Root.ID
+
+	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
+	box, ok := tt.Find("画布")
+	if !ok {
+		t.Fatal("canvas not found")
+	}
+	zone := func(r document.Rect) ui.Rect {
+		return ui.Rect{
+			X: box.X + float32(r.X), Y: box.Y + float32(r.Y),
+			W: float32(r.W), H: 2,
+		}
+	}
+	before := tt.Image()
+	if ink := inkIn(before, zone(f0)); ink < 20 {
+		t.Fatalf("first button frame not drawn at its free position (%d ink)", ink)
+	}
+	_ = rootID
+
+	// 切成 row：padding 24、gap 12 → 两个按钮被摆到 (24,24) 与 (24+96+12, 24)。
+	page, _ = a.ctl.Page()
+	if _, err := a.ctl.SetNodeLayout(root, &document.Layout{
+		Mode: document.LayoutRow, Padding: 24, Gap: 12, Align: document.AlignStart,
+	}); err != nil {
+		t.Fatalf("SetNodeLayout: %v", err)
+	}
+	tt.Frame()
+
+	snap := a.snap.Peek()
+	wantFirst := document.Rect{X: 24, Y: 24, W: f0.W, H: f0.H}
+	wantSecond := document.Rect{X: 24 + f0.W + 12, Y: 24, W: s0.W, H: s0.H}
+	if got := snap.RectOf(mustNodeIn(t, a.ctl, first)); !got.Equal(wantFirst) {
+		t.Fatalf("first computed rect = %+v, want %+v", got, wantFirst)
+	}
+	if got := snap.RectOf(mustNodeIn(t, a.ctl, second)); !got.Equal(wantSecond) {
+		t.Fatalf("second computed rect = %+v, want %+v", got, wantSecond)
+	}
+
+	after := tt.Image()
+	if ink := inkIn(after, zone(wantFirst)); ink < 20 {
+		t.Fatalf("first button not repainted at its row position (%d ink)", ink)
+	}
+	if ink := inkIn(after, zone(wantSecond)); ink < 20 {
+		t.Fatalf("second button not repainted at its row position (%d ink)", ink)
+	}
+	// 原来的自由位置（第二个按钮那一行）已经空了。
+	if ink := inkIn(after, zone(document.Rect{X: s0.X, Y: s0.Y, W: s0.W, H: 2})); ink != 0 {
+		t.Fatalf("stale frame left at the free position (%d ink)", ink)
+	}
+
+	// 命中检测与绘制看同一套坐标：点新位置选中第一个按钮。
+	hit := HitTestNodeWithRects(snap.Page, snap.ComputedRects, wantFirst.X+wantFirst.W/2, wantFirst.Y+wantFirst.H/2)
+	if hit == nil || hit.ID != first {
+		t.Fatalf("hit test at the row position = %v, want %s", hit, first)
+	}
+
+	// Ctrl+Z 撤回布局切换，回到自由位置。
+	tt.Key(ui.Cmd, ui.KeyZ)
+	tt.Frame()
+	if got := a.snap.Peek().RectOf(mustNodeIn(t, a.ctl, first)); !got.Equal(f0) {
+		t.Fatalf("after undo rect = %+v, want %+v", got, f0)
+	}
+}
+
+// TestInspectorLayoutSelectSwitchesToRow 检查器的 mode 下拉一旦切换就提交事务。
+func TestInspectorLayoutSelectSwitchesToRow(t *testing.T) {
+	a := newTestApp(t)
+	setupTwoButtons(t, a)
+	page, _ := a.ctl.Page()
+	root := page.Root.ID
+	// 布局编辑器只出现在容器上：先选中页面根。
+	a.ctl.Select(root)
+
+	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
+	tt.Frame()
+	if err := tt.Click("布局模式"); err != nil {
+		t.Fatalf("open layout select: %v", err)
+	}
+	if err := tt.Click("row"); err != nil {
+		t.Fatalf("choose row: %v", err)
+	}
+	tt.Frame()
+
+	node := mustNodeIn(t, a.ctl, root)
+	if node.Layout == nil || node.Layout.Mode != document.LayoutRow {
+		t.Fatalf("layout = %+v, want row", node.Layout)
+	}
+	if !a.ctl.CanUndo() {
+		t.Fatal("layout change should be undoable")
+	}
+}
+
+// mustPage 返回当前页面（测试辅助）。
+func mustPage(t *testing.T, c *Controller) *document.Page {
+	t.Helper()
+	page, ok := c.Page()
+	if !ok {
+		t.Fatal("no page")
+	}
+	return page
+}
+
+// TestActiveStateHidesChildrenAndOverrides 切换动态状态后，
+// 被隐藏的子节点从画布与命中检测里同时消失，Ctrl+Z 可一键恢复。
+func TestActiveStateHidesChildrenAndOverrides(t *testing.T) {
+	a := newTestApp(t)
+	if _, err := a.ctl.AddWidget(document.KindContainer); err != nil {
+		t.Fatal(err)
+	}
+	panelID := a.ctl.SelectedNodeID()
+	if _, err := a.ctl.AddWidget(document.KindButton); err != nil {
+		t.Fatal(err)
+	}
+	keep := a.ctl.SelectedNodeID()
+	// 两个按钮都必须落在容器里：插入后选中态变成按钮，得先选回容器。
+	a.ctl.Select(panelID)
+	if _, err := a.ctl.AddWidget(document.KindButton); err != nil {
+		t.Fatal(err)
+	}
+	hidden := a.ctl.SelectedNodeID()
+	if parent, _ := mustPage(t, a.ctl).FindParent(hidden); parent == nil || parent.ID != panelID {
+		t.Fatalf("hidden button is not inside the panel: parent=%v", parent)
+	}
+
+	if _, err := a.ctl.UpsertState(a.ctl.PageID(), panelID,
+		document.NodeState{Name: "empty", Visible: []string{keep}}, true); err != nil {
+		t.Fatalf("UpsertState: %v", err)
+	}
+	// 选中容器而不是被隐藏的按钮：选中框本身也会画像素。
+	a.ctl.Select(panelID)
+	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
+	tt.Frame()
+
+	snap := a.snap.Peek()
+	panel := mustNodeIn(t, a.ctl, panelID)
+	visible := document.VisibleChildren(panel)
+	if len(visible) != 1 || visible[0].ID != keep {
+		t.Fatalf("visible children = %d, want only %s", len(visible), keep)
+	}
+
+	box, _ := tt.Find("画布")
+	img := tt.Image()
+	zone := func(id string) ui.Rect {
+		r := snap.RectOf(mustNodeIn(t, a.ctl, id))
+		return ui.Rect{X: box.X + float32(r.X), Y: box.Y + float32(r.Y), W: float32(r.W), H: 2}
+	}
+	if ink := inkIn(img, zone(keep)); ink < 20 {
+		t.Fatalf("visible child not drawn (%d ink)", ink)
+	}
+	if ink := inkIn(img, zone(hidden)); ink != 0 {
+		t.Fatalf("hidden child still drawn (%d ink)", ink)
+	}
+
+	// 命中检测也要跳过被隐藏的节点：点它的中心应当落到容器上。
+	r := snap.RectOf(mustNodeIn(t, a.ctl, hidden))
+	hit := HitTestNodeWithRects(snap.Page, snap.ComputedRects, r.X+r.W/2, r.Y+r.H/2)
+	if hit == nil || hit.ID != panelID {
+		t.Fatalf("hit on the hidden child = %v, want the container %s", hit, panelID)
+	}
+
+	// 覆盖文案：状态命中且有 Text 时，EffectiveText 给出覆盖值。
+	if _, err := a.ctl.UpsertState(a.ctl.PageID(), panelID,
+		document.NodeState{Name: "empty", Visible: []string{keep}, Text: "Nothing here yet"}, true); err != nil {
+		t.Fatalf("UpsertState: %v", err)
+	}
+	tt.Frame()
+	if got := document.EffectiveText(mustNodeIn(t, a.ctl, panelID)); got != "Nothing here yet" {
+		t.Fatalf("override text = %q", got)
+	}
+
+	// Ctrl+Z 两次：先撤回文案更新，再撤回"隐藏子节点"的状态。
+	tt.Key(ui.Cmd, ui.KeyZ)
+	tt.Key(ui.Cmd, ui.KeyZ)
+	tt.Frame()
+	panel = mustNodeIn(t, a.ctl, panelID)
+	if len(document.VisibleChildren(panel)) != 2 {
+		t.Fatalf("after undo visible children = %d, want 2", len(document.VisibleChildren(panel)))
+	}
+}
+
+// TestStateTextOverrideChangesRenderedText 覆盖文案必须真的画出来：
+// 文案变长后，按钮文字区域的墨迹范围会变宽。
+func TestStateTextOverrideChangesRenderedText(t *testing.T) {
+	a := newTestApp(t)
+	if _, err := a.ctl.AddWidget(document.KindButton); err != nil {
+		t.Fatal(err)
+	}
+	id := a.ctl.SelectedNodeID()
+	if _, err := a.ctl.RenameSelected("save_button"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ctl.SetSelectedPropText(propLabel, "Go"); err != nil {
+		t.Fatal(err)
+	}
+	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
+	box, _ := tt.Find("画布")
+
+	band := func() ui.Rect {
+		n := mustNodeIn(t, a.ctl, id)
+		r := a.snap.Peek().RectOf(n)
+		return ui.Rect{X: box.X + float32(r.X), Y: box.Y + float32(r.Y), W: float32(r.W), H: float32(r.H)}
+	}
+	width := func(r ui.Rect) int {
+		img := tt.Image()
+		// 只看按钮内部：左右各让开 4px，避免把 1px 边框算进墨迹范围。
+		min, max := inkExtent(img, ui.Rect{X: r.X + 4, Y: r.Y + r.H/2 - 6, W: r.W - 8, H: 12})
+		return max - min
+	}
+	before := width(band())
+
+	if _, err := a.ctl.UpsertState(a.ctl.PageID(), id,
+		document.NodeState{Name: "saving", Text: "Saving…"}, true); err != nil {
+		t.Fatalf("UpsertState: %v", err)
+	}
+	tt.Frame()
+	after := width(band())
+	if after <= before {
+		t.Fatalf("text ink width = %d after the override, want wider than %d", after, before)
+	}
+}
+
+// inkExtent 返回矩形内深色像素的左右边界（无墨迹时返回 0,0）。
+func inkExtent(img *image.RGBA, r ui.Rect) (int, int) {
+	b := img.Bounds()
+	minX, maxX := 0, 0
+	for y := int(r.Y); y < int(r.Y+r.H); y++ {
+		if y < b.Min.Y || y >= b.Max.Y {
+			continue
+		}
+		for x := int(r.X); x < int(r.X+r.W); x++ {
+			if x < b.Min.X || x >= b.Max.X {
+				continue
+			}
+			i := img.PixOffset(x, y)
+			if (int(img.Pix[i])+int(img.Pix[i+1])+int(img.Pix[i+2]))/3 < 160 {
+				if minX == 0 || x < minX {
+					minX = x
+				}
+				if x > maxX {
+					maxX = x
+				}
+			}
+		}
+	}
+	return minX, maxX
+}
+
+// TestPageStateSelectorAppearsAndSwitches 页面定义状态后，工具栏出现"状态"下拉，
+// 切换它会提交一条 OpSetState 事务。
+func TestPageStateSelectorAppearsAndSwitches(t *testing.T) {
+	a := newTestApp(t)
+	if _, err := a.ctl.UpsertState(a.ctl.PageID(), "",
+		document.NodeState{Name: "loading", Text: "Loading…"}, false); err != nil {
+		t.Fatalf("UpsertState: %v", err)
+	}
+	if _, err := a.ctl.UpsertState(a.ctl.PageID(), "",
+		document.NodeState{Name: "ready"}, true); err != nil {
+		t.Fatalf("UpsertState: %v", err)
+	}
+	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
+	tt.Frame()
+	if !tt.HasText("状态") {
+		t.Fatalf("page state selector missing: %v", tt.Texts())
+	}
+
+	if err := tt.Click("页面状态"); err != nil {
+		t.Fatalf("open page state select: %v", err)
+	}
+	if err := tt.Click("loading"); err != nil {
+		t.Fatalf("choose loading: %v", err)
+	}
+	tt.Frame()
+
+	page := mustPage(t, a.ctl)
+	if page.ActiveState != "loading" {
+		t.Fatalf("active state = %q, want loading", page.ActiveState)
+	}
+	if state, ok := document.ActivePageState(page); !ok || state.Text != "Loading…" {
+		t.Fatalf("resolved page state = %+v ok=%v", state, ok)
+	}
+}

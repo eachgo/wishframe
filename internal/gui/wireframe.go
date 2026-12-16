@@ -56,6 +56,21 @@ type RenderState struct {
 	OpenAnnotations map[string]int
 	// PageAnnotations 是钉在页面坐标上的未解决批注数。
 	PageAnnotations int
+	// ComputedRects 是自动布局（row / column / grid）算出的实际矩形。
+	// 缺失的节点回退到自身声明的 Rect。
+	ComputedRects map[string]document.Rect
+}
+
+// RectOf 返回节点在画布上的实际矩形：优先使用自动布局的计算结果，
+// 没有计算结果（自由布局）时回退到声明的 Rect。
+func (st RenderState) RectOf(n *document.Node) document.Rect {
+	if n == nil {
+		return document.Rect{}
+	}
+	if r, ok := st.ComputedRects[n.ID]; ok {
+		return r
+	}
+	return n.Rect
 }
 
 // DrawCanvas 把整页线框画进 box（屏幕 DIP）。
@@ -116,7 +131,7 @@ func DrawCanvas(p *ui.Painter, box ui.Rect, st RenderState) {
 
 		if st.SelectedID != "" {
 			if n, ok := st.Page.FindNode(st.SelectedID); ok {
-				r := toScreen(n.Rect)
+				r := toScreen(st.RectOf(n))
 				if st.Draft != nil && st.Draft.NodeID == n.ID {
 					r = toScreen(st.Draft.Rect)
 				}
@@ -162,14 +177,15 @@ func drawNode(p *ui.Painter, st RenderState, n *document.Node, toScreen func(doc
 	if n == nil {
 		return
 	}
-	r := toScreen(n.Rect)
+	r := toScreen(st.RectOf(n))
 	if st.Draft != nil && st.Draft.NodeID == n.ID {
 		r = toScreen(st.Draft.Rect)
 	}
 	if r.W > 0.5 && r.H > 0.5 {
-		drawKind(p, n, r, zoom)
+		drawKind(p, n, r, zoom, document.EffectiveText(n))
 	}
-	for _, c := range n.Children {
+	// 被当前动态状态隐藏的子节点不绘制：画布必须与状态一致。
+	for _, c := range document.VisibleChildren(n) {
 		drawNode(p, st, c, toScreen, zoom, badges)
 	}
 	if count := st.OpenAnnotations[n.ID]; count > 0 && r.W > 0.5 {
@@ -179,7 +195,7 @@ func drawNode(p *ui.Painter, st RenderState, n *document.Node, toScreen func(doc
 
 // drawKind 按语义控件类型绘制线框本体。重点在"一眼认出是什么"，
 // 而不是复刻某个具体设计系统的外观。
-func drawKind(p *ui.Painter, n *document.Node, r ui.Rect, zoom float32) {
+func drawKind(p *ui.Painter, n *document.Node, r ui.Rect, zoom float32, override string) {
 	props := n.Props
 	if props == nil {
 		props = &document.NodeProps{}
@@ -203,7 +219,7 @@ func drawKind(p *ui.Painter, n *document.Node, r ui.Rect, zoom float32) {
 	case document.KindModal:
 		p.Fill(r, wirePaper, 0)
 		p.Border(r, wireInkStrong, 2, 0)
-		drawModal(p, props, name, r, zoom)
+		drawModal(p, props, name, r, zoom, override)
 
 	case document.KindButton:
 		fill, ink := wireFill, wireInkStrong
@@ -215,18 +231,18 @@ func drawKind(p *ui.Painter, n *document.Node, r ui.Rect, zoom float32) {
 			p.Border(r, ink, 1, 2)
 		}
 		p.Fill(r, fill, 2)
-		paintText(p, firstNonEmpty(props.Label, name), inset(r, 6*zoom, 2), 12, zoom, s.Medium, wireText, true, false)
+		paintText(p, firstNonEmpty(override, props.Label, name), inset(r, 6*zoom, 2), 12, zoom, s.Medium, wireText, true, false)
 
 	case document.KindInput:
 		p.Fill(r, wirePaper, 0)
 		p.Border(r, wireInk, 1, 0)
-		paintText(p, firstNonEmpty(props.Placeholder, props.Text, props.Label), inset(r, 8*zoom, 2),
+		paintText(p, firstNonEmpty(override, props.Placeholder, props.Text, props.Label), inset(r, 8*zoom, 2),
 			12, zoom, s.Regular, wireMuted, false, false)
 
 	case document.KindTextarea:
 		p.Fill(r, wirePaper, 0)
 		p.Border(r, wireInk, 1, 0)
-		paintText(p, firstNonEmpty(props.Placeholder, props.Text, props.Label), inset(r, 8*zoom, 5*zoom),
+		paintText(p, firstNonEmpty(override, props.Placeholder, props.Text, props.Label), inset(r, 8*zoom, 5*zoom),
 			12, zoom, s.Regular, wireMuted, false, true)
 		// 右下角的缩放斜纹，暗示这是可拖拽的文本域。
 		grip := float32(wireCheckBox) * zoom / 2
@@ -247,7 +263,7 @@ func drawKind(p *ui.Painter, n *document.Node, r ui.Rect, zoom float32) {
 			p.StrokePath(&chk, maxf(1.5, 1.8*zoom), wireInkStrong)
 		}
 		labelRect := ui.Rect{X: r.X + box + 6*zoom, Y: r.Y, W: maxf(0, r.W-box-6*zoom), H: r.H}
-		paintText(p, firstNonEmpty(props.Label, name), labelRect, 12, zoom, s.Regular, wireText, false, false)
+		paintText(p, firstNonEmpty(override, props.Label, name), labelRect, 12, zoom, s.Regular, wireText, false, false)
 
 	case document.KindToggle:
 		trackH := minf(float32(20)*zoom, r.H)
@@ -275,7 +291,7 @@ func drawKind(p *ui.Painter, n *document.Node, r ui.Rect, zoom float32) {
 	case document.KindSelect:
 		p.Fill(r, wirePaper, 0)
 		p.Border(r, wireInk, 1, 0)
-		paintText(p, firstNonEmpty(props.Label, props.Placeholder), inset(r, 8*zoom, 2),
+		paintText(p, firstNonEmpty(override, props.Label, props.Placeholder), inset(r, 8*zoom, 2),
 			12, zoom, s.Regular, wireText, false, false)
 		cx := r.X + r.W - 14*zoom
 		cy := r.Y + r.H/2
@@ -283,7 +299,7 @@ func drawKind(p *ui.Painter, n *document.Node, r ui.Rect, zoom float32) {
 		strokeSeg(p, cx, cy+2*zoom, cx+4*zoom, cy-2*zoom, 1.4, wireInkStrong)
 
 	case document.KindText:
-		paintText(p, firstNonEmpty(props.Text, props.Label, name), r, 13, zoom, s.Regular, wireText, false, true)
+		paintText(p, firstNonEmpty(override, props.Text, props.Label, name), r, 13, zoom, s.Regular, wireText, false, true)
 
 	case document.KindToolbar:
 		p.Fill(r, wireFill, 0)
@@ -321,7 +337,7 @@ func drawKind(p *ui.Painter, n *document.Node, r ui.Rect, zoom float32) {
 		chipH := minf(18*zoom, r.H)
 		chip := ui.Rect{X: r.X + 4, Y: r.Y + r.H - chipH - 2, W: maxf(0, r.W-8), H: chipH}
 		p.Fill(chip, wirePaper, 0)
-		paintText(p, firstNonEmpty(props.Label, name), chip, 11, zoom, s.Medium, wireText, true, false)
+		paintText(p, firstNonEmpty(override, props.Label, name), chip, 11, zoom, s.Medium, wireText, true, false)
 		if props.Ref != "" {
 			refH := minf(16*zoom, r.H)
 			refChip := ui.Rect{X: r.X + 4, Y: r.Y + 2, W: maxf(0, r.W-8), H: refH}
@@ -410,12 +426,12 @@ func drawTabs(p *ui.Painter, props *document.NodeProps, name string, r ui.Rect, 
 	}
 }
 
-func drawModal(p *ui.Painter, props *document.NodeProps, name string, r ui.Rect, zoom float32) {
+func drawModal(p *ui.Painter, props *document.NodeProps, name string, r ui.Rect, zoom float32, override string) {
 	barH := minf(float32(wireTitleBar)*zoom, r.H)
 	bar := ui.Rect{X: r.X, Y: r.Y, W: r.W, H: barH}
 	p.Fill(bar, wireFill, 0)
 	p.Line(r.X, r.Y+barH, r.X+r.W, r.Y+barH, 1, wireInkStrong)
-	title := firstNonEmpty(props.Label, name, "Dialog")
+	title := firstNonEmpty(override, props.Label, name, "Dialog")
 	paintText(p, title, ui.Rect{X: bar.X + 10*zoom, Y: bar.Y, W: maxf(0, bar.W-40*zoom), H: barH},
 		12, zoom, s.Semibold, wireText, false, false)
 	// 右上角的关闭叉。

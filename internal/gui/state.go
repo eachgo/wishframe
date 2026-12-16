@@ -24,6 +24,11 @@ var (
 	ErrNoDrag = errors.New("gui: no drag or resize in progress")
 	// ErrNoPath 表示文档还没有落地路径，需要先 Save As。
 	ErrNoPath = errors.New("gui: document has no file path, use Save As")
+	// ErrAutoLayout 表示该部件由所在容器的 row/column/grid 排布，
+	// 位置不能直接拖动（尺寸仍然可以改）。
+	ErrAutoLayout = errors.New("gui: this node is placed by its container's auto layout")
+	// ErrNoState 表示要激活/删除的动态状态不存在。
+	ErrNoState = errors.New("gui: unknown dynamic state")
 )
 
 // 默认常量。
@@ -68,7 +73,8 @@ type DragDraft struct {
 	Mode   DragMode
 	NodeID string
 	Handle Handle
-	Orig   document.Rect // 按下瞬间的原始矩形，撤销语义的基准
+	Orig   document.Rect // 按下瞬间节点声明的矩形（写入 AST 的基准）
+	Base   document.Rect // 按下瞬间屏幕上看到的矩形（自动布局下可能不同于 Orig）
 	Rect   document.Rect // 当前预览矩形（已应用吸附）
 	GrabX  float64       // 按下点的画布坐标
 	GrabY  float64
@@ -151,7 +157,10 @@ func NewDefaultController(store storage.Store) *Controller {
 }
 
 // NewDefaultDocument 返回一份可直接编辑的空白文档：一个 1280x800 的
-// main_window 页面，根节点 window_root 为 column 容器。
+// main_window 页面，根节点 window_root 为自由布局容器。
+//
+// 根节点用 free 而不是 column：线框工具的第一直觉是"拖哪放哪"，
+// 自动布局必须由人类显式开启（检查器里的 layout 编辑区）。
 func NewDefaultDocument() *document.Document {
 	doc := document.NewDocument("Untitled Wishframe")
 	doc.Pages = []document.Page{{
@@ -164,7 +173,7 @@ func NewDefaultDocument() *document.Document {
 			Kind: document.KindContainer,
 			Rect: document.Rect{X: 0, Y: 0, W: DefaultWidth, H: DefaultHeight},
 			Layout: &document.Layout{
-				Mode: document.LayoutColumn,
+				Mode: document.LayoutFree,
 			},
 		},
 	}}
@@ -595,9 +604,14 @@ func (c *Controller) gridStep() float64 {
 
 // BeginDrag 在画布坐标 (x, y) 处开始拖动指定部件。
 func (c *Controller) BeginDrag(nodeID string, x, y float64) error {
-	node, _, err := c.lookupNode(nodeID)
+	node, page, err := c.lookupNode(nodeID)
 	if err != nil {
 		return err
+	}
+	// 自动布局容器决定子节点位置：拖动它只会产生一条"被布局覆盖"的空事务，
+	// 因此明确拒绝，让调用方提示人类。
+	if parent, ok := page.FindParent(nodeID); ok && document.UsesAutoLayout(parent) {
+		return ErrAutoLayout
 	}
 	c.mu.Lock()
 	c.selected = node.ID
@@ -605,6 +619,7 @@ func (c *Controller) BeginDrag(nodeID string, x, y float64) error {
 		Mode:   DragMove,
 		NodeID: node.ID,
 		Orig:   node.Rect,
+		Base:   node.Rect,
 		Rect:   node.Rect,
 		GrabX:  x,
 		GrabY:  y,
@@ -629,7 +644,7 @@ func (c *Controller) UpdateDrag(x, y float64) error {
 	}
 
 	dx, dy := x-d.GrabX, y-d.GrabY
-	draft := document.Rect{X: d.Orig.X + dx, Y: d.Orig.Y + dy, W: d.Orig.W, H: d.Orig.H}
+	draft := document.Rect{X: d.Base.X + dx, Y: d.Base.Y + dy, W: d.Base.W, H: d.Base.H}
 	draft, guides := ComputeSnap(d.NodeID, draft, siblingsOf(page, d.NodeID), page.Viewport, c.gridStep(), c.snapThreshold())
 
 	d.Rect = draft
@@ -651,7 +666,7 @@ func (c *Controller) CommitDrag() (command.Event, error) {
 	if d.Mode != DragMove {
 		return command.Event{}, ErrNoDrag
 	}
-	if rectEqual(d.Rect, d.Orig) {
+	if rectEqual(d.Rect, d.Base) {
 		c.CancelDrag()
 		return command.Event{}, ErrNoChange
 	}
@@ -674,14 +689,29 @@ func (c *Controller) CommitDrag() (command.Event, error) {
 
 // ── 拖拽缩放 ────────────────────────────────────────────────────────────────
 
-// BeginResize 开始用指定手柄缩放部件。
+// BeginResize 开始用指定手柄缩放部件（以节点声明的 Rect 为基准）。
 func (c *Controller) BeginResize(nodeID string, h Handle, x, y float64) error {
+	node, _, err := c.lookupNode(nodeID)
+	if err != nil {
+		return err
+	}
+	return c.BeginResizeAt(nodeID, h, x, y, node.Rect)
+}
+
+// BeginResizeAt 与 BeginResize 相同，但以 base 作为"屏幕上看到的矩形"为基准。
+//
+// 自动布局容器的子节点声明位置与最终落点可能不同，缩放必须从落点算起，
+// 否则松手前会出现一次视觉跳变。
+func (c *Controller) BeginResizeAt(nodeID string, h Handle, x, y float64, base document.Rect) error {
 	if h == HandleNone {
 		return ErrNoDrag
 	}
 	node, _, err := c.lookupNode(nodeID)
 	if err != nil {
 		return err
+	}
+	if base.W <= 0 || base.H <= 0 {
+		base = node.Rect
 	}
 	c.mu.Lock()
 	c.selected = node.ID
@@ -690,7 +720,8 @@ func (c *Controller) BeginResize(nodeID string, h Handle, x, y float64) error {
 		NodeID: node.ID,
 		Handle: h,
 		Orig:   node.Rect,
-		Rect:   node.Rect,
+		Base:   base,
+		Rect:   base,
 		GrabX:  x,
 		GrabY:  y,
 	}
@@ -713,7 +744,7 @@ func (c *Controller) UpdateResize(x, y float64) error {
 		return ErrNoDocument
 	}
 
-	draft := ApplyResize(d.Orig, d.Handle, x-d.GrabX, y-d.GrabY)
+	draft := ApplyResize(d.Base, d.Handle, x-d.GrabX, y-d.GrabY)
 	draft, guides := ComputeResizeSnap(d.NodeID, draft, d.Handle, siblingsOf(page, d.NodeID), page.Viewport, c.gridStep(), c.snapThreshold())
 
 	d.Rect = draft
@@ -735,7 +766,7 @@ func (c *Controller) CommitResize() (command.Event, error) {
 	if d.Mode != DragResize {
 		return command.Event{}, ErrNoDrag
 	}
-	if rectEqual(d.Rect, d.Orig) {
+	if rectEqual(d.Rect, d.Base) {
 		c.CancelDrag()
 		return command.Event{}, ErrNoChange
 	}
@@ -955,6 +986,210 @@ func (c *Controller) ToggleAnnotationStatus(annotationID string) (command.Event,
 			Status:       next,
 		}},
 	})
+}
+
+// ── 自动布局与动态状态 ──────────────────────────────────────────────────────
+
+// SetNodeLayout 设置部件的排布参数（free / row / column / grid 与 gap/padding/align）。
+// 走 OpUpdateProps，因此与其它编辑共用同一条撤销栈。
+func (c *Controller) SetNodeLayout(nodeID string, layout *document.Layout) (command.Event, error) {
+	if layout == nil {
+		return command.Event{}, errors.New("gui: layout is required")
+	}
+	if !layout.Mode.Valid() {
+		return command.Event{}, fmt.Errorf("gui: invalid layout mode %q", layout.Mode)
+	}
+	if layout.Gap < 0 || layout.Padding < 0 {
+		return command.Event{}, errors.New("gui: gap and padding must not be negative")
+	}
+	node, _, err := c.lookupNode(nodeID)
+	if err != nil {
+		return command.Event{}, err
+	}
+	if sameLayout(node.Layout, layout) {
+		return command.Event{}, ErrNoChange
+	}
+	clone := layout.Clone()
+	return c.apply(command.Transaction{
+		Author:  document.AuthorHuman,
+		Summary: "set layout of " + node.Name,
+		Ops: []command.Op{{
+			Type:   command.OpUpdateProps,
+			PageID: c.PageID(),
+			NodeID: nodeID,
+			Layout: clone,
+		}},
+	})
+}
+
+// SetActiveState 切换激活的动态状态。nodeID 为空时切换页面级状态。
+//
+// 只是"激活"，不会改写状态定义本身（会原样带回去，避免丢 Visible / Text）。
+func (c *Controller) SetActiveState(pageID, nodeID, stateName string) (command.Event, error) {
+	stateName = strings.TrimSpace(stateName)
+	if stateName == "" {
+		return command.Event{}, errors.New("gui: state name is required")
+	}
+	doc := c.Document()
+	page, ok := doc.FindPage(pageID)
+	if !ok {
+		return command.Event{}, ErrNoDocument
+	}
+	var states []document.NodeState
+	summary := "activate state " + stateName
+	if nodeID != "" {
+		node, ok := page.FindNode(nodeID)
+		if !ok {
+			return command.Event{}, fmt.Errorf("gui: unknown node %q", nodeID)
+		}
+		states = node.States
+		summary = "activate state " + stateName + " of " + node.Name
+	} else {
+		states = page.States
+	}
+	def, ok := stateIn(states, stateName)
+	if !ok {
+		return command.Event{}, fmt.Errorf("%w: %q", ErrNoState, stateName)
+	}
+	return c.apply(command.Transaction{
+		Author:  document.AuthorHuman,
+		Summary: summary,
+		Ops: []command.Op{{
+			Type:     command.OpSetState,
+			PageID:   page.ID,
+			NodeID:   nodeID,
+			State:    &def,
+			Activate: true,
+		}},
+	})
+}
+
+// UpsertState 新建或替换一个动态状态定义。activate 为真时同时激活它。
+func (c *Controller) UpsertState(pageID, nodeID string, state document.NodeState, activate bool) (command.Event, error) {
+	state.Name = strings.TrimSpace(state.Name)
+	if state.Name == "" {
+		return command.Event{}, errors.New("gui: state name is required")
+	}
+	doc := c.Document()
+	page, ok := doc.FindPage(pageID)
+	if !ok {
+		return command.Event{}, ErrNoDocument
+	}
+	summary := "save state " + state.Name
+	if nodeID != "" {
+		node, ok := page.FindNode(nodeID)
+		if !ok {
+			return command.Event{}, fmt.Errorf("gui: unknown node %q", nodeID)
+		}
+		if err := validateVisible(node, state); err != nil {
+			return command.Event{}, err
+		}
+		summary = "save state " + state.Name + " of " + node.Name
+	}
+	clone := state.Clone()
+	return c.apply(command.Transaction{
+		Author:  document.AuthorHuman,
+		Summary: summary,
+		Ops: []command.Op{{
+			Type:     command.OpSetState,
+			PageID:   page.ID,
+			NodeID:   nodeID,
+			State:    &clone,
+			Activate: activate,
+		}},
+	})
+}
+
+// DeleteState 删除一个动态状态定义；激活中的状态被删掉时激活值一并清空。
+func (c *Controller) DeleteState(pageID, nodeID, stateName string) (command.Event, error) {
+	stateName = strings.TrimSpace(stateName)
+	if stateName == "" {
+		return command.Event{}, errors.New("gui: state name is required")
+	}
+	doc := c.Document()
+	page, ok := doc.FindPage(pageID)
+	if !ok {
+		return command.Event{}, ErrNoDocument
+	}
+	summary := "delete state " + stateName
+	if nodeID != "" {
+		node, ok := page.FindNode(nodeID)
+		if !ok {
+			return command.Event{}, fmt.Errorf("gui: unknown node %q", nodeID)
+		}
+		summary = "delete state " + stateName + " of " + node.Name
+	}
+	return c.apply(command.Transaction{
+		Author:  document.AuthorHuman,
+		Summary: summary,
+		Ops: []command.Op{{
+			Type:   command.OpSetState,
+			PageID: page.ID,
+			NodeID: nodeID,
+			State:  &document.NodeState{Name: stateName},
+			Remove: true,
+		}},
+	})
+}
+
+// NodeStates 返回部件（nodeID 非空）或页面当前定义的状态与激活值。
+func (c *Controller) NodeStates(pageID, nodeID string) ([]document.NodeState, string) {
+	doc := c.Document()
+	page, ok := doc.FindPage(pageID)
+	if !ok {
+		return nil, ""
+	}
+	if nodeID == "" {
+		return append([]document.NodeState(nil), page.States...), page.ActiveState
+	}
+	if node, ok := page.FindNode(nodeID); ok {
+		return append([]document.NodeState(nil), node.States...), node.ActiveState
+	}
+	return nil, ""
+}
+
+func stateIn(states []document.NodeState, name string) (document.NodeState, bool) {
+	for _, s := range states {
+		if s.Name == name {
+			return s.Clone(), true
+		}
+	}
+	return document.NodeState{}, false
+}
+
+// validateVisible 确认状态引用的可见子节点确实存在。
+func validateVisible(n *document.Node, state document.NodeState) error {
+	if len(state.Visible) == 0 {
+		return nil
+	}
+	known := make(map[string]struct{}, len(n.Children))
+	for _, c := range n.Children {
+		known[c.ID] = struct{}{}
+	}
+	for _, id := range state.Visible {
+		if _, ok := known[id]; !ok {
+			return fmt.Errorf("gui: state %q lists unknown child %q", state.Name, id)
+		}
+	}
+	return nil
+}
+
+// sameLayout 比较两套排布参数是否等价（nil 与空 mode 都视为 free）。
+func sameLayout(a, b *document.Layout) bool {
+	na, nb := normalizeLayout(a), normalizeLayout(b)
+	return na.Mode == nb.Mode && na.Gap == nb.Gap && na.Padding == nb.Padding && na.Align == nb.Align
+}
+
+// normalizeLayout 把 nil / 空 mode 归一到 free，便于比较。
+func normalizeLayout(l *document.Layout) document.Layout {
+	if l == nil {
+		return document.Layout{Mode: document.LayoutFree}
+	}
+	out := *l
+	if out.Mode == "" {
+		out.Mode = document.LayoutFree
+	}
+	return out
 }
 
 // ── 文件 ────────────────────────────────────────────────────────────────────

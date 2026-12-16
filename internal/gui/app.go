@@ -67,8 +67,25 @@ type WorkspaceSnapshot struct {
 	OpenCounts          map[string]int
 	PageAnnotationCount int
 
+	// ComputedRects 是自动布局算出的实际矩形（缺失即自由布局，用声明 Rect）。
+	// 画布绘制、命中检测与选中框都读它，三者因此永远一致。
+	ComputedRects map[string]document.Rect
+	// PageState 是页面当前激活的动态状态定义（可能为空）。
+	PageState document.NodeState
+
 	Dirty bool
 	Path  string
+}
+
+// RectOf 返回部件在画布上的实际矩形（自动布局结果优先）。
+func (w *WorkspaceSnapshot) RectOf(n *document.Node) document.Rect {
+	if n == nil {
+		return document.Rect{}
+	}
+	if r, ok := w.ComputedRects[n.ID]; ok {
+		return r
+	}
+	return n.Rect
 }
 
 // RenderState 把快照转换成画布绘制输入。
@@ -86,6 +103,7 @@ func (w *WorkspaceSnapshot) RenderState() RenderState {
 		Highlighted:     w.Highlighted,
 		OpenAnnotations: w.OpenCounts,
 		PageAnnotations: w.PageAnnotationCount,
+		ComputedRects:   w.ComputedRects,
 	}
 	if w.Draft != nil {
 		draft := *w.Draft
@@ -114,6 +132,10 @@ func buildSnapshot(c *Controller) *WorkspaceSnapshot {
 	if page, ok := doc.FindPage(snap.PageID); ok {
 		snap.Page = page
 		snap.PageName = page.Name
+		snap.ComputedRects = document.ComputePageLayout(page)
+		if state, ok := document.ActivePageState(page); ok {
+			snap.PageState = state
+		}
 		if snap.Selected != "" {
 			snap.SelectedNode, _ = page.FindNode(snap.Selected)
 		}
@@ -162,9 +184,19 @@ type App struct {
 	annotBody *ui.Signal[string]
 
 	// 顶部与底部状态
-	pageChoice *ui.Signal[string]
-	gridOn     *ui.Signal[bool]
-	msg        *ui.Signal[string]
+	pageChoice      *ui.Signal[string]
+	pageStateChoice *ui.Signal[string]
+	gridOn          *ui.Signal[bool]
+	msg             *ui.Signal[string]
+
+	// 检查器：自动布局与动态状态草稿
+	layoutMode    *ui.Signal[string]
+	layoutGap     *ui.Signal[string]
+	layoutPadding *ui.Signal[string]
+	layoutAlign   *ui.Signal[string]
+	stateName     *ui.Signal[string]
+	stateText     *ui.Signal[string]
+	stateVisible  *ui.Signal[string]
 
 	// 打开 / 另存为 的路径对话框
 	pathOpen  *ui.Signal[bool]
@@ -262,27 +294,35 @@ func NewAppWithController(c *Controller) *App {
 		c = NewDefaultController(storage.NewJSONFileStore())
 	}
 	a := &App{
-		ctl:          c,
-		snap:         ui.NewSignalFunc[*WorkspaceSnapshot](nil, nil),
-		renaming:     ui.NewSignal(""),
-		renameDraft:  ui.NewSignal(""),
-		nameDraft:    ui.NewSignal(""),
-		propDrafts:   make(map[string]*ui.Signal[string]),
-		propDisabled: ui.NewSignal(false),
-		propChecked:  ui.NewSignal(false),
-		annotKind:    ui.NewSignal(string(document.AnnotationIntent)),
-		annotBody:    ui.NewSignal(""),
-		pageChoice:   ui.NewSignal(""),
-		gridOn:       ui.NewSignal(false),
-		msg:          ui.NewSignal(""),
-		pathOpen:     ui.NewSignal(false),
-		pathMode:     ui.NewSignal(pathModeOpen),
-		pathDraft:    ui.NewSignal(""),
-		pinOpen:      ui.NewSignal(false),
-		pinTarget:    ui.NewSignal(""),
-		pinKind:      ui.NewSignal(string(document.AnnotationIntent)),
-		pinBody:      ui.NewSignal(""),
-		bridgeInfo:   ui.NewSignal(BridgeInfo{}),
+		ctl:             c,
+		snap:            ui.NewSignalFunc[*WorkspaceSnapshot](nil, nil),
+		renaming:        ui.NewSignal(""),
+		renameDraft:     ui.NewSignal(""),
+		nameDraft:       ui.NewSignal(""),
+		propDrafts:      make(map[string]*ui.Signal[string]),
+		propDisabled:    ui.NewSignal(false),
+		propChecked:     ui.NewSignal(false),
+		annotKind:       ui.NewSignal(string(document.AnnotationIntent)),
+		annotBody:       ui.NewSignal(""),
+		pageChoice:      ui.NewSignal(""),
+		pageStateChoice: ui.NewSignal(""),
+		gridOn:          ui.NewSignal(false),
+		layoutMode:      ui.NewSignal(string(document.LayoutFree)),
+		layoutGap:       ui.NewSignal("0"),
+		layoutPadding:   ui.NewSignal("0"),
+		layoutAlign:     ui.NewSignal(document.AlignStart),
+		stateName:       ui.NewSignal(""),
+		stateText:       ui.NewSignal(""),
+		stateVisible:    ui.NewSignal(""),
+		msg:             ui.NewSignal(""),
+		pathOpen:        ui.NewSignal(false),
+		pathMode:        ui.NewSignal(pathModeOpen),
+		pathDraft:       ui.NewSignal(""),
+		pinOpen:         ui.NewSignal(false),
+		pinTarget:       ui.NewSignal(""),
+		pinKind:         ui.NewSignal(string(document.AnnotationIntent)),
+		pinBody:         ui.NewSignal(""),
+		bridgeInfo:      ui.NewSignal(BridgeInfo{}),
 	}
 	for _, f := range []string{
 		propLabel, propText, propPlaceholder, propItems, propColumns,
@@ -381,6 +421,15 @@ func (a *App) refresh() {
 	if snap.PageName != "" {
 		a.pageChoice.Set(snap.PageName)
 	}
+	// 页面动态状态：只有定义了状态才让下拉框有意义。
+	pageState := ""
+	if snap.Page != nil && len(snap.Page.States) > 0 {
+		pageState = snap.Page.ActiveState
+		if pageState == "" {
+			pageState = snap.Page.States[0].Name
+		}
+	}
+	a.pageStateChoice.Set(pageState)
 	a.publishBridge()
 	if n := snap.SelectedNode; n != nil {
 		a.nameDraft.Set(n.Name)
@@ -393,6 +442,19 @@ func (a *App) refresh() {
 		}
 		a.propDisabled.Set(n.Props != nil && n.Props.Disabled)
 		a.propChecked.Set(n.Props != nil && n.Props.Checked)
+
+		// 布局草稿：nil 视为 free + 0。
+		layout := document.Layout{Mode: document.LayoutFree}
+		if n.Layout != nil {
+			layout = *n.Layout
+			if layout.Mode == "" {
+				layout.Mode = document.LayoutFree
+			}
+		}
+		a.layoutMode.Set(string(layout.Mode))
+		a.layoutGap.Set(FormatNumber(layout.Gap))
+		a.layoutPadding.Set(FormatNumber(layout.Padding))
+		a.layoutAlign.Set(firstNonEmpty(layout.Align, document.AlignStart))
 	}
 }
 
@@ -440,6 +502,15 @@ func (a *App) toolbar() {
 
 		ui.Text("页面").Style(paneMutedSty)
 		ui.Select(a.pageChoice, a.pageNames).OnChange(a.switchPage)
+
+		// 页面级动态状态：只有当前页定义了 States 时才出现。
+		ui.Show(func() bool {
+			snap := a.snap.Get()
+			return snap != nil && snap.Page != nil && len(snap.Page.States) > 0
+		}, func() {
+			ui.Text("状态").Style(paneMutedSty)
+			ui.Select(a.pageStateChoice, a.pageStateNames).Label("页面状态").OnChange(a.switchPageState)
+		})
 
 		ui.Button("撤销").Disabled(func() bool { return !a.ctl.CanUndo() }).OnClick(a.undo)
 		ui.Button("重做").Disabled(func() bool { return !a.ctl.CanRedo() }).OnClick(a.redo)
@@ -553,6 +624,30 @@ func (a *App) fitNow() {
 		return
 	}
 	a.needFit = true
+}
+
+// pageStateNames 返回当前页面的状态名列表（下拉打开时读取）。
+func (a *App) pageStateNames() []string {
+	snap := a.snap.Get()
+	if snap == nil || snap.Page == nil {
+		return nil
+	}
+	names := make([]string, 0, len(snap.Page.States))
+	for _, st := range snap.Page.States {
+		names = append(names, st.Name)
+	}
+	return names
+}
+
+// switchPageState 切换页面级动态状态。
+func (a *App) switchPageState() {
+	name := a.pageStateChoice.Peek()
+	if name == "" {
+		return
+	}
+	if _, err := a.ctl.SetActiveState(a.ctl.PageID(), "", name); err != nil && err != ErrNoChange {
+		a.notify("切换状态失败：%v", err)
+	}
 }
 
 func (a *App) switchPage() {

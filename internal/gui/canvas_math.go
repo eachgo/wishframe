@@ -162,21 +162,35 @@ func rectEqual(a, b document.Rect) bool {
 //
 // 规则与绘制顺序一致：深度优先遍历，同一父节点下后绘制的子节点优先；
 // 点在父容器内但没有任何子节点命中时回退到该容器，因此"点空白处选中区域"
-// 符合直觉。点在页面根之外返回 nil。
+// 符合直觉。被当前动态状态隐藏的子节点不参与命中；点在页面根之外返回 nil。
 func HitTestNode(page *document.Page, x, y float64) *document.Node {
+	return HitTestNodeWithRects(page, nil, x, y)
+}
+
+// HitTestNodeWithRects 与 HitTestNode 相同，但使用自动布局算出的矩形：
+// rects 缺失的节点回退到自身声明的 Rect。画布与命中检测因此永远看同一套坐标。
+func HitTestNodeWithRects(page *document.Page, rects map[string]document.Rect, x, y float64) *document.Node {
 	if page == nil || page.Root == nil {
 		return nil
 	}
-	return hitTestNode(page.Root, x, y)
+	return hitTestNode(page.Root, rects, x, y)
 }
 
-func hitTestNode(n *document.Node, x, y float64) *document.Node {
-	if n == nil || !rectContains(n.Rect, x, y) {
+func hitTestNode(n *document.Node, rects map[string]document.Rect, x, y float64) *document.Node {
+	if n == nil {
+		return nil
+	}
+	r := n.Rect
+	if computed, ok := rects[n.ID]; ok {
+		r = computed
+	}
+	if !rectContains(r, x, y) {
 		return nil
 	}
 	// 逆序：后绘制的子节点压在上面，优先命中。
-	for i := len(n.Children) - 1; i >= 0; i-- {
-		if hit := hitTestNode(n.Children[i], x, y); hit != nil {
+	children := document.VisibleChildren(n)
+	for i := len(children) - 1; i >= 0; i-- {
+		if hit := hitTestNode(children[i], rects, x, y); hit != nil {
 			return hit
 		}
 	}

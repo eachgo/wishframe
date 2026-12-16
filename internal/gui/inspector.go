@@ -1,6 +1,9 @@
 package gui
 
 import (
+	"strconv"
+	"strings"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -46,6 +49,11 @@ func (a *App) inspectorBody(snap *WorkspaceSnapshot) {
 			a.numField("h", 3)
 		})
 
+		// 容器类控件可以设置自动布局；其它控件的排布由所在容器决定。
+		if KindHostsChildren(n.Kind) {
+			a.layoutSection(n)
+		}
+
 		fields := PropsFields(n.Kind)
 		if len(fields) > 0 {
 			ui.Text("属性 props").Style(paneMutedSty)
@@ -54,6 +62,7 @@ func (a *App) inspectorBody(snap *WorkspaceSnapshot) {
 			a.propField(n, f)
 		}
 
+		a.stateSection(snap, n)
 		a.annotationSection(snap, n.ID)
 	})
 }
@@ -69,11 +78,14 @@ func (a *App) field(label string, control func()) {
 
 // numField 渲染一个 x/y/w/h 数值输入，回车时一次性提交整个几何。
 func (a *App) numField(label string, idx int) {
+	a.smallField(label, a.geoDrafts[idx], a.commitGeometry)
+}
+
+// smallField 渲染一个"标签在上、窄输入框在下"的等宽表单项（几何、gap、padding 共用）。
+func (a *App) smallField(label string, sig *ui.Signal[string], onSubmit func()) {
 	ui.Column().Style(s.Of(fieldSty, s.Grow(1), s.MinWidth(0))).Children(func() {
 		ui.Text(label).Style(paneMutedSty)
-		ui.TextInput(a.geoDrafts[idx]).
-			OnSubmit(a.commitGeometry).
-			Style(s.Of(s.Width(s.Fill)))
+		ui.TextInput(sig).OnSubmit(onSubmit).Style(s.Of(s.Width(s.Fill)))
 	})
 }
 
@@ -173,4 +185,180 @@ func (a *App) annotationRow(ann document.Annotation) {
 		})
 		ui.Text(ann.Body).Style(s.Of(s.FontSize(12)))
 	})
+}
+
+// ── 自动布局 ────────────────────────────────────────────────────────────────
+
+// layoutModeValues / aligmentValues 是检查器下拉框的取值，顺序即 UI 顺序。
+var layoutModeValues = []string{
+	string(document.LayoutFree),
+	string(document.LayoutRow),
+	string(document.LayoutColumn),
+	string(document.LayoutGrid),
+}
+
+var layoutAlignValues = []string{
+	document.AlignStart,
+	document.AlignCenter,
+	document.AlignEnd,
+	document.AlignStretch,
+}
+
+// layoutSection 渲染容器的排布参数编辑区。
+func (a *App) layoutSection(n *document.Node) {
+	ui.Divider().Style(s.Of(s.Width(s.Fill)))
+	ui.Text("布局 layout").Style(paneMutedSty)
+	a.field("mode", func() {
+		ui.Select(a.layoutMode, layoutModeValues).Label("布局模式").OnChange(a.commitLayout)
+	})
+	ui.Row().Style(s.Of(rowSty, s.Width(s.Fill))).Children(func() {
+		a.smallField("gap", a.layoutGap, a.commitLayout)
+		a.smallField("padding", a.layoutPadding, a.commitLayout)
+	})
+	a.field("align（跨轴对齐）", func() {
+		ui.Select(a.layoutAlign, layoutAlignValues).Label("跨轴对齐").OnChange(a.commitLayout)
+	})
+}
+
+// commitLayout 把检查器里的四个字段合成一套排布参数提交给命令总线。
+func (a *App) commitLayout() {
+	snap := a.snap.Peek()
+	if snap == nil || snap.SelectedNode == nil {
+		return
+	}
+	gap, err := ParseNumber(a.layoutGap.Peek())
+	if err != nil {
+		a.notify("gap 无效：%v", err)
+		return
+	}
+	pad, err := ParseNumber(a.layoutPadding.Peek())
+	if err != nil {
+		a.notify("padding 无效：%v", err)
+		return
+	}
+	layout := &document.Layout{
+		Mode:    document.LayoutMode(a.layoutMode.Peek()),
+		Gap:     gap,
+		Padding: pad,
+		Align:   a.layoutAlign.Peek(),
+	}
+	if _, err := a.ctl.SetNodeLayout(snap.Selected, layout); err != nil && err != ErrNoChange {
+		a.notify("布局未更新：%v", err)
+	}
+}
+
+// ── 动态状态 ────────────────────────────────────────────────────────────────
+
+// stateSection 渲染当前部件的动态状态列表与新建表单。
+func (a *App) stateSection(snap *WorkspaceSnapshot, n *document.Node) {
+	ui.Divider().Style(s.Of(s.Width(s.Fill)))
+	ui.Text("动态状态 states").Style(paneMutedSty)
+
+	states, active := a.ctl.NodeStates(snap.PageID, n.ID)
+	if len(states) == 0 {
+		ui.Text("暂无状态（下方可新建）").Style(paneMutedSty)
+	}
+	for _, st := range states {
+		a.stateRow(snap, n, st, st.Name == active)
+	}
+
+	a.field("状态名 name", func() {
+		ui.TextInput(a.stateName).OnSubmit(a.commitState).Label("状态名称").Style(s.Of(s.Width(s.Fill)))
+	})
+	a.field("覆盖文案 text（留空则沿用默认）", func() {
+		ui.TextInput(a.stateText).Label("状态文案").Style(s.Of(s.Width(s.Fill)))
+	})
+	a.field("可见子节点 visible（名称或 ID，逗号分隔；留空=全部）", func() {
+		ui.TextInput(a.stateVisible).Label("状态可见子节点").Style(s.Of(s.Width(s.Fill)))
+	})
+	ui.Button("保存并激活状态").OnClick(a.commitState)
+}
+
+func (a *App) stateRow(snap *WorkspaceSnapshot, n *document.Node, st document.NodeState, active bool) {
+	ui.Row().Style(s.Of(rowSty, s.Width(s.Fill))).Children(func() {
+		name := st.Name
+		if active {
+			name += " ●"
+		}
+		ui.Text(name).Style(s.Of(s.FontSize(12), s.FontWeight(weightOf(active))))
+		if len(st.Visible) > 0 {
+			ui.Text(strconv.Itoa(len(st.Visible)) + " 个子节点可见").Style(paneMutedSty)
+		}
+		ui.Spacer()
+		ui.Button("激活").
+			Disabled(func() bool { return active }).
+			Style(s.Of(s.Padding(4, 2), s.FontSize(11))).
+			OnClick(func() {
+				if _, err := a.ctl.SetActiveState(snap.PageID, n.ID, st.Name); err != nil && err != ErrNoChange {
+					a.notify("切换状态失败：%v", err)
+				}
+			})
+		ui.Button("删除").
+			Style(s.Of(s.Padding(4, 2), s.FontSize(11))).
+			OnClick(func() {
+				if _, err := a.ctl.DeleteState(snap.PageID, n.ID, st.Name); err != nil {
+					a.notify("删除状态失败：%v", err)
+					return
+				}
+				a.notify("已删除状态 %s", st.Name)
+			})
+	})
+}
+
+// commitState 新建或更新当前部件的动态状态，并立即激活。
+func (a *App) commitState() {
+	snap := a.snap.Peek()
+	if snap == nil || snap.SelectedNode == nil {
+		a.notify("先选中一个容器再定义状态")
+		return
+	}
+	name := strings.TrimSpace(a.stateName.Peek())
+	if name == "" {
+		a.notify("请填写状态名")
+		return
+	}
+	state := document.NodeState{
+		Name:    name,
+		Text:    strings.TrimSpace(a.stateText.Peek()),
+		Visible: a.resolveVisibleIDs(snap.SelectedNode, a.stateVisible.Peek()),
+	}
+	if _, err := a.ctl.UpsertState(snap.PageID, snap.SelectedNode.ID, state, true); err != nil {
+		a.notify("状态未保存：%v", err)
+		return
+	}
+	a.stateName.Set("")
+	a.stateText.Set("")
+	a.stateVisible.Set("")
+	a.notify("状态已保存并激活：%s", name)
+}
+
+// resolveVisibleIDs 把"名称或 ID 混写"的输入解析成子节点 ID 列表，
+// 让人可以写 sidebar_tree 而不是 n_0007。
+func (a *App) resolveVisibleIDs(n *document.Node, raw string) []string {
+	if strings.TrimSpace(raw) == "" || n == nil {
+		return nil
+	}
+	byName := make(map[string]string, len(n.Children))
+	byID := make(map[string]struct{}, len(n.Children))
+	for _, c := range n.Children {
+		byName[c.Name] = c.ID
+		byID[c.ID] = struct{}{}
+	}
+	var out []string
+	for _, tok := range strings.Split(raw, ",") {
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			continue
+		}
+		if id, ok := byName[tok]; ok {
+			out = append(out, id)
+			continue
+		}
+		if _, ok := byID[tok]; ok {
+			out = append(out, tok)
+			continue
+		}
+		out = append(out, tok) // 交给 UpsertState 报"未知子节点"
+	}
+	return out
 }

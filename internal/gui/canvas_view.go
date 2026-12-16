@@ -101,7 +101,7 @@ func (a *App) onCanvasPointer(ev ui.PointerEvent) {
 			return
 		}
 		if ev.Button == 1 {
-			if node := HitTestNode(snap.Page, cx, cy); node != nil {
+			if node := HitTestNodeWithRects(snap.Page, snap.ComputedRects, cx, cy); node != nil {
 				a.openPinDialog(node.ID)
 			}
 			return
@@ -110,22 +110,29 @@ func (a *App) onCanvasPointer(ev ui.PointerEvent) {
 			return
 		}
 		// 手柄优先：选中框下的角点/边点比部件本体更容易点中。
+		// 选中框画在"实际落点"上，命中判断也用同一个矩形。
 		if n := snap.SelectedNode; n != nil {
-			if h := HitTestHandle(n.Rect, cx, cy, z); h != HandleNone {
-				if err := a.ctl.BeginResize(n.ID, h, cx, cy); err != nil {
+			shown := snap.RectOf(n)
+			if h := HitTestHandle(shown, cx, cy, z); h != HandleNone {
+				if err := a.ctl.BeginResizeAt(n.ID, h, cx, cy, shown); err != nil {
 					a.notify("开始缩放失败：%v", err)
 				}
 				return
 			}
 		}
-		node := HitTestNode(snap.Page, cx, cy)
+		node := HitTestNodeWithRects(snap.Page, snap.ComputedRects, cx, cy)
 		if node == nil {
 			a.ctl.Select("")
 			return
 		}
 		a.ctl.Select(node.ID)
 		if err := a.ctl.BeginDrag(node.ID, cx, cy); err != nil {
-			a.notify("开始拖动失败：%v", err)
+			// 自动布局下位置由容器决定：告诉人类该动容器而不是子节点。
+			if err == ErrAutoLayout {
+				a.notify("该部件由容器的自动布局排布，改容器布局或在检查器里调尺寸")
+			} else {
+				a.notify("开始拖动失败：%v", err)
+			}
 		}
 
 	case ui.PointerMove:
