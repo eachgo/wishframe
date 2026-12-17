@@ -22,8 +22,10 @@ func WishframeFilters() []mygo.FileFilter {
 }
 
 // NativePickOpen 弹出系统的"打开"对话框，返回选中的路径；用户取消返回空串。
-func NativePickOpen() (string, error) {
+// win 非空时对话框挂在窗口上（macOS 上是贴在窗口上的 sheet）。
+func NativePickOpen(win *mygo.Window) (string, error) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent:  win,
 		Title:   "打开原型文件",
 		Message: "选择 .wfp 原型，或既有的 .wishframe / .wishframe.json 文件。",
 		Filters: WishframeFilters(),
@@ -39,8 +41,9 @@ func NativePickOpen() (string, error) {
 
 // NativePickSave 弹出系统的"另存为"对话框。suggested 是预填路径。
 // 用户取消返回空串；返回值可能没有后缀，调用方负责补全。
-func NativePickSave(suggested string) (string, error) {
+func NativePickSave(win *mygo.Window, suggested string) (string, error) {
 	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+		Parent:      win,
 		Title:       "另存为",
 		DefaultPath: suggested,
 		ButtonLabel: "保存",
@@ -52,7 +55,8 @@ func NativePickSave(suggested string) (string, error) {
 	return path, nil
 }
 
-// NativeFilePicker 打包两个原生对话框，交给 App.SetFilePicker。
-func NativeFilePicker() (open func() (string, error), save func(string) (string, error)) {
-	return NativePickOpen, NativePickSave
+// NativeFilePicker 打包两个原生对话框（父窗口为 win），交给 App.SetFilePicker。
+func NativeFilePicker(win *mygo.Window) (open func() (string, error), save func(string) (string, error)) {
+	return func() (string, error) { return NativePickOpen(win) },
+		func(suggested string) (string, error) { return NativePickSave(win, suggested) }
 }

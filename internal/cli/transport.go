@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/eachgo/wishframe/internal/bridge"
 	"github.com/eachgo/wishframe/internal/command"
@@ -18,6 +19,60 @@ func (a *app) flagSet(name string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	return fs
+}
+
+// parseFlags 解析子命令参数，允许 flag 写在位置参数之后。
+//
+// 标准库的 flag 一遇到位置参数就停止解析，于是 `wf inspect node --page p`
+// 会把 --page 当成第二个位置参数。这里先把 flag 与位置参数分开，再交给 flag，
+// 两种写法因此都成立。
+func parseFlags(fs *flag.FlagSet, args []string) error {
+	flags := make([]string, 0, len(args))
+	positional := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--":
+			// 之后全是位置参数。
+			positional = append(positional, args[i+1:]...)
+			i = len(args)
+		case arg == "" || arg == "-" || arg[0] != '-':
+			positional = append(positional, arg)
+		case strings.Contains(arg, "="):
+			flags = append(flags, arg)
+		case takesValue(arg):
+			flags = append(flags, arg)
+			if i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+		default:
+			flags = append(flags, arg)
+		}
+	}
+	// 先喂 flag、再喂位置参数：NArg()/Arg() 因此仍然可用。
+	return fs.Parse(append(flags, positional...))
+}
+
+// takesValue 报告该 flag 是否一定带一个独立取值（即不像 -v/--json 那样是布尔）。
+func takesValue(arg string) bool {
+	switch strings.TrimLeft(arg, "-") {
+	case "page", "file", "bridge", "ops", "ops-file", "summary", "since", "path",
+		"title", "viewport", "layout", "name":
+		return true
+	}
+	return false
+}
+
+// wantsHelp 报告子命令参数里是否请求了帮助（-h / --help / help）。
+func wantsHelp(args []string) bool {
+	for _, arg := range args {
+		switch arg {
+		case "-h", "-help", "--help", "help":
+			return true
+		}
+	}
+	return false
 }
 
 // headlessBackend 是"直接用磁盘文件"的 bridge.Backend 实现：

@@ -40,10 +40,11 @@ const (
 	// SnapDistance 是吸附阈值（屏幕 DIP），会按缩放换算为画布距离。
 	SnapDistance = 6.0
 	// DefaultPageID / DefaultPageName / DefaultViewport 描述空白文档的初始页面。
+	// 名字与视口取自 document，保证 GUI、CLI 与 wf new 造出的空白页一致。
 	DefaultPageID   = "p_main"
-	DefaultPageName = "main_window"
-	DefaultWidth    = 1280.0
-	DefaultHeight   = 800.0
+	DefaultPageName = document.DefaultPageName
+	DefaultWidth    = document.DefaultViewportW
+	DefaultHeight   = document.DefaultViewportH
 )
 
 // DragMode 区分当前草稿是移动还是缩放。

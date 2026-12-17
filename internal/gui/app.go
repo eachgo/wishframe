@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -199,6 +200,14 @@ type App struct {
 	msg             *ui.Signal[string]
 	msgLevel        *ui.Signal[string] // info / ok / error，决定状态栏语义色
 
+	// 检查器：定位（PlacementSpec）草稿
+	placementPosition *ui.Signal[string]
+	placementWMode    *ui.Signal[string]
+	placementHMode    *ui.Signal[string]
+	placementAnchor   *ui.Signal[string]
+	placementDrafts   map[string]*ui.Signal[string]
+	placementOpen     *ui.Signal[bool]
+
 	// 检查器：自动布局与动态状态草稿
 	layoutMode    *ui.Signal[string]
 	layoutGap     *ui.Signal[string]
@@ -280,9 +289,10 @@ type App struct {
 	fitPending ViewportTransform
 	fitTries   int
 
-	canvas        ui.Element
-	outlineScroll ui.Element
-	titleHook     func(string)
+	canvas          ui.Element
+	outlineScroll   ui.Element
+	inspectorScroll ui.Element
+	titleHook       func(string)
 
 	// 视图上下文：Bridge 的 HTTP 协程要用它把状态更新派发回主线程。
 	viewCtx atomic.Pointer[ui.Context]
@@ -344,6 +354,7 @@ func NewApp(file string) (*App, error) {
 		if err := a.ctl.Open(file); err != nil {
 			return nil, err
 		}
+		a.rememberRecent(file)
 	}
 	return a, nil
 }
@@ -368,44 +379,56 @@ func NewAppWithController(c *Controller) *App {
 		c = NewDefaultController(storage.NewJSONFileStore())
 	}
 	a := &App{
-		ctl:             c,
-		snap:            ui.NewSignalFunc[*WorkspaceSnapshot](nil, nil),
-		renaming:        ui.NewSignal(""),
-		renameDraft:     ui.NewSignal(""),
-		nameDraft:       ui.NewSignal(""),
-		propDrafts:      make(map[string]*ui.Signal[string]),
-		propDisabled:    ui.NewSignal(false),
-		propChecked:     ui.NewSignal(false),
-		annotKind:       ui.NewSignal(string(document.AnnotationIntent)),
-		annotBody:       ui.NewSignal(""),
-		pageChoice:      ui.NewSignal(""),
-		pageStateChoice: ui.NewSignal(""),
-		layoutMode:      ui.NewSignal(string(document.LayoutFree)),
-		layoutGap:       ui.NewSignal("0"),
-		layoutPadding:   ui.NewSignal("0"),
-		layoutAlign:     ui.NewSignal(document.AlignStart),
-		layoutJustify:   ui.NewSignal(document.JustifyStart),
-		layoutClip:      ui.NewSignal(false),
-		stateName:       ui.NewSignal(""),
-		stateText:       ui.NewSignal(""),
-		stateVisible:    ui.NewSignal(""),
-		msg:             ui.NewSignal(""),
-		msgLevel:        ui.NewSignal(msgInfo),
-		agentOpen:       ui.NewSignal(false),
-		recentOpen:      ui.NewSignal(false),
-		recentsVersion:  ui.NewSignal(0),
-		pathOpen:        ui.NewSignal(false),
-		pathMode:        ui.NewSignal(pathModeOpen),
-		pathDraft:       ui.NewSignal(""),
-		overwriteOK:     ui.NewSignal(false),
-		pathErr:         ui.NewSignal(""),
-		confirmOpen:     ui.NewSignal(false),
-		confirmKind:     ui.NewSignal(""),
-		pinOpen:         ui.NewSignal(false),
-		pinTarget:       ui.NewSignal(""),
-		pinKind:         ui.NewSignal(string(document.AnnotationIntent)),
-		pinBody:         ui.NewSignal(""),
-		bridgeInfo:      ui.NewSignal(BridgeInfo{}),
+		ctl:               c,
+		snap:              ui.NewSignalFunc[*WorkspaceSnapshot](nil, nil),
+		renaming:          ui.NewSignal(""),
+		renameDraft:       ui.NewSignal(""),
+		nameDraft:         ui.NewSignal(""),
+		propDrafts:        make(map[string]*ui.Signal[string]),
+		propDisabled:      ui.NewSignal(false),
+		propChecked:       ui.NewSignal(false),
+		annotKind:         ui.NewSignal(string(document.AnnotationIntent)),
+		annotBody:         ui.NewSignal(""),
+		pageChoice:        ui.NewSignal(""),
+		pageStateChoice:   ui.NewSignal(""),
+		placementPosition: ui.NewSignal(document.PlacementFlow),
+		placementWMode:    ui.NewSignal(document.SizeFixed),
+		placementHMode:    ui.NewSignal(document.SizeFixed),
+		placementAnchor:   ui.NewSignal(""),
+		placementDrafts:   make(map[string]*ui.Signal[string]),
+		placementOpen:     ui.NewSignal(false),
+		layoutMode:        ui.NewSignal(string(document.LayoutFree)),
+		layoutGap:         ui.NewSignal("0"),
+		layoutPadding:     ui.NewSignal("0"),
+		layoutAlign:       ui.NewSignal(document.AlignStart),
+		layoutJustify:     ui.NewSignal(document.JustifyStart),
+		layoutClip:        ui.NewSignal(false),
+		stateName:         ui.NewSignal(""),
+		stateText:         ui.NewSignal(""),
+		stateVisible:      ui.NewSignal(""),
+		msg:               ui.NewSignal(""),
+		msgLevel:          ui.NewSignal(msgInfo),
+		agentOpen:         ui.NewSignal(false),
+		recentOpen:        ui.NewSignal(false),
+		recentsVersion:    ui.NewSignal(0),
+		pathOpen:          ui.NewSignal(false),
+		pathMode:          ui.NewSignal(pathModeOpen),
+		pathDraft:         ui.NewSignal(""),
+		overwriteOK:       ui.NewSignal(false),
+		pathErr:           ui.NewSignal(""),
+		confirmOpen:       ui.NewSignal(false),
+		confirmKind:       ui.NewSignal(""),
+		pinOpen:           ui.NewSignal(false),
+		pinTarget:         ui.NewSignal(""),
+		pinKind:           ui.NewSignal(string(document.AnnotationIntent)),
+		pinBody:           ui.NewSignal(""),
+		bridgeInfo:        ui.NewSignal(BridgeInfo{}),
+	}
+	for _, f := range []string{
+		pfWPct, pfHPct, pfWeight, pfXPct, pfYPct,
+		pfOffsetX, pfOffsetY, pfMinW, pfMinH, pfMaxW, pfMaxH,
+	} {
+		a.placementDrafts[f] = ui.NewSignal("")
 	}
 	a.fieldErrs = make(map[string]*ui.Signal[string])
 	for _, key := range []string{
@@ -417,6 +440,7 @@ func NewAppWithController(c *Controller) *App {
 		propLabel, propText, propPlaceholder, propItems, propColumns,
 		propRef, propActiveTab, propDirection, propRatio,
 		propMin, propMax, propValue,
+		propShape, propIcon, propArrange, propActiveIndex,
 	} {
 		a.propDrafts[f] = ui.NewSignal("")
 	}
@@ -563,6 +587,29 @@ func (a *App) refresh() {
 		}
 		a.propDisabled.Set(n.Props != nil && n.Props.Disabled)
 		a.propChecked.Set(n.Props != nil && n.Props.Checked)
+
+		// 定位草稿：nil 时回到 flow + fixed 的空表单。
+		pl := n.Placement
+		if pl == nil {
+			pl = &document.PlacementSpec{}
+		}
+		a.placementPosition.Set(firstNonEmpty(pl.Position, document.PlacementFlow))
+		a.placementWMode.Set(firstNonEmpty(pl.WMode, document.SizeFixed))
+		a.placementHMode.Set(firstNonEmpty(pl.HMode, document.SizeFixed))
+		a.placementAnchor.Set(pl.Anchor)
+		// 只有真的设了定位才展开表单，否则检查器默认保持紧凑。
+		a.placementOpen.Set(n.Placement != nil)
+		a.placementDrafts[pfWPct].Set(pctText(pl.WPct))
+		a.placementDrafts[pfHPct].Set(pctText(pl.HPct))
+		a.placementDrafts[pfWeight].Set(FormatNumber(pl.Weight))
+		a.placementDrafts[pfXPct].Set(pctText(pl.XPct))
+		a.placementDrafts[pfYPct].Set(pctText(pl.YPct))
+		a.placementDrafts[pfOffsetX].Set(FormatNumber(pl.OffsetX))
+		a.placementDrafts[pfOffsetY].Set(FormatNumber(pl.OffsetY))
+		a.placementDrafts[pfMinW].Set(FormatNumber(pl.MinW))
+		a.placementDrafts[pfMinH].Set(FormatNumber(pl.MinH))
+		a.placementDrafts[pfMaxW].Set(FormatNumber(pl.MaxW))
+		a.placementDrafts[pfMaxH].Set(FormatNumber(pl.MaxH))
 
 		// 布局草稿：nil 视为 free + 0。
 		layout := document.Layout{Mode: document.LayoutFree}
@@ -1066,7 +1113,8 @@ func (a *App) redo() {
 func (a *App) save() {
 	if err := a.ctl.Save(); err != nil {
 		if err == ErrNoPath {
-			a.openPathDialog(pathModeSave)
+			// 还没有路径：走系统"另存为"（没注入 picker 时自动回退手动弹窗）。
+			a.chooseSaveAs()
 			return
 		}
 		a.notifyErr("保存失败：%s", humanError(err))
@@ -1118,6 +1166,7 @@ func (a *App) commitPathDialog() {
 	a.pathErr.Set("")
 	a.pathOpen.Set(false)
 	a.overwriteOK.Set(false)
+	a.rememberRecent(path)
 	a.notifyOK("%s %s", savedPrefix, path)
 	a.migrateDiscovery(path)
 	a.runPendingAfterSave()
@@ -1296,11 +1345,11 @@ func (a *App) dialogs() {
 	ui.Dialog(a.pathOpen, func(panel ui.Element) {
 		panel.Style(s.Of(s.Padding(16), s.Gap(10), s.Direction(s.Vertical), s.Width(520)))
 		ui.Text(a.pathTitle).Style(descTitle)
-		ui.Text("选择文件位置：可以存成单个 .wishframe.json，也可以存成 .wishframe 归档包。").Style(descHint)
+		ui.Text("选择文件位置：默认存成 .wfp 原型包；也可以写 .wishframe.json 存成单个 JSON（便于 review）。").Style(descHint)
 		pathInput := ui.TextInput(a.pathDraft)
 		selectAllOnFocus(pathInput, a.pathDraft.Peek)
 		pathInput.
-			Placeholder("testdata/sample.wishframe.json 或 proto.wishframe").
+			Placeholder("testdata/sample.wishframe.json 或 proto.wfp").
 			OnChange(func() {
 				a.overwriteOK.Set(false)
 				a.pathErr.Set("")
@@ -1360,7 +1409,10 @@ func (a *App) dialogs() {
 		})
 		ui.Row().Style(rowSty).Children(func() {
 			ui.Button("清理失效项").OnClick(a.pruneRecents)
-			ui.Button("打开…").OnClick(a.chooseOpen)
+			ui.Button("打开…").OnClick(func() {
+				a.recentOpen.Set(false)
+				a.chooseOpen()
+			})
 			ui.Button("关闭").OnClick(func() { a.recentOpen.Set(false) })
 		})
 	})
@@ -1474,7 +1526,7 @@ func (a *App) confirmSaveAndContinue() {
 		if err == ErrNoPath {
 			// 还没有落地路径：先让用户选路径，保存成功后再执行挂起的动作。
 			a.pendingAfterSave = a.takePending()
-			a.openPathDialog(pathModeSave)
+			a.chooseSaveAs()
 			return
 		}
 		a.notifyErr("保存失败：%s", humanError(err))
@@ -1751,7 +1803,6 @@ func (a *App) openPickedFile(path string) {
 		a.notifyErr("打开失败：%s", humanError(err))
 		return
 	}
-	a.rememberRecent(path)
 	a.notifyOK("已打开 %s", filepath.Base(path))
 }
 
@@ -1777,7 +1828,10 @@ func (a *App) chooseSaveAs() {
 				return
 			}
 			if path == "" {
-				return // 用户取消：静默
+				// 用户取消：静默，同时放弃它背后的"新建/打开/关窗"，
+				// 否则之后手动另存为会意外触发早先取消的动作。
+				a.pendingAfterSave = nil
+				return
 			}
 			a.saveAsPicked(path)
 		})
@@ -1841,7 +1895,6 @@ func (a *App) openRecent(path string) {
 			a.notifyErr("打开失败：%s", humanError(err))
 			return
 		}
-		a.rememberRecent(path)
 		a.recentOpen.Set(false)
 		a.notifyOK("已打开 %s", filepath.Base(path))
 	})
@@ -1919,4 +1972,154 @@ func (a *App) recentRows(limit int, withRemove bool) {
 			}
 		})
 	}
+}
+
+// ── 检查器：定位（PlacementSpec）────────────────────────────────────────────
+
+// 定位草稿的键。
+const (
+	pfWPct    = "w_pct"
+	pfHPct    = "h_pct"
+	pfWeight  = "weight"
+	pfXPct    = "x_pct"
+	pfYPct    = "y_pct"
+	pfOffsetX = "offset_x"
+	pfOffsetY = "offset_y"
+	pfMinW    = "min_w"
+	pfMinH    = "min_h"
+	pfMaxW    = "max_w"
+	pfMaxH    = "max_h"
+)
+
+// pctText 把可选的百分比渲染成输入框文本（nil = 空）。
+func pctText(v *float64) string {
+	if v == nil {
+		return ""
+	}
+	return FormatNumber(*v)
+}
+
+// parsePct 解析可选的百分比：空串表示"不使用这个字段"。
+func parsePct(s string) (*float64, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil, nil
+	}
+	v, err := ParseNumber(s)
+	if err != nil {
+		return nil, err
+	}
+	if v < 0 {
+		return nil, errors.New("不能填负数")
+	}
+	return &v, nil
+}
+
+// commitPlacement 把定位草稿合成 PlacementSpec 提交（走命令总线，可撤销）。
+func (a *App) commitPlacement() {
+	snap := a.snap.Peek()
+	if snap == nil || snap.Selected == "" {
+		return
+	}
+	num := func(key, label string) (float64, bool) {
+		v, err := ParseNumber(a.placementDrafts[key].Peek())
+		if err != nil {
+			a.setFieldError(key, label+"："+humanError(err))
+			return 0, false
+		}
+		a.clearFieldError(key)
+		return v, true
+	}
+	pct := func(key, label string) (*float64, bool) {
+		v, err := parsePct(a.placementDrafts[key].Peek())
+		if err != nil {
+			a.setFieldError(key, label+"："+humanError(err))
+			return nil, false
+		}
+		a.clearFieldError(key)
+		return v, true
+	}
+
+	spec := &document.PlacementSpec{
+		Position: a.placementPosition.Peek(),
+		WMode:    a.placementWMode.Peek(),
+		HMode:    a.placementHMode.Peek(),
+		Anchor:   a.placementAnchor.Peek(),
+	}
+	if spec.Position == document.PlacementFlow && spec.WMode == document.SizeFixed &&
+		spec.HMode == document.SizeFixed && spec.Anchor == "" &&
+		a.allPlacementDraftsEmpty() {
+		// 全空 = 没有定位：等价于"清除"。
+		if _, err := a.ctl.ClearPlacement(snap.Selected); err != nil && err != ErrNoChange {
+			a.notifyErr("定位未更新：%s", humanError(err))
+		}
+		return
+	}
+
+	ok := true
+	if spec.WPct, ok = pct(pfWPct, "宽度百分比"); !ok {
+		return
+	}
+	if spec.HPct, ok = pct(pfHPct, "高度百分比"); !ok {
+		return
+	}
+	if spec.XPct, ok = pct(pfXPct, "X 百分比"); !ok {
+		return
+	}
+	if spec.YPct, ok = pct(pfYPct, "Y 百分比"); !ok {
+		return
+	}
+	if spec.Weight, ok = num(pfWeight, "权重"); !ok {
+		return
+	}
+	if spec.OffsetX, ok = num(pfOffsetX, "X 偏移"); !ok {
+		return
+	}
+	if spec.OffsetY, ok = num(pfOffsetY, "Y 偏移"); !ok {
+		return
+	}
+	if spec.MinW, ok = num(pfMinW, "最小宽"); !ok {
+		return
+	}
+	if spec.MinH, ok = num(pfMinH, "最小高"); !ok {
+		return
+	}
+	if spec.MaxW, ok = num(pfMaxW, "最大宽"); !ok {
+		return
+	}
+	if spec.MaxH, ok = num(pfMaxH, "最大高"); !ok {
+		return
+	}
+
+	if _, err := a.ctl.SetPlacement(snap.Selected, spec); err != nil {
+		if err == ErrNoChange {
+			return
+		}
+		a.setFieldError(pfWeight, humanError(err))
+		return
+	}
+	a.clearFieldErrors()
+}
+
+func (a *App) allPlacementDraftsEmpty() bool {
+	for _, sig := range a.placementDrafts {
+		if strings.TrimSpace(sig.Peek()) != "" && sig.Peek() != "0" {
+			return false
+		}
+	}
+	return true
+}
+
+// clearPlacementFromInspector 清掉当前部件的定位。
+func (a *App) clearPlacementFromInspector() {
+	snap := a.snap.Peek()
+	if snap == nil || snap.Selected == "" {
+		return
+	}
+	if _, err := a.ctl.ClearPlacement(snap.Selected); err != nil && err != ErrNoChange {
+		a.notifyErr("定位未清除：%s", humanError(err))
+		return
+	}
+	a.placementOpen.Set(false)
+	a.notifyOK("已清除定位")
 }

@@ -55,7 +55,7 @@ func main() {
 		// 文件名与未保存标记跟着文档状态走，原生标题栏始终说实话。
 		app.OnTitle(win.SetTitle)
 		// 原生打开/另存为对话框（U-102）：不注入时 App 会退回手动输入路径。
-		open, save := gui.NativeFilePicker()
+		open, save := gui.NativeFilePicker(win)
 		app.SetFilePicker(open, save)
 
 		// 关窗前把关：有未保存改动就先弹确认，用户确认/保存成功后才真正关闭。

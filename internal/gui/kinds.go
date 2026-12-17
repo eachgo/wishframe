@@ -4,14 +4,7 @@ import "github.com/eachgo/wishframe/internal/document"
 
 // KindHostsChildren 报告该控件能否作为容器接收新插入的子部件。
 // 控件托盘据此决定"插入到当前选中容器"还是"插入到页面根"。
-func KindHostsChildren(k document.NodeKind) bool {
-	switch k {
-	case document.KindContainer, document.KindSplitPane, document.KindTabs, document.KindModal,
-		document.KindCard, document.KindToolbar, document.KindStatusbar:
-		return true
-	}
-	return false
-}
+func KindHostsChildren(k document.NodeKind) bool { return document.HostsChildren(k) }
 
 // KindLabel 返回控件的中文显示名，供大纲、检查器与控件托盘使用。
 func KindLabel(k document.NodeKind) string {
@@ -162,30 +155,10 @@ func defaultProps(k document.NodeKind) *document.NodeProps {
 	return nil
 }
 
-// PropsFields 返回某个控件在检查器里可编辑的 props 字段名，
-// 用于按 kind 决定显示哪些输入框。
+// PropsFields 返回某个控件在检查器里可编辑的 props 字段名。
+//
+// 直接取 document.PropsSchema：字段表、命令层校验与 `wf schema` 输出共用
+// 同一份元数据，检查器因此不可能显示一个引擎会拒绝的字段。
 func PropsFields(k document.NodeKind) []string {
-	switch k {
-	case document.KindButton, document.KindCheckbox, document.KindToggle,
-		document.KindSelect, document.KindModal, document.KindPlaceholder:
-		return []string{"label", "ref", "checked", "disabled"}
-	case document.KindInput, document.KindTextarea:
-		return []string{"placeholder", "label", "disabled"}
-	case document.KindText:
-		return []string{"text"}
-	case document.KindToolbar, document.KindStatusbar, document.KindBreadcrumb,
-		document.KindList, document.KindTree, document.KindTabs:
-		return []string{"items", "active_tab"}
-	case document.KindTable:
-		return []string{"columns", "items"}
-	case document.KindSplitPane:
-		return []string{"direction", "ratio"}
-	case document.KindContainer, document.KindCard:
-		return []string{"label"}
-	case document.KindSegmented:
-		return []string{"items", "direction"}
-	case document.KindSlider:
-		return []string{"label", "min", "max", "value", "direction"}
-	}
-	return []string{"label", "text"}
+	return document.PropKeys(k)
 }

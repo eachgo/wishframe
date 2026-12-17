@@ -61,8 +61,9 @@ func (s *Server) defineTools() []Tool {
 			Name: ToolTree,
 			Description: "Export a page's semantic node tree: ids, names, kinds, declarative rects, " +
 				"a derived spatial hint such as top-bar or left-sidebar (computed from the real " +
-				"layout, so auto-layout and percentage placement are described correctly), and " +
-				"annotation counts.",
+				"layout, so auto-layout and percentage placement are described correctly), the " +
+				"computed rect when it differs from the declared one, the declared layout mode, " +
+				"and annotation counts.",
 			InputSchema: json.RawMessage(`{
 				"type": "object",
 				"properties": {
@@ -117,8 +118,12 @@ func (s *Server) defineTools() []Tool {
 		},
 		{
 			Name: ToolPatch,
-			Description: "Apply a batch of node operations atomically as one agent transaction. " +
-				"The whole batch either lands or rolls back; nothing is half written.",
+			Description: "Apply a batch of node and document operations atomically as one agent " +
+				"transaction: nodes (add_node, move_resize, rename, update_props, reparent, " +
+				"delete_node), dynamic states (set_state), annotations, and document lifecycle " +
+				"(update_document, add_page, rename_page, delete_page, set_viewport, " +
+				"update_layout). The whole batch either lands or rolls back. Run wf schema (or " +
+				"read the schema below) for every field.",
 			InputSchema: json.RawMessage(`{
 				"type": "object",
 				"properties": {

@@ -68,12 +68,13 @@ func (a *App) inspectorBody(snap *WorkspaceSnapshot) {
 		if len(fields) > 0 {
 			a.section("属性")
 		}
-		for _, f := range fields {
-			a.propField(n, f)
-		}
+		a.propFields(n, fields)
 
 		a.stateSection(snap, n)
 		a.annotationSection(snap, n.ID)
+
+		// 定位（PlacementSpec）是进阶功能：放在最后并默认收起，别挤压常用字段。
+		a.placementSection(n)
 	})
 }
 
@@ -135,6 +136,41 @@ func (a *App) smallFieldKey(label, errKey string, sig *ui.Signal[string], onSubm
 	})
 }
 
+// propFields 渲染整个属性区：短字段两两并排，避免检查器被单行字段撑太长。
+func (a *App) propFields(n *document.Node, fields []string) {
+	// icon 与 arrange 成对（一个控件的手感都在这两行里）；checked/disabled 也是。
+	pairs := [][2]string{{propIcon, propArrange}, {propChecked, propDisabled}}
+	paired := make(map[string]bool, len(pairs)*2)
+	for _, pair := range pairs {
+		if !containsField(fields, pair[0]) || !containsField(fields, pair[1]) {
+			continue
+		}
+		paired[pair[0]], paired[pair[1]] = true, true
+		ui.Row().Style(s.Of(rowSty, s.Width(s.Fill))).Children(func() {
+			for _, f := range pair {
+				ui.Column().Style(s.Of(fieldSty, s.Grow(1), s.MinWidth(0))).Children(func() {
+					a.propField(n, f)
+				})
+			}
+		})
+	}
+	for _, f := range fields {
+		if paired[f] {
+			continue
+		}
+		a.propField(n, f)
+	}
+}
+
+func containsField(fields []string, want string) bool {
+	for _, f := range fields {
+		if f == want {
+			return true
+		}
+	}
+	return false
+}
+
 // propField 按字段类型渲染 props 编辑器。
 func (a *App) propField(n *document.Node, field string) {
 	switch field {
@@ -146,12 +182,28 @@ func (a *App) propField(n *document.Node, field string) {
 		ui.Checkbox(a.propChecked, "checked").
 			OnChange(func() { a.commitPropBool(propChecked, a.propChecked.Peek()) })
 		return
-	case propRatio, propMin, propMax, propValue:
+	case propRatio, propMin, propMax, propValue, propActiveIndex:
 		a.numericPropField(field)
+		return
+	case propShape:
+		a.selectPropField(field, document.AllShapes, func(v string) string {
+			if v == "" {
+				return document.ShapeRect
+			}
+			return v
+		})
+		return
+	case propArrange:
+		a.selectPropField(field, document.AllArranges, func(v string) string {
+			if v == "" {
+				return document.ArrangeTextOnly
+			}
+			return v
+		})
 		return
 	}
 
-	label := field
+	label := fieldLabel(field)
 	switch field {
 	case propItems, propColumns:
 		label = field + "（逗号分隔）"
@@ -175,13 +227,77 @@ func (a *App) propField(n *document.Node, field string) {
 	})
 }
 
+// selectPropField 渲染一个枚举 prop（shape / arrange），选中即提交。
+func (a *App) selectPropField(field string, values []string, def func(string) string) {
+	sig := a.propDrafts[field]
+	if sig == nil {
+		return
+	}
+	key := propErrorKey(field)
+	a.fieldKey(fieldLabel(field), key, func() {
+		ui.SelectNamed(sig, values, func(v string) string {
+			if v == "" {
+				return def("") + "（默认）"
+			}
+			return v
+		}).
+			Label(fieldLabel(field)).
+			OnChange(func() {
+				if _, err := a.ctl.SetSelectedPropText(field, sig.Peek()); err != nil {
+					if err == ErrNoChange {
+						a.clearFieldError(key)
+						return
+					}
+					a.setFieldError(key, humanError(err))
+					return
+				}
+				a.clearFieldError(key)
+			})
+	})
+}
+
+// fieldLabel 是属性键的中文名。
+func fieldLabel(field string) string {
+	switch field {
+	case propShape:
+		return "形状 shape"
+	case propArrange:
+		return "图文排布 arrange"
+	case propIcon:
+		return "图标 icon"
+	case propActiveIndex:
+		return "默认选中 active_index"
+	case propLabel:
+		return "名称 label"
+	case propText:
+		return "正文 text"
+	case propPlaceholder:
+		return "占位提示 placeholder"
+	case propItems:
+		return "列表项 items"
+	case propColumns:
+		return "列头 columns"
+	case propDirection:
+		return "方向 direction"
+	case propRef:
+		return "引用 ref"
+	case propValue:
+		return "当前值 value"
+	case propMin:
+		return "最小值 min"
+	case propMax:
+		return "最大值 max"
+	}
+	return field
+}
+
 // numericPropField 渲染一个数值 prop（ratio / min / max / value），回车提交。
 func (a *App) numericPropField(field string) {
 	sig := a.propDrafts[field]
 	if sig == nil {
 		return
 	}
-	label := field
+	label := fieldLabel(field)
 	if field == propRatio {
 		label = "ratio (0–1)"
 	}
@@ -210,7 +326,7 @@ func (a *App) numericPropField(field string) {
 					commit()
 				}
 			}).
-			Label(label + " 数值").
+			Label(field + " 数值").
 			Style(s.Of(s.Width(s.Fill)))
 	})
 }
@@ -476,4 +592,85 @@ func (a *App) resolveVisibleIDs(n *document.Node, raw string) []string {
 		out = append(out, tok) // 交给 UpsertState 报"未知子节点"
 	}
 	return out
+}
+
+// ── 定位（PlacementSpec）────────────────────────────────────────────────────
+
+var (
+	placementPositionValues = []string{document.PlacementFlow, document.PlacementOverlay}
+	placementSizeModeValues = []string{document.SizeFixed, document.SizeFill, document.SizePercent}
+	placementAnchorValues   = append([]string{""}, document.AllAnchors...)
+)
+
+// placementSection 渲染定位与尺寸策略（flow/overlay、fixed/fill/percent、锚点、百分比、偏移、夹紧）。
+func (a *App) placementSection(n *document.Node) {
+	a.section("定位")
+	// 默认收起：多数部件没有定位，展开 15 个字段会把检查器撑得很长。
+	ui.Show(a.placementOpen.Get, func() {
+		a.placementForm(n)
+	}, func() {
+		ui.Row().Style(s.Of(rowSty, s.Width(s.Fill))).Children(func() {
+			ui.Text("未设置定位").Style(descHint)
+			ui.Button("设置定位…").OnClick(func() { a.placementOpen.Set(true) })
+		})
+	})
+	if !a.placementOpen.Peek() {
+		return
+	}
+}
+
+// placementForm 是展开后的定位表单。
+func (a *App) placementForm(n *document.Node) {
+	a.field("position（flow 参与排布 / overlay 叠层）", func() {
+		ui.Select(a.placementPosition, placementPositionValues).
+			Label("定位方式").
+			OnChange(a.commitPlacement)
+	})
+	ui.Row().Style(s.Of(rowSty, s.Width(s.Fill))).Children(func() {
+		ui.Column().Style(s.Of(fieldSty, s.Grow(1), s.MinWidth(0))).Children(func() {
+			ui.Text("w_mode").Style(descHint)
+			ui.Select(a.placementWMode, placementSizeModeValues).
+				Label("宽度策略").
+				OnChange(a.commitPlacement)
+		})
+		ui.Column().Style(s.Of(fieldSty, s.Grow(1), s.MinWidth(0))).Children(func() {
+			ui.Text("h_mode").Style(descHint)
+			ui.Select(a.placementHMode, placementSizeModeValues).
+				Label("高度策略").
+				OnChange(a.commitPlacement)
+		})
+	})
+	ui.Row().Style(s.Of(rowSty, s.Width(s.Fill))).Children(func() {
+		a.smallFieldKey("w_pct %", pfWPct, a.placementDrafts[pfWPct], a.commitPlacement)
+		a.smallFieldKey("h_pct %", pfHPct, a.placementDrafts[pfHPct], a.commitPlacement)
+	})
+	a.field("anchor（相对父容器的 9 点锚点）", func() {
+		ui.SelectNamed(a.placementAnchor, placementAnchorValues, func(v string) string {
+			if v == "" {
+				return "（不使用锚点）"
+			}
+			return v
+		}).Label("锚点").OnChange(a.commitPlacement)
+	})
+	ui.Row().Style(s.Of(rowSty, s.Width(s.Fill))).Children(func() {
+		a.smallFieldKey("x_pct %", pfXPct, a.placementDrafts[pfXPct], a.commitPlacement)
+		a.smallFieldKey("y_pct %", pfYPct, a.placementDrafts[pfYPct], a.commitPlacement)
+	})
+	ui.Row().Style(s.Of(rowSty, s.Width(s.Fill))).Children(func() {
+		a.smallFieldKey("offset_x", pfOffsetX, a.placementDrafts[pfOffsetX], a.commitPlacement)
+		a.smallFieldKey("offset_y", pfOffsetY, a.placementDrafts[pfOffsetY], a.commitPlacement)
+		a.smallFieldKey("weight", pfWeight, a.placementDrafts[pfWeight], a.commitPlacement)
+	})
+	ui.Row().Style(s.Of(rowSty, s.Width(s.Fill))).Children(func() {
+		a.smallFieldKey("min_w", pfMinW, a.placementDrafts[pfMinW], a.commitPlacement)
+		a.smallFieldKey("min_h", pfMinH, a.placementDrafts[pfMinH], a.commitPlacement)
+	})
+	ui.Row().Style(s.Of(rowSty, s.Width(s.Fill))).Children(func() {
+		a.smallFieldKey("max_w", pfMaxW, a.placementDrafts[pfMaxW], a.commitPlacement)
+		a.smallFieldKey("max_h", pfMaxH, a.placementDrafts[pfMaxH], a.commitPlacement)
+	})
+	ui.Row().Style(rowSty).Children(func() {
+		ui.Button("清除定位").OnClick(a.clearPlacementFromInspector)
+		ui.Button("收起").OnClick(func() { a.placementOpen.Set(false) })
+	})
 }

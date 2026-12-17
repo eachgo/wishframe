@@ -27,6 +27,10 @@ const (
 	propMin         = "min"
 	propMax         = "max"
 	propValue       = "value"
+	propShape       = "shape"
+	propIcon        = "icon"
+	propArrange     = "arrange"
+	propActiveIndex = "active_index"
 	propDisabled    = "disabled"
 	propChecked     = "checked"
 )
@@ -81,6 +85,18 @@ func (c *Controller) SetSelectedPropText(field, value string) (command.Event, er
 				return errors.New("gui: direction must be horizontal or vertical")
 			}
 			p.Direction = value
+		case propShape:
+			if !document.ValidShape(value) {
+				return fmt.Errorf("gui: unknown placeholder shape %q", value)
+			}
+			p.Shape = value
+		case propIcon:
+			p.Icon = value
+		case propArrange:
+			if !document.ValidArrange(value) {
+				return fmt.Errorf("gui: unknown button arrange %q", value)
+			}
+			p.Arrange = value
 		case propItems:
 			p.Items = splitList(value)
 		case propColumns:
@@ -121,6 +137,11 @@ func (c *Controller) SetSelectedPropNumber(field string, v float64) (command.Eve
 			p.Ratio = v
 		case propValue:
 			p.Value = v
+		case propActiveIndex:
+			if v < 0 {
+				return errors.New("gui: active_index must not be negative")
+			}
+			p.ActiveIndex = int(v)
 		case propMin:
 			p.Min = v
 		case propMax:
@@ -208,6 +229,14 @@ func PropTextValue(n *document.Node, field string) string {
 		return strconv.FormatFloat(p.Max, 'f', -1, 64)
 	case propValue:
 		return strconv.FormatFloat(p.Value, 'f', -1, 64)
+	case propShape:
+		return p.Shape
+	case propIcon:
+		return p.Icon
+	case propArrange:
+		return p.Arrange
+	case propActiveIndex:
+		return strconv.Itoa(p.ActiveIndex)
 	case propDisabled:
 		return strconv.FormatBool(p.Disabled)
 	case propChecked:

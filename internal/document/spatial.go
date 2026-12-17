@@ -165,10 +165,17 @@ func BuildSummary(doc *Document) Summary {
 // TreeNode 是 page.tree 原语输出的精简节点：只带一层级、几何与派生的方位标签，
 // 不倾倒完整 props，避免上下文被细节淹没。
 type TreeNode struct {
-	ID              string     `json:"id"`
-	Name            string     `json:"name"`
-	Kind            NodeKind   `json:"kind"`
-	Rect            Rect       `json:"rect"`
+	ID   string   `json:"id"`
+	Name string   `json:"name"`
+	Kind NodeKind `json:"kind"`
+	// Rect 是声明的几何。
+	Rect Rect `json:"rect"`
+	// ComputedRect 是布局求解后的实际落点，只在它与声明值不同时出现，
+	// 让智能体一次读取就能确认"写的位置"与"画出来的位置"。
+	ComputedRect *Rect `json:"computed_rect,omitempty"`
+	// LayoutMode 是该节点声明过的排布模式（free/row/column/grid），
+	// 没有 layout 时省略。
+	LayoutMode      LayoutMode `json:"layout_mode,omitempty"`
 	SpatialHint     string     `json:"spatial_hint"`
 	AnnotationCount int        `json:"annotation_count,omitempty"`
 	Children        []TreeNode `json:"children,omitempty"`
@@ -195,14 +202,25 @@ func BuildPageTree(page *Page, anns []Annotation) TreeNode {
 	var convert func(n *Node) TreeNode
 	convert = func(n *Node) TreeNode {
 		hintRect := n.Rect
+		var computedRect *Rect
 		if computed, ok := rects[n.ID]; ok {
 			hintRect = computed
+			if !computed.Equal(n.Rect) {
+				c := computed
+				computedRect = &c
+			}
+		}
+		mode := LayoutMode("")
+		if n.Layout != nil {
+			mode = n.Layout.Mode
 		}
 		tn := TreeNode{
 			ID:              n.ID,
 			Name:            n.Name,
 			Kind:            n.Kind,
 			Rect:            n.Rect,
+			ComputedRect:    computedRect,
+			LayoutMode:      mode,
 			SpatialHint:     SpatialHint(hintRect, page.Viewport),
 			AnnotationCount: perNode[n.ID],
 		}

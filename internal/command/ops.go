@@ -21,12 +21,21 @@ const (
 	OpSetState          OpType = "set_state"          // 创建、切换或修改动态面板状态
 	OpAddAnnotation     OpType = "add_annotation"     // 由智能体写入疑问/实现说明
 	OpResolveAnnotation OpType = "resolve_annotation" // 标记批注已落实
+
+	// 文档与页面生命周期（M4.2）：让智能体能在一次事务里改文档、加页、改视口。
+	OpUpdateDocument OpType = "update_document" // 修改 meta.title / description / design_refs
+	OpAddPage        OpType = "add_page"        // 新增页面（可建根容器）
+	OpRenamePage     OpType = "rename_page"     // 页面改名
+	OpDeletePage     OpType = "delete_page"     // 删除页面（至少保留 1 页）
+	OpSetViewport    OpType = "set_viewport"    // 修改页面视口尺寸
+	OpUpdateLayout   OpType = "update_layout"   // 修改页面根或任意容器的 layout
 )
 
 // AllOpTypes 按 spec §6.3 的顺序列出全部原语。
 var AllOpTypes = []OpType{
 	OpAddNode, OpMoveResize, OpRename, OpUpdateProps, OpReparent,
 	OpDeleteNode, OpSetState, OpAddAnnotation, OpResolveAnnotation,
+	OpUpdateDocument, OpAddPage, OpRenamePage, OpDeletePage, OpSetViewport, OpUpdateLayout,
 }
 
 // Valid 报告原语类型是否受支持。
@@ -74,10 +83,33 @@ type Op struct {
 	Activate bool                `json:"activate,omitempty"`
 	Remove   bool                `json:"remove,omitempty"`
 
+	// update_document：整份 meta 替换（title 必填）。
+	Meta *document.Meta `json:"meta,omitempty"`
+
+	// add_page：新页面的规格；rename_page 用 PageID + Name。
+	Page *PageSpec `json:"page,omitempty"`
+
+	// set_viewport
+	Viewport *document.Viewport `json:"viewport,omitempty"`
+
 	// add_annotation / resolve_annotation
 	Annotation   *document.Annotation      `json:"annotation,omitempty"`
 	AnnotationID string                    `json:"annotation_id,omitempty"`
 	Status       document.AnnotationStatus `json:"status,omitempty"`
+}
+
+// PageSpec 是 add_page 的参数：新建一张空白页面。
+type PageSpec struct {
+	// ID 留空时按 p_0001 递增生成。
+	ID string `json:"id,omitempty"`
+	// Name 是页面语义名（必填、同文档内唯一）。
+	Name string `json:"name"`
+	// Viewport 留空时用 1280x800。
+	Viewport *document.Viewport `json:"viewport,omitempty"`
+	// RootKind 留空时用 container。
+	RootKind document.NodeKind `json:"root_kind,omitempty"`
+	// RootLayout 是根容器的排布；留空时 free。
+	RootLayout *document.Layout `json:"root_layout,omitempty"`
 }
 
 // Transaction 是一次原子提交：要么全部 Ops 生效，要么完全回滚。
@@ -116,6 +148,18 @@ func applyOp(doc *document.Document, op Op) error {
 		return applyAddAnnotation(doc, op)
 	case OpResolveAnnotation:
 		return applyResolveAnnotation(doc, op)
+	case OpUpdateDocument:
+		return applyUpdateDocument(doc, op)
+	case OpAddPage:
+		return applyAddPage(doc, op)
+	case OpRenamePage:
+		return applyRenamePage(doc, op)
+	case OpDeletePage:
+		return applyDeletePage(doc, op)
+	case OpSetViewport:
+		return applySetViewport(doc, op)
+	case OpUpdateLayout:
+		return applyUpdateLayout(doc, op)
 	case "":
 		return errors.New("op type is required")
 	default:
@@ -137,6 +181,9 @@ func applyAddNode(doc *document.Document, op Op) error {
 	node := op.Node.Clone()
 	if !node.Kind.Valid() {
 		return fmt.Errorf("invalid kind %q", node.Kind)
+	}
+	if err := validateOpProps(node.Kind, node.Props); err != nil {
+		return err
 	}
 	// 允许把定位参数单独挂上来（与写在 node 里等价，便于智能体分开表达）。
 	if op.Placement != nil {
@@ -208,6 +255,9 @@ func applyUpdateProps(doc *document.Document, op Op) error {
 		node.Layout = op.Layout.Clone()
 	}
 	if op.Props != nil {
+		if err := validateOpProps(node.Kind, op.Props); err != nil {
+			return err
+		}
 		node.Props = op.Props.Clone()
 	}
 	if op.ClearPlacement {
@@ -387,6 +437,21 @@ func applyResolveAnnotation(doc *document.Document, op Op) error {
 	return nil
 }
 
+// validateOpProps 按 kind 校验属性键：写了一个"合法但该控件不支持"的字段
+// （例如给 tree 写 shape）时，直接报错并列出这个 kind 的合法字段。
+//
+// 与 document.PropsSchema 共用同一份元数据，`wf schema` 输出的就是它。
+func validateOpProps(kind document.NodeKind, props *document.NodeProps) error {
+	for _, key := range props.PresentKeys() {
+		if document.KindSupportsProp(kind, key) {
+			continue
+		}
+		return fmt.Errorf("property %q is not supported by kind %q: valid properties are %s",
+			key, kind, strings.Join(document.PropKeys(kind), ", "))
+	}
+	return nil
+}
+
 // resolveNode 定位部件并同时返回其所属页面。
 func resolveNode(doc *document.Document, pageID, nodeID string) (*document.Page, *document.Node, error) {
 	if nodeID == "" {
@@ -445,4 +510,199 @@ func isDescendant(root *document.Node, nodeID string) bool {
 		return !found
 	})
 	return found
+}
+
+// ── 文档与页面生命周期 ──────────────────────────────────────────────────────
+
+// applyUpdateDocument 替换文档级元信息（标题、描述、外部设计引用）。
+func applyUpdateDocument(doc *document.Document, op Op) error {
+	if op.Meta == nil {
+		return errors.New("update_document requires meta")
+	}
+	meta := op.Meta.Clone()
+	meta.Title = strings.TrimSpace(meta.Title)
+	if meta.Title == "" {
+		return errors.New("update_document requires a non-empty meta.title")
+	}
+	for i, ref := range meta.DesignRefs {
+		ref = strings.TrimSpace(ref)
+		if ref == "" {
+			return fmt.Errorf("update_document: design_refs[%d] is empty", i)
+		}
+		meta.DesignRefs[i] = ref
+	}
+	doc.Meta = meta
+	return nil
+}
+
+// applyAddPage 新增一张空白页面：新页的根容器铺满视口。
+func applyAddPage(doc *document.Document, op Op) error {
+	if op.Page == nil {
+		return errors.New("add_page requires page")
+	}
+	name := strings.TrimSpace(op.Page.Name)
+	if name == "" {
+		return errors.New("add_page requires page.name")
+	}
+	if _, exists := doc.FindPage(name); exists {
+		return fmt.Errorf("duplicate page name %q", name)
+	}
+	id := strings.TrimSpace(op.Page.ID)
+	if id != "" {
+		if _, exists := doc.FindPage(id); exists {
+			return fmt.Errorf("duplicate page id %q", id)
+		}
+	} else {
+		id = doc.NextPageID()
+	}
+
+	viewport := document.Viewport{W: 1280, H: 800}
+	if op.Page.Viewport != nil {
+		viewport = *op.Page.Viewport
+	}
+	if viewport.W <= 0 || viewport.H <= 0 {
+		return fmt.Errorf("add_page: viewport must be positive, got %gx%g", viewport.W, viewport.H)
+	}
+	kind := op.Page.RootKind
+	if kind == "" {
+		kind = document.KindContainer
+	}
+	if !kind.Valid() {
+		return fmt.Errorf("add_page: invalid root_kind %q", kind)
+	}
+	layout := &document.Layout{Mode: document.LayoutFree}
+	if op.Page.RootLayout != nil {
+		if !op.Page.RootLayout.Mode.Valid() {
+			return fmt.Errorf("add_page: invalid root_layout mode %q", op.Page.RootLayout.Mode)
+		}
+		layout = op.Page.RootLayout.Clone()
+	}
+
+	doc.Pages = append(doc.Pages, document.Page{
+		ID:       id,
+		Name:     name,
+		Viewport: viewport,
+		Root: &document.Node{
+			ID:     doc.NextNodeID(),
+			Name:   name + "_root",
+			Kind:   kind,
+			Rect:   document.Rect{W: viewport.W, H: viewport.H},
+			Layout: layout,
+		},
+	})
+	return nil
+}
+
+// applyRenamePage 修改页面语义名。
+func applyRenamePage(doc *document.Document, op Op) error {
+	page, err := mustPage(doc, op.PageID)
+	if err != nil {
+		return err
+	}
+	name := strings.TrimSpace(op.Name)
+	if name == "" {
+		return errors.New("rename_page requires name")
+	}
+	if existing, ok := doc.FindPage(name); ok && existing.ID != page.ID {
+		return fmt.Errorf("duplicate page name %q", name)
+	}
+	page.Name = name
+	return nil
+}
+
+// applyDeletePage 删除一张页面；文档至少保留一页。
+func applyDeletePage(doc *document.Document, op Op) error {
+	page, err := mustPage(doc, op.PageID)
+	if err != nil {
+		return err
+	}
+	if len(doc.Pages) <= 1 {
+		return errors.New("delete_page: a document needs at least one page")
+	}
+	kept := make([]document.Page, 0, len(doc.Pages)-1)
+	for i := range doc.Pages {
+		if doc.Pages[i].ID == page.ID {
+			continue
+		}
+		kept = append(kept, doc.Pages[i])
+	}
+	doc.Pages = kept
+
+	// 一并清掉指向这一页的批注，避免悬空目标。
+	anns := make([]document.Annotation, 0, len(doc.Annotations))
+	for _, a := range doc.Annotations {
+		if a.Target.PageID == page.ID && a.Target.NodeID == "" {
+			continue
+		}
+		anns = append(anns, a)
+	}
+	doc.Annotations = anns
+	return nil
+}
+
+// applySetViewport 修改页面视口尺寸（不改动根容器已声明的 rect）。
+func applySetViewport(doc *document.Document, op Op) error {
+	if op.Viewport == nil {
+		return errors.New("set_viewport requires viewport")
+	}
+	if op.Viewport.W <= 0 || op.Viewport.H <= 0 {
+		return fmt.Errorf("set_viewport: viewport must be positive, got %gx%g",
+			op.Viewport.W, op.Viewport.H)
+	}
+	page, err := mustPage(doc, op.PageID)
+	if err != nil {
+		return err
+	}
+	page.Viewport = *op.Viewport
+	return nil
+}
+
+// applyUpdateLayout 修改页面根或任意容器的 layout。
+//
+// NodeID 为空时目标是页面根（这正是智能体"把这一页改成两栏"的最短写法）。
+func applyUpdateLayout(doc *document.Document, op Op) error {
+	if op.Layout == nil {
+		return errors.New("update_layout requires layout")
+	}
+	if !op.Layout.Mode.Valid() {
+		return fmt.Errorf("update_layout: invalid layout mode %q", op.Layout.Mode)
+	}
+	if !document.ValidAlign(op.Layout.Align) {
+		return fmt.Errorf("update_layout: invalid align %q", op.Layout.Align)
+	}
+	if !document.ValidJustify(op.Layout.Justify) {
+		return fmt.Errorf("update_layout: invalid justify %q", op.Layout.Justify)
+	}
+	if op.Layout.Gap < 0 || op.Layout.Padding < 0 {
+		return errors.New("update_layout: gap and padding must not be negative")
+	}
+	page, err := mustPage(doc, op.PageID)
+	if err != nil {
+		return err
+	}
+	target := page.Root
+	if op.NodeID != "" {
+		found, ok := page.FindNode(op.NodeID)
+		if !ok {
+			return fmt.Errorf("unknown node %q in page %q", op.NodeID, page.ID)
+		}
+		target = found
+	}
+	if target == nil {
+		return fmt.Errorf("page %q has no root node", page.ID)
+	}
+	target.Layout = op.Layout.Clone()
+	return nil
+}
+
+// mustPage 按 ID 或名称定位页面，未找到时给出明确错误。
+func mustPage(doc *document.Document, idOrName string) (*document.Page, error) {
+	if idOrName == "" {
+		return nil, errors.New("page_id is required")
+	}
+	page, ok := doc.FindPage(idOrName)
+	if !ok {
+		return nil, fmt.Errorf("unknown page %q", idOrName)
+	}
+	return page, nil
 }

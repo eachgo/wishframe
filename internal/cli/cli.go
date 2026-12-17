@@ -62,6 +62,9 @@ const usage = `wf — 愿型（Wishframe）命令行工具
   patch --summary "<msg>" [--ops '<json>' | --ops-file <path>]
                                         提交一批事务（省略 ops 时从 stdin 读 JSON 数组）
   save [--path <path>]                  保存当前文档
+  schema                               输出协议自描述（离线，写 patch 前先读）
+  new <path> [--title|--page|--viewport|--layout]
+                                       离线创建一份干净原型
   mcp                                  以 stdio MCP 服务器运行（供 Claude Desktop 等客户端接入）
   pack <src.json> <dst.wfp>            把单文件 JSON 打成 ZIP 归档（.wfp / .wishframe）
   unpack <src.wishframe> <dst.json>    把 ZIP 归档拆回单文件 JSON
@@ -223,16 +226,25 @@ type app struct {
 var knownCommands = map[string]bool{
 	"ping": true, "summary": true, "tree": true,
 	"inspect": true, "diff": true, "patch": true, "save": true, "mcp": true,
-	"pack": true, "unpack": true,
+	"pack": true, "unpack": true, "new": true, "schema": true,
 }
 
 func (a *app) run() error {
 	if !knownCommands[a.opts.cmd] {
-		return usagef("未知子命令 %q（可用：ping summary tree inspect diff patch save）", a.opts.cmd)
+		return usagef("未知子命令 %q（可用：ping summary tree inspect diff patch save schema new mcp pack unpack）", a.opts.cmd)
 	}
 
-	// pack / unpack 是纯文件操作，不需要 GUI 也不需要 --file。
+	// 子命令自己的 --help/-h 先处理：连 Bridge、查 --file 之前就该能看用法。
+	if wantsHelp(a.opts.rest) {
+		return a.printCommandHelp(a.opts.cmd)
+	}
+
+	// 以下都是纯离线操作：不需要 GUI，也不需要 --file。
 	switch a.opts.cmd {
+	case "schema":
+		return a.runSchema()
+	case "new":
+		return a.runNew()
 	case "pack", "unpack":
 		return a.runPack()
 	}
@@ -264,7 +276,7 @@ func (a *app) run() error {
 	case "mcp":
 		return a.runMCP(sess)
 	default:
-		return usagef("未知子命令 %q（可用：ping summary tree inspect diff patch save）", a.opts.cmd)
+		return usagef("未知子命令 %q（可用：ping summary tree inspect diff patch save schema new mcp pack unpack）", a.opts.cmd)
 	}
 }
 
@@ -391,7 +403,7 @@ func (a *app) runSummary(sess *session) error {
 func (a *app) runTree(sess *session) error {
 	fs := a.flagSet("tree")
 	page := fs.String("page", "", "页面 ID 或语义名")
-	if err := fs.Parse(a.opts.rest); err != nil {
+	if err := parseFlags(fs, a.opts.rest); err != nil {
 		return usagef("tree: %v", err)
 	}
 	var out document.TreeNode
@@ -404,7 +416,7 @@ func (a *app) runTree(sess *session) error {
 func (a *app) runInspect(sess *session) error {
 	fs := a.flagSet("inspect")
 	page := fs.String("page", "", "页面 ID 或语义名")
-	if err := fs.Parse(a.opts.rest); err != nil {
+	if err := parseFlags(fs, a.opts.rest); err != nil {
 		return usagef("inspect: %v", err)
 	}
 	if fs.NArg() != 1 {
@@ -421,7 +433,7 @@ func (a *app) runInspect(sess *session) error {
 func (a *app) runDiff(sess *session) error {
 	fs := a.flagSet("diff")
 	since := fs.Int64("since", -1, "起始修订号（必填）")
-	if err := fs.Parse(a.opts.rest); err != nil {
+	if err := parseFlags(fs, a.opts.rest); err != nil {
 		return usagef("diff: %v", err)
 	}
 	if *since < 0 {
@@ -439,7 +451,7 @@ func (a *app) runPatch(sess *session) error {
 	summary := fs.String("summary", "", "事务摘要（显示在 GUI 撤销历史里）")
 	opsJSON := fs.String("ops", "", "事务 JSON 数组")
 	opsFile := fs.String("ops-file", "", "包含事务 JSON 的文件（- 表示 stdin）")
-	if err := fs.Parse(a.opts.rest); err != nil {
+	if err := parseFlags(fs, a.opts.rest); err != nil {
 		return usagef("patch: %v", err)
 	}
 	if strings.TrimSpace(*summary) == "" {
@@ -478,7 +490,7 @@ func (a *app) runPatch(sess *session) error {
 func (a *app) runSave(sess *session) error {
 	fs := a.flagSet("save")
 	path := fs.String("path", "", "保存到指定路径（默认写回当前文件）")
-	if err := fs.Parse(a.opts.rest); err != nil {
+	if err := parseFlags(fs, a.opts.rest); err != nil {
 		return usagef("save: %v", err)
 	}
 	var out bridge.SaveResult
@@ -592,7 +604,7 @@ type packResult struct {
 // runPack 在单文件 JSON 与 ZIP 归档之间无损互转。
 func (a *app) runPack() error {
 	fs := a.flagSet(a.opts.cmd)
-	if err := fs.Parse(a.opts.rest); err != nil {
+	if err := parseFlags(fs, a.opts.rest); err != nil {
 		return usagef("%s: %v", a.opts.cmd, err)
 	}
 	if fs.NArg() != 2 {

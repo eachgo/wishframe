@@ -95,14 +95,24 @@ GUI 与 CLI 共用一套 JSON-RPC 2.0 方法与同一份命令总线：智能体
 | `wf diff --since <rev>` | 增量变更 | 人类自 `rev` 以来的移动/缩放/改名/增删/批注变化 |
 | `wf patch --summary "<msg>"` | 提交事务 | `--ops '<json>'`、`--ops-file <path>` 或 stdin 的 JSON 数组 |
 | `wf save [--path <p>]` | 落盘 | 写回当前文件或指定路径 |
+| `wf schema` | **离线自描述** | 全部 kind 与 props（键/类型/枚举）、坐标空间约定、批注分类、placement 字段、全部原语与字段形状 |
+| `wf new <path>` | **离线新建** | `--title`、`--page`、`--viewport WxH`、`--layout free\|column\|row\|grid`；按后缀写 JSON 或 `.wfp` 归档 |
 
 全局选项：`--file <path>`（无头模式必需）、`--bridge <discovery.json>`、`--headless`。
+每个子命令都支持 `wf <cmd> --help`：**在连接 Bridge、检查 `--file` 之前**就打印用法并退出 0，
+所以离线也能查。子命令的 flag 可以写在位置参数之后（`wf inspect settings_title --page p_settings`），
+`--ops-file -` 从 stdin 读，`--ops-file` 同时接受顶层数组与 `{"ops":[…]}`。
 
 ### 写入原语（`tx.apply`）
 
-`add_node`、`move_resize`、`rename`、`update_props`、`reparent`、`delete_node`、`set_state`、
-`add_annotation`、`resolve_annotation`。整批要么全部生效，要么完全回滚——被拒绝的事务连
-一个字节都不会写进磁盘。
+节点：`add_node`、`move_resize`、`rename`、`update_props`、`reparent`、`delete_node`。
+状态与批注：`set_state`、`add_annotation`、`resolve_annotation`。
+文档与页面生命周期：`update_document`（meta）、`add_page`、`rename_page`、`delete_page`
+（至少保留 1 页）、`set_viewport`、`update_layout`（页面根或任意容器）。
+
+整批要么全部生效，要么完全回滚——被拒绝的事务连一个字节都不会写进磁盘。
+`props` 里的**未知字段会被拒绝**（不再静默丢弃），错误信息会列出该 kind 的合法字段；
+权威清单永远以 `wf schema` 为准。
 
 ```bash
 # 智能体在画布上搭一行操作按钮，人类随即在 GUI 里看到并可以直接拖拽微调

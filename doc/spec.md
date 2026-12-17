@@ -264,11 +264,26 @@ annotations.json      {annotations[]}
 - `add_node`：在指定父容器下创建语义部件（指定 `name`、`kind`、`rect`、`props`）。
 - `move_resize`：调整部件几何位置或尺寸。
 - `rename`：修改部件语义名。
-- `update_props`：更新控件文案、列表项、表格列头或布局参数。
+- `update_props`：更新控件属性、布局参数或定位（`placement` / `clear_placement`）。
 - `reparent`：调整部件在层级树中的归属与顺序。
 - `delete_node`：删除部件及其子树。
 - `set_state`：创建、切换或修改动态面板状态。
 - `add_annotation` / `resolve_annotation`：由智能体写入疑问/实现说明，或标记人类批注已落实。
+- `update_document`：替换文档元信息（`meta.title` / `description` / `design_refs`）。
+- `add_page`：新增页面（`id` / `name` / `viewport` / `root_kind` / `root_layout`），根容器铺满视口。
+- `rename_page` / `delete_page`：页面改名与删除（文档至少保留 1 页，页面级批注一并清理）。
+- `set_viewport`：修改页面视口（不改动根容器已声明的 `rect`）。
+- `update_layout`：修改页面根（省略 `node_id`）或任意容器的 `layout`。
+
+约定：
+
+- **属性强类型且严格**：`props` 里出现 schema 之外的键时整批拒绝（不再静默丢弃），
+  错误信息列出该 `kind` 的合法字段；权威清单由 `wf schema` 输出。
+- **坐标空间**：`rect` 一律是父容器坐标系里的绝对像素（页面根以页面左上角为原点）。
+  `free` 容器里它就是最终位置；`row`/`column`/`grid` 里它是尺寸基数与兜底坐标，
+  最终位置由布局求解器算出，见 `page.tree` / `node.inspect` 的 `computed_rect`。
+- `page.tree` 的每个节点同时给出 `computed_rect`（与声明不同时）与 `layout_mode`，
+  智能体一次读取即可确认实际落位。
 
 ## 7. 典型人机协作工作流
 

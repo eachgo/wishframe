@@ -11,6 +11,7 @@ import (
 const (
 	NodeIDPrefix       = "n_"
 	AnnotationIDPrefix = "a_"
+	PageIDPrefix       = "p_"
 )
 
 // ErrNilDocument 由需要文档非空的辅助函数返回。

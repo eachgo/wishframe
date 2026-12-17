@@ -1,0 +1,103 @@
+package cli
+
+import "fmt"
+
+// 每个子命令的专属用法。`wf <cmd> --help` 在连接 Bridge、检查 --file 之前
+// 就打印它并退出 0——离线也该能查用法。
+
+var commandUsage = map[string]string{
+	"ping": `wf ping — 探活在线 GUI
+
+用法: wf ping
+
+输出: {"pid":…,"revision":…,"file_path":…,"version":…}
+需要正在运行的 wishframe GUI（读 --bridge 或当前目录的 .wf-bridge.json）。
+`,
+	"summary": `wf summary — 文档概览
+
+用法: wf summary
+
+输出: revision、页面清单与视口、节点/批注总数、未解决批注数、design_refs。
+`,
+	"tree": `wf tree — 页面语义树
+
+用法: wf tree [--page <id|name>]
+
+每个节点带 id/name/kind/rect/computed_rect（与声明不同时）/layout.mode/
+spatial_hint（派生方位）/annotation_count。
+`,
+	"inspect": `wf inspect — 单个部件详情
+
+用法: wf inspect <name-or-id> [--page <id|name>]
+
+输出完整 rect、computed_rect、父子关系、placement、props、states 与全部关联批注。
+`,
+	"diff": `wf diff — 自某修订以来的增量
+
+用法: wf diff --since <rev>
+
+输出 added_nodes / removed_nodes / changed_nodes 与批注变化。
+`,
+	"patch": `wf patch — 提交一批原子事务
+
+用法: wf patch --summary "<说明>" [--ops '<json>' | --ops-file <path|->]
+
+--ops-file 接受顶层数组 [ ... ] 或对象 {"ops":[...]}；"-" 表示从 stdin 读。
+原语清单见 wf schema（add_node / move_resize / update_props / update_layout /
+add_page / set_viewport / update_document …）。整批要么全部生效要么回滚。
+`,
+	"save": `wf save — 保存当前文档
+
+用法: wf save [--path <path>]
+
+无头模式下写回磁盘；Live 模式让在线 GUI 保存。
+`,
+	"pack": `wf pack — 单文件 JSON 打成 ZIP 归档
+
+用法: wf pack <src.json> <dst.wfp|dst.wishframe>
+`,
+	"unpack": `wf unpack — ZIP 归档拆回单文件 JSON
+
+用法: wf unpack <src.wfp|src.wishframe> <dst.json>
+`,
+	"new": `wf new — 离线创建一份干净原型
+
+用法: wf new <path> [--title T] [--page NAME] [--viewport WxH] [--layout MODE]
+
+  --title     文档标题（默认取文件名）
+  --page      首页名称，默认 main_window
+  --viewport  首页视口，默认 1280x800
+  --layout    首页根容器排布：free(默认) | column | row | grid
+
+按后缀决定形态：.wfp / .wishframe → ZIP 归档，其余 → 单文件 JSON。
+`,
+	"schema": `wf schema — 输出协议自描述（离线，无需 --file 或 GUI）
+
+用法: wf schema
+
+单行紧凑 JSON：合法 kind 与其 props（键/类型/枚举/说明）、坐标空间约定、
+layout 语义、批注分类、placement 字段、全部事务原语与字段形状。
+写 patch 之前先读它，比试错省时间。
+`,
+	"mcp": `wf mcp — 以 stdio MCP 服务器运行
+
+用法: wf mcp
+
+把同一批原语包装成 MCP 工具（wishframe_ping / _summary / _tree / _inspect /
+_diff / _patch / _save），供 Claude Desktop 等客户端接入。stdout 只写协议帧。
+`,
+}
+
+// usageFor 返回子命令的用法；未收录时退回全局用法。
+func usageFor(cmd string) string {
+	if text, ok := commandUsage[cmd]; ok {
+		return text
+	}
+	return usage
+}
+
+// printCommandHelp 打印子命令用法（退出码 0）。
+func (a *app) printCommandHelp(cmd string) error {
+	_, err := fmt.Fprint(a.stdout, usageFor(cmd))
+	return err
+}

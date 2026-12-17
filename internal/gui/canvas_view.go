@@ -330,11 +330,15 @@ func (a *App) openSample() {
 	a.guardUnsaved(confirmOpen, func() { a.openPathDialog(pathModeOpen) })
 }
 
-// openFile 打开一份文档并把视图调整到整页可见。
+// openFile 打开一份文档并把视图调整到整页可见，同时记入"最近打开"。
+//
+// 所有打开入口（系统对话框、最近列表、内置示例、手动路径）最后都走这里，
+// 因此命令行带路径启动与示例也会出现在最近列表里。
 func (a *App) openFile(path string) error {
 	if err := a.ctl.Open(path); err != nil {
 		return err
 	}
 	a.fitNow()
+	a.rememberRecent(path)
 	return nil
 }
