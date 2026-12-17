@@ -54,19 +54,26 @@ func (a *App) outlineRows(snap *WorkspaceSnapshot) {
 func (a *App) outlineRow(n *document.Node, depth int, snap *WorkspaceSnapshot, renaming string) {
 	indent := s.Padding(3, 4+float32(depth)*14)
 
-	// 改名态：把这一行换成输入框，回车提交、Esc 放弃。
+	// 改名态：把这一行换成输入框，回车或失焦提交、Esc 放弃。
 	if renaming == n.ID {
-		ui.Row().Style(s.Of(rowSty, indent)).Children(func() {
-			ui.TextInput(a.renameDraft).
-				OnSubmit(func() { a.commitRename(n.ID) }).
-				OnKey(func(ev ui.KeyEvent) bool {
-					if ev.Key == ui.KeyEscape {
-						a.renaming.Set("")
-						return true
-					}
-					return false
-				}).
-				AutoFocus()
+		ui.Column().Style(s.Of(sectionSty, s.Width(s.Fill))).Children(func() {
+			ui.Row().Style(s.Of(rowSty, indent)).Children(func() {
+				input := ui.TextInput(a.renameDraft)
+				focusThen(input, a.renameDraft.Peek, func() { a.commitRename(n.ID) })
+				input.
+					OnSubmit(func() { a.commitRename(n.ID) }).
+					OnKey(func(ev ui.KeyEvent) bool {
+						if ev.Key == ui.KeyEscape {
+							a.renaming.Set("")
+							a.clearFieldError(errRename)
+							return true
+						}
+						return false
+					}).
+					Label("改名 输入").
+					AutoFocus()
+			})
+			a.errorLine(errRename)
 		})
 		return
 	}
@@ -114,7 +121,7 @@ func (a *App) widgetTray() {
 
 func (a *App) addWidget(kind document.NodeKind) {
 	if _, err := a.ctl.AddWidget(kind); err != nil {
-		a.notify("插入失败：%v", err)
+		a.notify("插入失败：%s", humanError(err))
 		return
 	}
 	a.notify("已插入 %s", kind.String())

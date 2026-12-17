@@ -34,8 +34,16 @@ func (a *App) inspectorBody(snap *WorkspaceSnapshot) {
 
 	ui.Column().Style(sectionSty).Children(func() {
 		// 语义名：回车提交，重名会原地报错且文档不变。
-		a.field("名称 name", func() {
-			ui.TextInput(a.nameDraft).OnSubmit(a.commitName).Label("部件名称").Style(s.Of(s.Width(s.Fill)))
+		a.fieldKey("名称 name", errName, func() {
+			ui.TextInput(a.nameDraft).
+				OnSubmit(a.commitName).
+				OnFocus(func(focused bool) {
+					if !focused {
+						a.commitName()
+					}
+				}).
+				Label("部件名称").
+				Style(s.Of(s.Width(s.Fill)))
 		})
 		ui.Text("类型 kind：" + KindLabel(n.Kind) + " (" + n.Kind.String() + ")").Style(paneMutedSty)
 
@@ -76,16 +84,44 @@ func (a *App) field(label string, control func()) {
 	})
 }
 
-// numField 渲染一个 x/y/w/h 数值输入，回车时一次性提交整个几何。
+// fieldKey 是同上的带内联错误版本：错误键为空时不显示任何提示。
+func (a *App) fieldKey(label, errKey string, control func()) {
+	ui.Column().Style(s.Of(fieldSty, s.Width(s.Fill))).Children(func() {
+		ui.Text(label).Style(paneMutedSty)
+		control()
+		if errKey != "" {
+			a.errorLine(errKey)
+		}
+	})
+}
+
+// numField 渲染一个 x/y/w/h 数值输入，回车或失焦时一次性提交整个几何。
 func (a *App) numField(label string, idx int) {
-	a.smallField(label, a.geoDrafts[idx], a.commitGeometry)
+	keys := [4]string{errX, errY, errW, errH}
+	a.smallFieldKey(label, keys[idx], a.geoDrafts[idx], a.commitGeometry)
 }
 
 // smallField 渲染一个"标签在上、窄输入框在下"的等宽表单项（几何、gap、padding 共用）。
 func (a *App) smallField(label string, sig *ui.Signal[string], onSubmit func()) {
+	a.smallFieldKey(label, "", sig, onSubmit)
+}
+
+// smallFieldKey 带内联错误与失焦提交的窄输入框（C-104）。
+func (a *App) smallFieldKey(label, errKey string, sig *ui.Signal[string], onSubmit func()) {
 	ui.Column().Style(s.Of(fieldSty, s.Grow(1), s.MinWidth(0))).Children(func() {
 		ui.Text(label).Style(paneMutedSty)
-		ui.TextInput(sig).OnSubmit(onSubmit).Style(s.Of(s.Width(s.Fill)))
+		ui.TextInput(sig).
+			OnSubmit(onSubmit).
+			OnFocus(func(focused bool) {
+				if !focused {
+					onSubmit()
+				}
+			}).
+			Label(label + " 输入").
+			Style(s.Of(s.Width(s.Fill)))
+		if errKey != "" {
+			a.errorLine(errKey)
+		}
 	})
 }
 
@@ -116,8 +152,16 @@ func (a *App) propField(n *document.Node, field string) {
 	if sig == nil {
 		return
 	}
-	a.field(label, func() {
-		ui.TextInput(sig).OnSubmit(func() { a.commitProp(field) }).Style(s.Of(s.Width(s.Fill)))
+	a.fieldKey(label, propErrorKey(field), func() {
+		ui.TextInput(sig).
+			OnSubmit(func() { a.commitProp(field) }).
+			OnFocus(func(focused bool) {
+				if !focused {
+					a.commitProp(field)
+				}
+			}).
+			Label(label + " 输入").
+			Style(s.Of(s.Width(s.Fill)))
 	})
 }
 
@@ -131,17 +175,33 @@ func (a *App) numericPropField(field string) {
 	if field == propRatio {
 		label = "ratio (0–1)"
 	}
-	a.field(label, func() {
-		ui.TextInput(sig).OnSubmit(func() {
-			v, err := ParseNumber(sig.Peek())
-			if err != nil {
-				a.notify("%v", err)
+	key := propErrorKey(field)
+	commit := func() {
+		v, err := ParseNumber(sig.Peek())
+		if err != nil {
+			a.setFieldError(key, humanError(err))
+			return
+		}
+		if _, err := a.ctl.SetSelectedPropNumber(field, v); err != nil {
+			if err == ErrNoChange {
+				a.clearFieldError(key)
 				return
 			}
-			if _, err := a.ctl.SetSelectedPropNumber(field, v); err != nil {
-				a.notify("属性未更新：%v", err)
-			}
-		}).Label(label + " 数值").Style(s.Of(s.Width(s.Fill)))
+			a.setFieldError(key, humanError(err))
+			return
+		}
+		a.clearFieldError(key)
+	}
+	a.fieldKey(label, key, func() {
+		ui.TextInput(sig).
+			OnSubmit(commit).
+			OnFocus(func(focused bool) {
+				if !focused {
+					commit()
+				}
+			}).
+			Label(label + " 数值").
+			Style(s.Of(s.Width(s.Fill)))
 	})
 }
 
@@ -233,8 +293,8 @@ func (a *App) layoutSection(n *document.Node) {
 		ui.Select(a.layoutMode, layoutModeValues).Label("布局模式").OnChange(a.commitLayout)
 	})
 	ui.Row().Style(s.Of(rowSty, s.Width(s.Fill))).Children(func() {
-		a.smallField("gap", a.layoutGap, a.commitLayout)
-		a.smallField("padding", a.layoutPadding, a.commitLayout)
+		a.smallFieldKey("gap", errGap, a.layoutGap, a.commitLayout)
+		a.smallFieldKey("padding", errPadding, a.layoutPadding, a.commitLayout)
 	})
 	a.field("align（跨轴对齐）", func() {
 		ui.Select(a.layoutAlign, layoutAlignValues).Label("跨轴对齐").OnChange(a.commitLayout)
@@ -253,14 +313,16 @@ func (a *App) commitLayout() {
 	}
 	gap, err := ParseNumber(a.layoutGap.Peek())
 	if err != nil {
-		a.notify("gap 无效：%v", err)
+		a.setFieldError(errGap, humanError(err))
 		return
 	}
+	a.clearFieldError(errGap)
 	pad, err := ParseNumber(a.layoutPadding.Peek())
 	if err != nil {
-		a.notify("padding 无效：%v", err)
+		a.setFieldError(errPadding, humanError(err))
 		return
 	}
+	a.clearFieldError(errPadding)
 	// 从原布局克隆再覆盖界面上的六个字段：justify / clip 等没被改动的
 	// 字段因此不会因为改 gap 被抹掉。
 	layout := snap.SelectedNode.Layout.Clone()
@@ -273,9 +335,21 @@ func (a *App) commitLayout() {
 	layout.Align = a.layoutAlign.Peek()
 	layout.Justify = a.layoutJustify.Peek()
 	layout.Clip = a.layoutClip.Peek()
-	if _, err := a.ctl.SetNodeLayout(snap.Selected, layout); err != nil && err != ErrNoChange {
-		a.notify("布局未更新：%v", err)
+	// start 是默认值，写回空串，别让"打开布局面板"本身把 JSON 撑胖。
+	if layout.Align == document.AlignStart {
+		layout.Align = ""
 	}
+	if layout.Justify == document.JustifyStart {
+		layout.Justify = ""
+	}
+	if _, err := a.ctl.SetNodeLayout(snap.Selected, layout); err != nil {
+		if err == ErrNoChange {
+			return
+		}
+		a.setFieldError(errLayout, humanError(err))
+		return
+	}
+	a.clearFieldError(errLayout)
 }
 
 // ── 动态状态 ────────────────────────────────────────────────────────────────
@@ -321,14 +395,14 @@ func (a *App) stateRow(snap *WorkspaceSnapshot, n *document.Node, st document.No
 			Style(s.Of(s.Padding(4, 2), s.FontSize(11))).
 			OnClick(func() {
 				if _, err := a.ctl.SetActiveState(snap.PageID, n.ID, st.Name); err != nil && err != ErrNoChange {
-					a.notify("切换状态失败：%v", err)
+					a.notify("切换状态失败：%s", humanError(err))
 				}
 			})
 		ui.Button("删除").
 			Style(s.Of(s.Padding(4, 2), s.FontSize(11))).
 			OnClick(func() {
 				if _, err := a.ctl.DeleteState(snap.PageID, n.ID, st.Name); err != nil {
-					a.notify("删除状态失败：%v", err)
+					a.notify("删除状态失败：%s", humanError(err))
 					return
 				}
 				a.notify("已删除状态 %s", st.Name)
@@ -354,7 +428,7 @@ func (a *App) commitState() {
 		Visible: a.resolveVisibleIDs(snap.SelectedNode, a.stateVisible.Peek()),
 	}
 	if _, err := a.ctl.UpsertState(snap.PageID, snap.SelectedNode.ID, state, true); err != nil {
-		a.notify("状态未保存：%v", err)
+		a.notify("状态未保存：%s", humanError(err))
 		return
 	}
 	a.stateName.Set("")

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -146,6 +147,10 @@ func (c *Controller) mutateSelectedProps(mutate func(*document.NodeProps) error,
 	if err := mutate(props); err != nil {
 		return command.Event{}, err
 	}
+	// 值没变就不产生事务：失焦自动提交（C-104）因此不会堆积空 Undo 记录。
+	if propsEqual(node.Props, props) {
+		return command.Event{}, ErrNoChange
+	}
 	name := node.Name
 	return c.apply(command.Transaction{
 		Author:  document.AuthorHuman,
@@ -157,6 +162,18 @@ func (c *Controller) mutateSelectedProps(mutate func(*document.NodeProps) error,
 			Props:  props,
 		}},
 	})
+}
+
+// propsEqual 比较两份属性是否等价（nil 与空结构等价）。
+func propsEqual(a, b *document.NodeProps) bool {
+	na, nb := a, b
+	if na == nil {
+		na = &document.NodeProps{}
+	}
+	if nb == nil {
+		nb = &document.NodeProps{}
+	}
+	return reflect.DeepEqual(*na, *nb)
 }
 
 // PropTextValue 返回部件某个文本 prop 的当前值，供检查器回填输入框。

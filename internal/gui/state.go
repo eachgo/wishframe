@@ -1289,8 +1289,25 @@ func validateVisible(n *document.Node, state document.NodeState) error {
 // sameLayout 比较两套排布参数是否等价（nil 与空 mode 都视为 free）。
 func sameLayout(a, b *document.Layout) bool {
 	na, nb := normalizeLayout(a), normalizeLayout(b)
+	// 空串与显式的 start 是同一个意思：界面上的下拉永远给出 "start"，
+	// 不能因此把"没改过"的布局判成改动。
 	return na.Mode == nb.Mode && na.Gap == nb.Gap && na.Padding == nb.Padding &&
-		na.Align == nb.Align && na.Justify == nb.Justify && na.Clip == nb.Clip
+		alignOrStart(na.Align) == alignOrStart(nb.Align) &&
+		justifyOrStart(na.Justify) == justifyOrStart(nb.Justify) && na.Clip == nb.Clip
+}
+
+func alignOrStart(v string) string {
+	if v == "" {
+		return document.AlignStart
+	}
+	return v
+}
+
+func justifyOrStart(v string) string {
+	if v == "" {
+		return document.JustifyStart
+	}
+	return v
 }
 
 // normalizeLayout 把 nil / 空 mode 归一到 free，便于比较。

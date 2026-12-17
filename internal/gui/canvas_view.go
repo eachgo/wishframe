@@ -115,7 +115,7 @@ func (a *App) onCanvasPointer(ev ui.PointerEvent) {
 			shown := snap.RectOf(n)
 			if h := HitTestHandle(shown, cx, cy, z); h != HandleNone {
 				if err := a.ctl.BeginResizeAt(n.ID, h, cx, cy, shown); err != nil {
-					a.notify("开始缩放失败：%v", err)
+					a.notify("开始缩放失败：%s", humanError(err))
 				}
 				return
 			}
@@ -131,7 +131,7 @@ func (a *App) onCanvasPointer(ev ui.PointerEvent) {
 			if err == ErrAutoLayout {
 				a.notify("该部件由容器的自动布局排布，改容器布局或在检查器里调尺寸")
 			} else {
-				a.notify("开始拖动失败：%v", err)
+				a.notify("开始拖动失败：%s", humanError(err))
 			}
 		}
 
@@ -153,7 +153,7 @@ func (a *App) onCanvasPointer(ev ui.PointerEvent) {
 			err = a.ctl.UpdateResize(cx, cy)
 		}
 		if err != nil {
-			a.notify("%v", err)
+			a.notify("%s", humanError(err))
 		}
 
 	case ui.PointerRelease:
@@ -170,7 +170,7 @@ func (a *App) onCanvasPointer(ev ui.PointerEvent) {
 			_, err = a.ctl.CommitResize()
 		}
 		if err != nil && err != ErrNoChange {
-			a.notify("%v", err)
+			a.notify("%s", humanError(err))
 		}
 
 	case ui.PointerCancel:

@@ -226,6 +226,11 @@ type App struct {
 	// OnClose，把确认框又弹一遍。
 	closeAllowed bool
 
+	// fieldErrs 是检查器各字段的内联错误（键见 fieldError* 常量）。
+	// 每个键一个信号，改值即刷新那一行提示，不必重建整个检查器。
+	fieldErrs  map[string]*ui.Signal[string]
+	lastChosen string // 上一次的选中节点，用于切选中时清空报错
+
 	// 画布右键钉批注的对话框
 	pinOpen   *ui.Signal[bool]
 	pinTarget *ui.Signal[string]
@@ -320,7 +325,7 @@ func NewAppWithLoad(file string) *App {
 	}
 	if err := a.ctl.Open(file); err != nil {
 		// Open 失败不改动任何状态，所以这里仍然是一份干净的空白文档。
-		a.notify("打开 %s 失败，已从空白文档启动：%v", file, err)
+		a.notify("打开 %s 失败，已从空白文档启动：%s", file, humanError(err))
 	}
 	return a
 }
@@ -364,6 +369,12 @@ func NewAppWithController(c *Controller) *App {
 		pinKind:         ui.NewSignal(string(document.AnnotationIntent)),
 		pinBody:         ui.NewSignal(""),
 		bridgeInfo:      ui.NewSignal(BridgeInfo{}),
+	}
+	a.fieldErrs = make(map[string]*ui.Signal[string])
+	for _, key := range []string{
+		errName, errX, errY, errW, errH, errGap, errPadding, errLayout, errRename,
+	} {
+		a.fieldErrs[key] = ui.NewSignal("")
 	}
 	for _, f := range []string{
 		propLabel, propText, propPlaceholder, propItems, propColumns,
@@ -467,16 +478,20 @@ func (a *App) refresh() {
 		a.pageChoice.Set(snap.PageName)
 	}
 	// 页面动态状态：只有定义了状态才让下拉框有意义。
-	pageState := ""
+	pageState := stateNoneValue
 	if snap.Page != nil && len(snap.Page.States) > 0 {
 		// 真实态：没有激活状态时显示"默认（无状态）"，不拿 States[0] 顶替（U-202）。
-		pageState = snap.Page.ActiveState
-		if pageState == "" {
-			pageState = stateNoneValue
+		if snap.Page.ActiveState != "" {
+			pageState = snap.Page.ActiveState
 		}
 	}
 	a.pageStateChoice.Set(pageState)
 	a.publishBridge()
+	if snap.Selected != a.lastChosen {
+		// 换选中部件时不该继续显示上一个部件的报错。
+		a.clearFieldErrors()
+		a.lastChosen = snap.Selected
+	}
 	if n := snap.SelectedNode; n != nil {
 		a.nameDraft.Set(n.Name)
 		a.geoDrafts[0].Set(FormatNumber(n.Rect.X))
@@ -559,16 +574,17 @@ func (a *App) toolbar() {
 		ui.Text("页面").Style(paneMutedSty)
 		ui.Select(a.pageChoice, a.pageNames).OnChange(a.switchPage)
 
-		// 页面级动态状态：只有当前页定义了 States 时才出现。
-		ui.Show(func() bool {
-			snap := a.snap.Get()
-			return snap != nil && snap.Page != nil && len(snap.Page.States) > 0
-		}, func() {
-			ui.Text("状态").Style(paneMutedSty)
-			ui.SelectNamed(a.pageStateChoice, a.pageStateNames, pageStateLabel).
-				Label("页面状态").
-				OnChange(a.switchPageState)
-		})
+		// 页面级动态状态：没有状态时禁用并显示"默认（无状态）"，但不整块消失，
+		// 否则切页时右侧控件会横向跳动（C-105）。
+		ui.Text("状态").Style(paneMutedSty)
+		ui.SelectNamed(a.pageStateChoice, a.pageStateNames, pageStateLabel).
+			Label("页面状态").
+			Disabled(func() bool {
+				snap := a.snap.Get()
+				return snap == nil || snap.Page == nil || len(snap.Page.States) == 0
+			}).
+			Style(s.Of(s.Width(118))).
+			OnChange(a.switchPageState)
 
 		ui.Divider()
 
@@ -773,7 +789,7 @@ func (a *App) switchPageState() {
 		name = "" // 回到默认：清空激活态
 	}
 	if _, err := a.ctl.SetActiveState(a.ctl.PageID(), "", name); err != nil && err != ErrNoChange {
-		a.notify("切换状态失败：%v", err)
+		a.notify("切换状态失败：%s", humanError(err))
 	}
 }
 
@@ -786,7 +802,7 @@ func (a *App) switchPage() {
 	for i := range snap.Doc.Pages {
 		if snap.Doc.Pages[i].Name == name || snap.Doc.Pages[i].ID == name {
 			if err := a.ctl.SetPage(snap.Doc.Pages[i].ID); err != nil {
-				a.notify("%v", err)
+				a.notify("%s", humanError(err))
 				return
 			}
 			// 新页的视口/尺寸完全不同：适应窗口，避免内容落在视口外（N-101）。
@@ -798,7 +814,7 @@ func (a *App) switchPage() {
 
 func (a *App) undo() {
 	if _, err := a.ctl.Undo(); err != nil {
-		a.notify("无可撤销：%v", err)
+		a.notify("无可撤销：%s", humanError(err))
 		return
 	}
 	a.notify("已撤销")
@@ -806,7 +822,7 @@ func (a *App) undo() {
 
 func (a *App) redo() {
 	if _, err := a.ctl.Redo(); err != nil {
-		a.notify("无可重做：%v", err)
+		a.notify("无可重做：%s", humanError(err))
 		return
 	}
 	a.notify("已重做")
@@ -818,7 +834,7 @@ func (a *App) save() {
 			a.openPathDialog(pathModeSave)
 			return
 		}
-		a.notify("保存失败：%v", err)
+		a.notify("保存失败：%s", humanError(err))
 		return
 	}
 	a.notify("已保存到 %s", a.ctl.Path())
@@ -841,7 +857,7 @@ func (a *App) commitPathDialog() {
 	if a.pathMode.Peek() == pathModeOpen {
 		// 打开失败时直接收手：文档、视图变换都不许被这次失败改写（P-103）。
 		if err := a.ctl.Open(path); err != nil {
-			a.notify("打开失败：%v", err)
+			a.notify("打开失败：%s", humanError(err))
 			return
 		}
 		a.fitNow()
@@ -859,7 +875,7 @@ func (a *App) commitPathDialog() {
 		return
 	}
 	if err := a.ctl.SaveAs(path); err != nil {
-		a.notify("保存失败：%v", err)
+		a.notify("保存失败：%s", humanError(err))
 		return
 	}
 	a.pathOpen.Set(false)
@@ -890,17 +906,23 @@ func (a *App) startRename(nodeID string) {
 
 func (a *App) commitRename(nodeID string) {
 	name := a.renameDraft.Peek()
-	a.renaming.Set("")
 	if _, err := a.ctl.RenameNode(nodeID, name); err != nil {
-		if err != ErrNoChange {
-			a.notify("改名失败：%v", err)
+		if err == ErrNoChange {
+			a.renaming.Set("")
+			a.clearFieldError(errRename)
+			return
 		}
+		// 失败时留在改名态，用户能直接改回一个合法名字（U-104）。
+		a.setFieldError(errRename, humanError(err))
+		return
 	}
+	a.renaming.Set("")
+	a.clearFieldError(errRename)
 }
 
 func (a *App) deleteSelected() {
 	if _, err := a.ctl.DeleteSelected(); err != nil {
-		a.notify("删除失败：%v", err)
+		a.notify("删除失败：%s", humanError(err))
 		return
 	}
 	a.notify("已删除部件")
@@ -908,31 +930,53 @@ func (a *App) deleteSelected() {
 
 func (a *App) commitName() {
 	if _, err := a.ctl.RenameSelected(a.nameDraft.Peek()); err != nil {
-		if err != ErrNoChange {
-			a.notify("改名失败：%v", err)
+		if err == ErrNoChange {
+			a.clearFieldError(errName)
+			return
 		}
+		// 校验失败：保留草稿，把中文原因贴在字段下面（U-103）。
+		a.setFieldError(errName, humanError(err))
 		return
 	}
+	a.clearFieldError(errName)
 	a.notify("已改名")
 }
 
 func (a *App) commitGeometry() {
-	var rect document.Rect
-	vals := make([]float64, 4)
+	keys := [4]string{errX, errY, errW, errH}
+	var vals [4]float64
+	bad := false
 	for i, sig := range a.geoDrafts {
 		v, err := ParseNumber(sig.Peek())
 		if err != nil {
-			a.notify("%v", err)
-			return
+			a.setFieldError(keys[i], humanError(err))
+			bad = true
+			continue
 		}
+		a.clearFieldError(keys[i])
 		vals[i] = v
 	}
-	rect = document.Rect{X: vals[0], Y: vals[1], W: vals[2], H: vals[3]}
-	if _, err := a.ctl.UpdateSelectedGeometry(rect); err != nil {
-		if err != ErrNoChange {
-			a.notify("几何未更新：%v", err)
-		}
+	if bad {
+		// 有任何一格不是数字就整体不提交，但保留用户已经输入的内容。
+		return
 	}
+
+	rect := document.Rect{X: vals[0], Y: vals[1], W: vals[2], H: vals[3]}
+	if _, err := a.ctl.UpdateSelectedGeometry(rect); err != nil {
+		if err == ErrNoChange {
+			return
+		}
+		a.setFieldError(errW, humanError(err))
+		return
+	}
+	// 提交成功后按夹紧后的真实值回填，避免输入框与画布显示不一致。
+	if n, ok := a.ctl.SelectedNode(); ok {
+		a.geoDrafts[0].Set(FormatNumber(n.Rect.X))
+		a.geoDrafts[1].Set(FormatNumber(n.Rect.Y))
+		a.geoDrafts[2].Set(FormatNumber(n.Rect.W))
+		a.geoDrafts[3].Set(FormatNumber(n.Rect.H))
+	}
+	a.clearFieldErrors()
 }
 
 func (a *App) commitProp(field string) {
@@ -940,14 +984,21 @@ func (a *App) commitProp(field string) {
 	if sig == nil {
 		return
 	}
+	key := propErrorKey(field)
 	if _, err := a.ctl.SetSelectedPropText(field, sig.Peek()); err != nil {
-		a.notify("属性未更新：%v", err)
+		if err == ErrNoChange {
+			a.clearFieldError(key)
+			return
+		}
+		a.setFieldError(key, humanError(err))
+		return
 	}
+	a.clearFieldError(key)
 }
 
 func (a *App) commitPropBool(field string, on bool) {
 	if _, err := a.ctl.SetSelectedPropBool(field, on); err != nil {
-		a.notify("属性未更新：%v", err)
+		a.notify("属性未更新：%s", humanError(err))
 	}
 }
 
@@ -957,7 +1008,7 @@ func (a *App) addAnnotationTo(nodeID string, kind, body string) {
 		return
 	}
 	if _, err := a.ctl.AddNodeAnnotation(nodeID, document.AnnotationKind(kind), body); err != nil {
-		a.notify("批注未添加：%v", err)
+		a.notify("批注未添加：%s", humanError(err))
 		return
 	}
 	a.annotBody.Set("")
@@ -967,7 +1018,7 @@ func (a *App) addAnnotationTo(nodeID string, kind, body string) {
 
 func (a *App) toggleAnnotation(id string) {
 	if _, err := a.ctl.ToggleAnnotationStatus(id); err != nil {
-		a.notify("批注状态未更新：%v", err)
+		a.notify("批注状态未更新：%s", humanError(err))
 	}
 }
 
@@ -978,7 +1029,9 @@ func (a *App) dialogs() {
 		panel.Style(s.Of(s.Padding(16), s.Gap(10), s.Direction(s.Vertical), s.Width(520)))
 		ui.Text(a.pathTitle).Style(paneHeadSty)
 		ui.Text("输入 *.wishframe.json（单文件）或 *.wishframe（ZIP 归档）的路径；保存会原子写盘。").Style(paneMutedSty)
-		ui.TextInput(a.pathDraft).
+		pathInput := ui.TextInput(a.pathDraft)
+		selectAllOnFocus(pathInput, a.pathDraft.Peek)
+		pathInput.
 			Placeholder("testdata/sample.wishframe.json 或 proto.wishframe").
 			OnChange(func() { a.overwriteOK.Set(false) }).
 			OnSubmit(a.commitPathDialog).
@@ -1110,7 +1163,7 @@ func (a *App) confirmSaveAndContinue() {
 			a.openPathDialog(pathModeSave)
 			return
 		}
-		a.notify("保存失败：%v", err)
+		a.notify("保存失败：%s", humanError(err))
 		return
 	}
 	a.notify("%s %s", savedPrefix, a.ctl.Path())
@@ -1175,4 +1228,83 @@ func normalizeDocPath(path string) string {
 func fileExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir()
+}
+
+// ── 内联字段错误 ────────────────────────────────────────────────────────────
+
+// 检查器字段的内联错误键。
+const (
+	errName    = "name"
+	errX       = "x"
+	errY       = "y"
+	errW       = "w"
+	errH       = "h"
+	errGap     = "gap"
+	errPadding = "padding"
+	errLayout  = "layout"
+	errRename  = "rename"
+)
+
+// propErrorKey 是某个 props 字段的内联错误键。
+func propErrorKey(field string) string { return "prop:" + field }
+
+// errSignal 返回（必要时创建）某个字段的错误信号。
+func (a *App) errSignal(key string) *ui.Signal[string] {
+	if sig, ok := a.fieldErrs[key]; ok {
+		return sig
+	}
+	sig := ui.NewSignal("")
+	a.fieldErrs[key] = sig
+	return sig
+}
+
+// setFieldError 在字段旁显示一条中文错误。
+func (a *App) setFieldError(key, msg string) { a.errSignal(key).Set(msg) }
+
+// clearFieldError 清掉某个字段的错误。
+func (a *App) clearFieldError(key string) { a.errSignal(key).Set("") }
+
+// clearFieldErrors 清掉全部内联错误（切换选中部件或成功提交时）。
+func (a *App) clearFieldErrors() {
+	for _, sig := range a.fieldErrs {
+		sig.Set("")
+	}
+}
+
+// selectAllOnFocus 让输入框在获得焦点时全选已有内容（C-102）。
+//
+// mygo v1.0.0-beta.13 没有"聚焦即全选"的开关，但它提供 SetTextSelection，
+// 在 OnFocus 回调里用当前文本长度选中全部即可。OnFocus 每个元素只有一个
+// 处理器，因此需要失焦提交时用 focusThen 合并。
+func selectAllOnFocus(input *ui.TextInputElement, value func() string) {
+	input.OnFocus(func(focused bool) {
+		if focused {
+			input.SetTextSelection(0, len([]rune(value())))
+		}
+	})
+}
+
+// focusThen 把"聚焦全选"与"失焦提交"合成一个 OnFocus 处理器。
+func focusThen(input *ui.TextInputElement, value func() string, onBlur func()) {
+	input.OnFocus(func(focused bool) {
+		if focused {
+			input.SetTextSelection(0, len([]rune(value())))
+			return
+		}
+		onBlur()
+	})
+}
+
+// fieldError 返回某个字段当前的错误文案（空串表示没有错误）。
+func (a *App) fieldError(key string) string { return a.errSignal(key).Peek() }
+
+// inlineErrorStyle 是字段下方的报错样式：危险色、小字号、可换行。
+var inlineErrorStyle = s.Of(s.FontSize(11), s.TextColor(s.Palette.Danger))
+
+// errorLine 渲染字段下方的内联错误（没有错误时不占位不显示）。
+func (a *App) errorLine(key string) {
+	sig := a.errSignal(key)
+	ui.Show(func() bool { return sig.Get() != "" }, func() {
+		ui.Text(func() string { return sig.Get() }).Style(inlineErrorStyle)
+	})
 }

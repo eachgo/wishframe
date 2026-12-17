@@ -197,7 +197,8 @@ func TestInspectorRenameAndDuplicateError(t *testing.T) {
 	if got := mustNodeIn(t, a.ctl, second).Name; got != "submit_button" {
 		t.Fatalf("name = %q, want the previous submit_button", got)
 	}
-	if !tt.HasText("改名失败") {
+	// 重名现在展示为字段下方的中文内联提示（U-103）。
+	if !tt.HasText("已被本页其它部件占用") {
 		t.Errorf("no inline error shown, texts: %v", tt.Texts())
 	}
 }
