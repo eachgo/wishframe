@@ -307,6 +307,12 @@ func TestOpenStore(t *testing.T) {
 	if _, ok := OpenStore("a.WISHFRAME").(*ZipStore); !ok {
 		t.Fatal("extension matching should be case insensitive")
 	}
+	if _, ok := OpenStore("a.wfp").(*ZipStore); !ok {
+		t.Fatal("*.wfp should use ZipStore")
+	}
+	if _, ok := OpenStore("a.WFP").(*ZipStore); !ok {
+		t.Fatal(".wfp matching should be case insensitive")
+	}
 	if _, ok := OpenStore("a.wishframe.json").(*JSONFileStore); !ok {
 		t.Fatal("*.wishframe.json should use JSONFileStore")
 	}

@@ -235,6 +235,21 @@ type App struct {
 	// 最近一次删除的节点：撤销后把选区还回去（C-206）。
 	lastDeleted string
 
+	// 原生文件对话框（U-102）：未注入时退回手动输入路径的弹窗。
+	pickOpen func() (string, error)
+	pickSave func(suggested string) (string, error)
+	picking  bool // 防止重复弹出系统对话框
+
+	// 最近打开（U-102）。
+	recents        *recentStore
+	recentFiles    []string
+	recentOpen     *ui.Signal[bool]
+	recentsVersion *ui.Signal[int] // 列表变动计数器，驱动界面重建
+
+	// relocateDiscovery 由入口注入：Bridge 的发现文件迁移交给 bridge.Server
+	// 自己处理（它知道 token 与退出时要清理的路径），GUI 不直接写文件。
+	relocateDiscovery func(dir, filePath string) error
+
 	// closeAllowed 记住"用户已经确认过放弃改动"：否则 win.Close() 会再次触发
 	// OnClose，把确认框又弹一遍。
 	closeAllowed bool
@@ -377,6 +392,8 @@ func NewAppWithController(c *Controller) *App {
 		msg:             ui.NewSignal(""),
 		msgLevel:        ui.NewSignal(msgInfo),
 		agentOpen:       ui.NewSignal(false),
+		recentOpen:      ui.NewSignal(false),
+		recentsVersion:  ui.NewSignal(0),
 		pathOpen:        ui.NewSignal(false),
 		pathMode:        ui.NewSignal(pathModeOpen),
 		pathDraft:       ui.NewSignal(""),
@@ -407,6 +424,8 @@ func NewAppWithController(c *Controller) *App {
 		a.geoDrafts[i] = ui.NewSignal("")
 	}
 
+	a.recents = newRecentStore(defaultRecentPath())
+	a.recentFiles = a.recents.load()
 	a.needFit = true
 	a.ctl.OnChange(a.requestRefresh)
 	a.refresh()
@@ -610,6 +629,8 @@ func (a *App) View() {
 	ui.Shortcut(ui.Cmd, ui.KeyY, a.redo)
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ, a.redo)
 	ui.Shortcut(ui.Cmd, ui.KeyS, a.save)
+	ui.Shortcut(ui.Cmd, ui.KeyO, a.chooseOpen)
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyS, a.chooseSaveAs)
 	ui.Shortcut(0, ui.KeyF2, a.renameSelected)
 	ui.Shortcut(0, ui.KeyDelete, a.deleteSelected)
 	ui.Shortcut(ui.Cmd, ui.KeyG, func() { a.ctl.ToggleGrid() })
@@ -626,11 +647,10 @@ func (a *App) toolbar() {
 		Label(a11yToolbar).
 		Children(func() {
 			a.iconButton("新建", "新建空白 main_window 文档", iconNew, a.newDocument)
-			a.iconButton("打开…", "打开原型文件（*.wishframe.json 或 *.wishframe）", iconOpen,
-				func() { a.guardUnsaved(confirmOpen, func() { a.openPathDialog(pathModeOpen) }) })
+			a.iconButton("打开…", "打开原型文件 (Ctrl+O)", iconOpen, a.chooseOpen)
 			a.iconButton("保存", "保存当前文档 (Ctrl+S)", iconSave, a.save)
-			a.iconButton("另存为…", "另存为新的路径", iconSaveAs,
-				func() { a.openPathDialog(pathModeSave) })
+			a.iconButton("另存为…", "另存为新的路径 (Ctrl+Shift+S)", iconSaveAs, a.chooseSaveAs)
+			a.iconButton("最近打开", "最近打开的原型文件", iconRecent, a.showRecents)
 
 			ui.Divider()
 
@@ -690,25 +710,28 @@ func (a *App) toolbar() {
 		})
 }
 
+// SetDiscoveryRelocator 注入"迁移发现文件"的实现（由入口包着 bridge.Server）。
+func (a *App) SetDiscoveryRelocator(fn func(dir, filePath string) error) {
+	a.relocateDiscovery = fn
+}
+
 // migrateDiscovery 在"另存为"换了目录时把 .wf-bridge.json 迁到新目录（C-209）。
 //
-// 只清理自己写的那一份：旧文件的 token 与本进程一致才删除，避免误删别的实例。
+// 迁移交给 bridge.Server：只有它知道 token，也只有把 s.discPath 一起更新，
+// 进程退出时的 Close 才会清理迁移后的那一份（而不是旧目录的残骸）。
 func (a *App) migrateDiscovery(path string) {
-	if a.bridgeDiscAt == "" || a.bridgeDisc.Addr == "" {
+	if a.relocateDiscovery == nil || a.bridgeDiscAt == "" {
 		return
 	}
 	newDir := filepath.Dir(path)
-	oldDir := filepath.Dir(a.bridgeDiscAt)
-	if newDir == oldDir {
+	if newDir == filepath.Dir(a.bridgeDiscAt) {
 		return
 	}
-	if _, err := bridge.WriteDiscovery(newDir, a.bridgeDisc); err != nil {
+	if err := a.relocateDiscovery(newDir, path); err != nil {
 		a.notifyErr("发现文件迁移失败：%s", humanError(err))
 		return
 	}
-	if old, err := bridge.ReadDiscovery(a.bridgeDiscAt); err == nil && old.Token == a.bridgeDisc.Token {
-		_ = bridge.RemoveDiscovery(a.bridgeDiscAt)
-	}
+	a.bridgeDisc.FilePath = path
 	a.bridgeDiscAt = bridge.DiscoveryPath(newDir)
 	a.notifyOK("Bridge 发现文件已迁到 %s", shortenPath(newDir, 40))
 }
@@ -759,10 +782,15 @@ func (a *App) agentButton() {
 		// 在线绿点 / 离线灰点，颜色跟状态一起变。
 		ui.Box().
 			Style(s.Of(s.Width(7), s.Height(7), s.Radius(4), s.Dynamic(func() s.Attr {
-				if a.bridgeInfo.Get().Addr == "" {
+				switch {
+				case a.bridgeInfo.Get().Addr != "":
+					return s.Background(s.Palette.Success)
+				case a.bridgeFailure != "":
+					// 只有真的失败了才亮红点（端口监听失败、启动报错）。
 					return s.Background(s.Palette.Danger)
 				}
-				return s.Background(s.Palette.Success)
+				// --no-bridge 之类"主动离线"用中性灰点，不算故障。
+				return s.Background(s.Palette.TextMuted)
 			})))
 		ui.Text(a.headline).Style(s.Of(descHint, s.SingleLine(true)))
 	})
@@ -1320,6 +1348,23 @@ func (a *App) dialogs() {
 		})
 	})
 
+	ui.Dialog(a.recentOpen, func(panel ui.Element) {
+		panel.Style(s.Of(s.Padding(16), s.Gap(gapField), s.Direction(s.Vertical), s.Width(600)))
+		ui.Text("最近打开").Style(descTitle)
+		ui.Text("最多保留 8 个文件，点一项直接打开；不存在的项可以清理掉。").Style(descHint)
+		ui.Column().Style(s.Of(s.Direction(s.Vertical), s.Gap(4), s.Width(s.Fill))).Children(func() {
+			ui.Dynamic(func() {
+				a.recentsVersion.Get()
+				a.recentRows(0, true)
+			})
+		})
+		ui.Row().Style(rowSty).Children(func() {
+			ui.Button("清理失效项").OnClick(a.pruneRecents)
+			ui.Button("打开…").OnClick(a.chooseOpen)
+			ui.Button("关闭").OnClick(func() { a.recentOpen.Set(false) })
+		})
+	})
+
 	ui.Dialog(a.confirmOpen, func(panel ui.Element) {
 		panel.Style(s.Of(s.Padding(16), s.Gap(10), s.Direction(s.Vertical), s.Width(520)))
 		ui.Text("有未保存的改动").Style(paneHeadSty)
@@ -1486,12 +1531,15 @@ func (a *App) RequestClose(allow func()) bool {
 }
 
 // normalizeDocPath 为缺少后缀的保存路径补上默认后缀（U-110）。
+//
+// 默认后缀是 `.wfp`（原生对话框里只列它）；`.wishframe` 与 `.wishframe.json`
+// 属于既有文件，原样保留。
 func normalizeDocPath(path string) string {
-	lower := strings.ToLower(path)
-	if strings.HasSuffix(lower, ".wishframe.json") || strings.HasSuffix(lower, ".wishframe") {
+	if storage.IsArchivePath(path) ||
+		strings.HasSuffix(strings.ToLower(path), storage.ExtJSON) {
 		return path
 	}
-	return path + ".wishframe.json"
+	return path + storage.ExtPrototype
 }
 
 func fileExists(path string) bool {
@@ -1640,4 +1688,235 @@ func (a *App) moveOutlineSelection(from string, delta int) {
 	target := order[next]
 	a.ctl.Select(target)
 	a.focusPending = target
+}
+
+// ── 原生文件对话框与最近打开（U-102） ───────────────────────────────────────
+
+// SetFilePicker 注入原生文件对话框。open 返回空串表示用户取消；
+// save 收到建议路径，返回空串表示取消。不注入时打开/另存为退回手动输入路径。
+func (a *App) SetFilePicker(open func() (string, error), save func(string) (string, error)) {
+	a.pickOpen = open
+	a.pickSave = save
+}
+
+// SetRecentPath 换掉"最近打开"的存储位置（测试用）。
+func (a *App) SetRecentPath(path string) {
+	a.recents = newRecentStore(path)
+	a.recentFiles = a.recents.load()
+	a.bumpRecents()
+}
+
+// bumpRecents 让读取最近列表的界面重建一次。
+func (a *App) bumpRecents() {
+	if a.recentsVersion != nil {
+		a.recentsVersion.Set(a.recentsVersion.Peek() + 1)
+	}
+}
+
+// RecentFiles 返回最近打开列表的副本。
+func (a *App) RecentFiles() []string { return append([]string(nil), a.recentFiles...) }
+
+// chooseOpen 打开文件：优先用系统对话框，拿不到就退回手动输入路径。
+func (a *App) chooseOpen() {
+	pick := a.pickOpen
+	if pick == nil {
+		a.guardUnsaved(confirmOpen, func() { a.openPathDialog(pathModeOpen) })
+		return
+	}
+	if a.picking {
+		return
+	}
+	a.picking = true
+	go func() {
+		path, err := pick()
+		a.post(func() {
+			a.picking = false
+			if err != nil {
+				// 系统对话框起不来（无图形环境等）：回退到手动路径，别把功能弄丢。
+				a.notifyErr("无法打开文件对话框：%s", humanError(err))
+				a.guardUnsaved(confirmOpen, func() { a.openPathDialog(pathModeOpen) })
+				return
+			}
+			if path == "" {
+				return // 用户取消：静默
+			}
+			a.guardUnsaved(confirmOpen, func() { a.openPickedFile(path) })
+		})
+	}()
+}
+
+// openPickedFile 打开系统对话框选中的文件。
+func (a *App) openPickedFile(path string) {
+	if err := a.openFile(path); err != nil {
+		a.notifyErr("打开失败：%s", humanError(err))
+		return
+	}
+	a.rememberRecent(path)
+	a.notifyOK("已打开 %s", filepath.Base(path))
+}
+
+// chooseSaveAs 另存为：优先用系统对话框，取消时静默返回。
+func (a *App) chooseSaveAs() {
+	pick := a.pickSave
+	if pick == nil {
+		a.openPathDialog(pathModeSave)
+		return
+	}
+	if a.picking {
+		return
+	}
+	suggested := a.suggestedSavePath()
+	a.picking = true
+	go func() {
+		path, err := pick(suggested)
+		a.post(func() {
+			a.picking = false
+			if err != nil {
+				a.notifyErr("无法打开保存对话框：%s", humanError(err))
+				a.openPathDialog(pathModeSave)
+				return
+			}
+			if path == "" {
+				return // 用户取消：静默
+			}
+			a.saveAsPicked(path)
+		})
+	}()
+}
+
+// saveAsPicked 把文档写到系统对话框选中的路径（自动补 .wfp 后缀）。
+//
+// 系统对话框自己会问"是否覆盖"，所以这里不再二次确认（手动路径弹窗仍有 U-201 的确认）。
+func (a *App) saveAsPicked(path string) {
+	path = normalizeDocPath(path)
+	if err := a.ctl.SaveAs(path); err != nil {
+		a.notifyErr("保存失败：%s", humanError(err))
+		return
+	}
+	a.rememberRecent(path)
+	a.notifyOK("%s %s", savedPrefix, path)
+	a.migrateDiscovery(path)
+	a.runPendingAfterSave()
+}
+
+// suggestedSavePath 是系统"另存为"对话框的预填路径。
+func (a *App) suggestedSavePath() string {
+	if cur := a.ctl.Path(); cur != "" {
+		return cur
+	}
+	name := "untitled" + storage.ExtPrototype
+	if wd, err := os.Getwd(); err == nil {
+		return filepath.Join(wd, name)
+	}
+	return name
+}
+
+// rememberRecent 把刚打开/保存的文件放到"最近打开"最前面。
+func (a *App) rememberRecent(path string) {
+	if a.recents == nil {
+		return
+	}
+	a.recentFiles = a.recents.add(a.recentFiles, path)
+	a.bumpRecents()
+}
+
+// forgetRecent 从列表里移除一项（文件被删/移走时用）。
+func (a *App) forgetRecent(path string) {
+	if a.recents == nil {
+		return
+	}
+	a.recentFiles = a.recents.remove(a.recentFiles, path)
+	a.bumpRecents()
+}
+
+// openRecent 打开一条最近记录；文件不在了就说清楚并把它移出列表。
+func (a *App) openRecent(path string) {
+	if !fileExists(path) {
+		a.forgetRecent(path)
+		a.notifyErr("文件已不存在，已从最近打开里移除：%s", shortenPath(path, 46))
+		return
+	}
+	a.guardUnsaved(confirmOpen, func() {
+		if err := a.openFile(path); err != nil {
+			a.notifyErr("打开失败：%s", humanError(err))
+			return
+		}
+		a.rememberRecent(path)
+		a.recentOpen.Set(false)
+		a.notifyOK("已打开 %s", filepath.Base(path))
+	})
+}
+
+// pruneRecents 清掉已经不存在/已移动的记录。
+func (a *App) pruneRecents() {
+	kept := make([]string, 0, len(a.recentFiles))
+	removed := 0
+	for _, p := range a.recentFiles {
+		if fileExists(p) {
+			kept = append(kept, p)
+			continue
+		}
+		removed++
+	}
+	a.recentFiles = a.recents.removeAll(kept)
+	a.bumpRecents()
+	if removed == 0 {
+		a.notify("最近打开里没有失效项")
+		return
+	}
+	a.notifyOK("已清理 %d 个失效的最近打开项", removed)
+}
+
+// showRecents 打开"最近打开"面板。
+func (a *App) showRecents() {
+	a.recentOpen.Set(true)
+}
+
+// recentRows 渲染最近打开列表（空白引导卡与面板共用）。
+// limit 为 0 表示全部；withRemove 决定是否显示逐项"移除"按钮。
+func (a *App) recentRows(limit int, withRemove bool) {
+	list := a.recentFiles
+	if limit > 0 && len(list) > limit {
+		list = list[:limit]
+	}
+	if len(list) == 0 {
+		ui.Text("还没有打开过文件").Style(descHint)
+		return
+	}
+	for _, p := range list {
+		path := p
+		name, dir := recentLabel(path)
+		missing := !fileExists(path)
+		ui.Row().Style(s.Of(rowSty, s.Width(s.Fill), s.Gap(6))).Children(func() {
+			link := ui.ButtonBase().
+				Label("打开 " + name).
+				Tooltip(path).
+				Style(s.Of(
+					s.Grow(1), s.MinWidth(0), s.Padding(3, 6), s.Radius(5),
+					s.Background(s.Palette.Surface),
+					s.Hover(s.Background(s.Palette.SurfaceHover)),
+					s.Pressed(s.Background(s.Palette.SurfacePressed)),
+					s.Cursor(s.CursorPointer),
+				)).
+				OnClick(func() { a.openRecent(path) })
+			link.Children(func() {
+				ui.Column().Style(s.Of(s.Direction(s.Vertical), s.Gap(1), s.Grow(1), s.MinWidth(0))).Children(func() {
+					ui.Text(name).Style(s.Of(descBody, s.SingleLine(true)))
+					label := dir
+					if missing {
+						label = "文件已不存在：" + dir
+					}
+					ui.Text(label).Style(s.Of(descHint, s.SingleLine(true)))
+				})
+			})
+			if withRemove {
+				ui.Button("移除").
+					Style(s.Of(s.Padding(4, 2), s.FontSize(11))).
+					OnClick(func() {
+						a.forgetRecent(path)
+						a.notifyOK("已从最近打开移除 %s", name)
+					})
+			}
+		})
+	}
 }

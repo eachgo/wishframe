@@ -1082,3 +1082,75 @@ func TestApplyPlacementOverRPC(t *testing.T) {
 
 // f64 返回指针，便于构造 PlacementSpec 的百分比字段。
 func f64(v float64) *float64 { return &v }
+
+// TestRelocateDiscoveryMovesAndCloseCleansUp 另存为换目录后，发现文件跟着走，
+// 旧目录不留残骸，退出时清理的是新文件（C-209 的闭环）。
+func TestRelocateDiscoveryMovesAndCloseCleansUp(t *testing.T) {
+	oldDir := t.TempDir()
+	newDir := t.TempDir()
+
+	srv, err := Start(newTestBackend(t), oldDir)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	oldPath := srv.DiscoveryPath()
+	token := srv.Discovery().Token
+	if _, err := os.Stat(oldPath); err != nil {
+		t.Fatalf("old discovery missing: %v", err)
+	}
+
+	target := filepath.Join(newDir, "moved.wfp")
+	if err := srv.RelocateDiscovery(newDir, target); err != nil {
+		t.Fatalf("RelocateDiscovery: %v", err)
+	}
+
+	// 旧目录的文件被清掉，新目录的写着新路径。
+	if _, err := os.Stat(oldPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("old discovery file survived: %v", err)
+	}
+	newPath := DiscoveryPath(newDir)
+	if srv.DiscoveryPath() != newPath {
+		t.Fatalf("DiscoveryPath = %q, want %q", srv.DiscoveryPath(), newPath)
+	}
+	disc, err := ReadDiscovery(newPath)
+	if err != nil {
+		t.Fatalf("new discovery: %v", err)
+	}
+	if disc.FilePath != target {
+		t.Fatalf("file_path = %q, want %q", disc.FilePath, target)
+	}
+	if disc.Token != token || disc.Addr != srv.Addr() {
+		t.Fatalf("discovery changed identity: %+v", disc)
+	}
+
+	// 迁移之后服务照旧可用（token 与地址没变）。
+	c := NewClient(disc)
+	if _, err := c.Ping(context.Background()); err != nil {
+		t.Fatalf("ping after relocate: %v", err)
+	}
+
+	// 退出时清掉的是迁移后的文件。
+	if err := srv.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := os.Stat(newPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("relocated discovery file survived Close: %v", err)
+	}
+}
+
+// TestRelocateDiscoveryValidations 空路径与关闭后的迁移都要报错。
+func TestRelocateDiscoveryValidations(t *testing.T) {
+	srv, err := Start(newTestBackend(t), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.RelocateDiscovery(t.TempDir(), ""); err == nil {
+		t.Fatal("an empty file path must be rejected")
+	}
+	if err := srv.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.RelocateDiscovery(t.TempDir(), "/tmp/x.wfp"); err == nil {
+		t.Fatal("relocating a closed server must fail")
+	}
+}

@@ -33,6 +33,9 @@ var (
 	// 确认并清除 AI 高亮（iconmcp: delivery-ticks）
 	iconSparkle = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><path d="M1.5 8.5 L3.75 10.75 L7.5 5.5"/><path d="M8 8.5 L10.25 10.75 L14 5.5"/></g></svg>`)
 
+	// 最近打开（与本套同风格：16×16、0.833 描边、圆头）
+	iconRecent = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><circle cx="8" cy="8" r="5.75"/><path d="M8 4.75 L8 8 L10.75 9.5"/></g></svg>`)
+
 	// 21 种语义控件图标（用于左侧控件托盘与大纲树行首）。
 	// 容器（iconmcp: frame）
 	iconKindContainer = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><line x1="4.5" y1="1.75" x2="4.5" y2="14.25"/><line x1="11.5" y1="1.75" x2="11.5" y2="14.25"/><line x1="1.75" y1="4.5" x2="14.25" y2="4.5"/><line x1="1.75" y1="11.5" x2="14.25" y2="11.5"/></g></svg>`)

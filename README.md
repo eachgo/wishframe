@@ -16,8 +16,19 @@ go run ./cmd/wishframe                                  # 打开空白 main_wind
 go run ./cmd/wishframe testdata/sample.wishframe.json   # 直接打开一份完整样例
 ```
 
-首个窗口会自动把整页缩放到窗口内（"适应窗口"随时可用）。`go run ./cmd/wishframe` 是唯一的入口，
-原型文件是可直接 `git diff` 的单文件 JSON（`*.wishframe.json`）。
+首个窗口会自动把整页缩放到窗口内（"适应窗口"随时可用）。`go run ./cmd/wishframe` 是唯一的入口。
+
+原型文件有三种写法，GUI 与 `wf` 都能直接读写：
+
+| 后缀 | 形态 | 何时用 |
+| :--- | :--- | :--- |
+| `*.wfp` | ZIP 归档（**默认**，原生对话框里只列它） | 日常保存；按页拆分、可放参考位图 |
+| `*.wishframe` | 同一个 ZIP 归档的历史后缀 | 既有文件，继续能开 |
+| `*.wishframe.json` | 单文件 JSON，可直接 `git diff` | 需要 review 每次改动的原型 |
+
+「打开/另存为」默认弹系统原生文件对话框（`Ctrl+O` / `Ctrl+Shift+S`）；另存为会自动补 `.wfp` 后缀，
+最近打开的文件记在用户配置目录的 `wishframe/recent.json` 里（最多 8 条，空白首屏与工具栏「最近打开」都能点到）。
+没有图形环境时自动退回手动输入路径的弹窗。
 
 GUI 启动时会在原型文件所在目录（未打开文件时是当前工作目录）写出 `.wf-bridge.json`
 （权限 `0600`，含随机 token），终端里的智能体用 `wf` 连上来就能实时读写同一份文档：
@@ -40,8 +51,8 @@ go run ./cmd/wf --file testdata/sample.wishframe.json --headless summary
 原型可以存成单文件 JSON，也可以存成标准 ZIP 归档（`*.wishframe`，按页拆分的多层级包），两者无损互转：
 
 ```bash
-go run ./cmd/wf pack   testdata/sample.wishframe.json proto.wishframe
-go run ./cmd/wf unpack proto.wishframe back.wishframe.json
+go run ./cmd/wf pack   testdata/sample.wishframe.json proto.wfp
+go run ./cmd/wf unpack proto.wfp back.wishframe.json
 go run ./cmd/wf --file proto.wishframe --headless tree   # 归档同样能读、能改、能写回
 ```
 
@@ -61,7 +72,8 @@ go run ./cmd/wf --file proto.wishframe --headless tree   # 归档同样能读、
 | 插入部件 | 点左栏"控件"托盘（插入到选中容器或页面根） |
 | 钉批注 | 画布上右键部件，或在检查器底部填 kind + body |
 | 撤销 / 重做 | `Ctrl+Z` / `Ctrl+Y`、`Ctrl+Shift+Z` |
-| 保存 / 另存为 | `Ctrl+S` / 顶部按钮（首次保存会弹出路径输入） |
+| 保存 / 另存为 | `Ctrl+S` / `Ctrl+Shift+S`（首次保存走原生对话框，默认补 `.wfp`） |
+| 打开 | `Ctrl+O`，或首屏「打开文件…」；「最近打开」可回到上次的文件 |
 | 网格吸附 | 顶部"网格"复选框（`Ctrl+G`） |
 | 清除智能体高亮 | 工具栏"清除高亮"（仅在有智能体改动时出现） |
 | 自动布局 | 检查器 "布局 layout"：`free` / `row` / `column` / `grid` + `gap` / `padding` / `align` |

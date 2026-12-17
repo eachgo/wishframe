@@ -36,6 +36,9 @@ type Server struct {
 	http    *http.Server
 	ln      net.Listener
 
+	// discMu 保护 disc / discPath：RelocateDiscovery 会在运行期间改它们，
+	// 而 Discovery()、authorized() 与 Close() 可能来自其它协程。
+	discMu   sync.RWMutex
 	disc     Discovery
 	discPath string
 
@@ -100,10 +103,59 @@ func Start(b Backend, dir string) (*Server, error) {
 func (s *Server) Addr() string { return s.disc.Addr }
 
 // Discovery 返回启动时写下的发现信息（含 token）。
-func (s *Server) Discovery() Discovery { return s.disc }
+func (s *Server) Discovery() Discovery {
+	s.discMu.RLock()
+	defer s.discMu.RUnlock()
+	return s.disc
+}
 
 // DiscoveryPath 返回发现文件路径。
-func (s *Server) DiscoveryPath() string { return s.discPath }
+func (s *Server) DiscoveryPath() string {
+	s.discMu.RLock()
+	defer s.discMu.RUnlock()
+	return s.discPath
+}
+
+// RelocateDiscovery 把发现文件搬到 dir，并把当前文件路径记为 filePath。
+//
+// "另存为"换了目录时使用：新目录写入 {addr, token, file_path} 之后，只有
+// 旧文件的 token 与本进程一致才删除（不会误删别的实例写下的文件），最后把
+// s.discPath 指向新文件——因此进程退出时的 Close 清理的是迁移后的那一份，
+// 不会在旧目录留下残骸，也不会让新目录的发现文件变成孤儿。
+func (s *Server) RelocateDiscovery(dir, filePath string) error {
+	if filePath == "" {
+		return errors.New("bridge: relocate requires a file path")
+	}
+
+	s.discMu.Lock()
+	if s.closed.Load() {
+		s.discMu.Unlock()
+		return errors.New("bridge: server is closed")
+	}
+	next := s.disc
+	next.FilePath = filePath
+	oldPath := s.discPath
+	s.discMu.Unlock()
+
+	path, err := WriteDiscovery(dir, next)
+	if err != nil {
+		return err
+	}
+
+	s.discMu.Lock()
+	s.disc = next
+	s.discPath = path
+	s.discMu.Unlock()
+
+	if path == oldPath {
+		return nil
+	}
+	// 只清理自己写的那一份。
+	if old, err := ReadDiscovery(oldPath); err == nil && old.Token == next.Token {
+		_ = RemoveDiscovery(oldPath)
+	}
+	return nil
+}
 
 // Handler 返回底层分发器，CLI 无头模式可复用同一份方法实现。
 func (s *Server) Handler() *Handler { return s.handler }
@@ -133,8 +185,11 @@ func (s *Server) Close() error {
 		if s.ln != nil {
 			_ = s.ln.Close()
 		}
-		if s.discPath != "" {
-			if rmErr := RemoveDiscovery(s.discPath); rmErr != nil && err == nil {
+		s.discMu.RLock()
+		path := s.discPath
+		s.discMu.RUnlock()
+		if path != "" {
+			if rmErr := RemoveDiscovery(path); rmErr != nil && err == nil {
 				err = rmErr
 			}
 		}
@@ -198,7 +253,7 @@ func (s *Server) authorized(r *http.Request) bool {
 	if got == "" {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(got), []byte(s.disc.Token)) == 1
+	return subtle.ConstantTimeCompare([]byte(got), []byte(s.Discovery().Token)) == 1
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

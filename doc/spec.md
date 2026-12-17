@@ -185,8 +185,11 @@
 
 | 形态 | 路径 | 何时用 | 结构 |
 | :--- | :--- | :--- | :--- |
-| 单文件 JSON | `*.wishframe.json` | 默认形态：小中型原型、需要 `git diff` 与任意编辑器打开 | 整份 `Document` 的 2 空格缩进 JSON |
-| 标准 ZIP 多层级包 | `*.wishframe` | 大型多页原型、需要按页拆分或将来内嵌参考位图/快照 | 见下 |
+| 标准 ZIP 多层级包 | `*.wfp`（默认）/ `*.wishframe`（同格式的历史后缀） | 日常保存：原生文件对话框只列 `.wfp`，按页拆分、可放参考位图/快照 | 见下 |
+| 单文件 JSON | `*.wishframe.json` | 小中型原型、需要 `git diff` 与任意编辑器打开 | 整份 `Document` 的 2 空格缩进 JSON |
+
+`.wfp` 与 `.wishframe` 是同一种 ZIP 归档的两个后缀（`storage.OpenStore` 按后缀选实现，
+`storage.IsArchivePath` 是唯一判断点）；另存为在用户没写后缀时补 `.wfp`。
 
 ZIP 归档的固定布局：
 

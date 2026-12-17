@@ -217,8 +217,8 @@ func TestGuardUnsavedConfirmOnNewAndOpen(t *testing.T) {
 func TestGuardSaveAsOverwriteConfirm(t *testing.T) {
 	dir := t.TempDir()
 	// 目标已存在，且名字带默认后缀：输入时省略后缀，验证自动补全 + 覆盖确认。
-	existing := filepath.Join(dir, "taken.wishframe.json")
-	if err := os.WriteFile(existing, []byte(`{"schema_version":"0.1","revision":0}`+"\n"), 0o600); err != nil {
+	existing := filepath.Join(dir, "taken.wfp")
+	if err := storage.NewZipStore().Save(existing, NewDefaultDocument()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -233,7 +233,7 @@ func TestGuardSaveAsOverwriteConfirm(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Key(ui.Cmd, ui.KeyA)
-	tt.Type(strings.TrimSuffix(existing, ".wishframe.json"))
+	tt.Type(strings.TrimSuffix(existing, ".wfp"))
 	tt.Frame()
 	if err := tt.Click("确定"); err != nil {
 		t.Fatalf("confirm path: %v", err)
@@ -266,7 +266,7 @@ func TestGuardSaveAsOverwriteConfirm(t *testing.T) {
 	if a.ctl.Dirty() {
 		t.Fatal("the confirmed save should clear the dirty flag")
 	}
-	if _, err := storage.NewJSONFileStore().Load(a.ctl.Path()); err != nil {
+	if _, err := storage.OpenStore(a.ctl.Path()).Load(a.ctl.Path()); err != nil {
 		t.Fatalf("saved file is not readable: %v", err)
 	}
 }

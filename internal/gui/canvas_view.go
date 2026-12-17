@@ -291,9 +291,14 @@ func (a *App) emptyGuide() {
 						Style(descHint)
 					ui.Row().Style(rowSty).Children(func() {
 						ui.PrimaryButton("打开示例").OnClick(a.openSample)
-						ui.Button("打开文件…").OnClick(func() {
-							a.guardUnsaved(confirmOpen, func() { a.openPathDialog(pathModeOpen) })
-						})
+						ui.Button("打开文件…").OnClick(a.chooseOpen)
+					})
+					ui.Show(func() bool {
+						a.recentsVersion.Get()
+						return len(a.recentFiles) > 0
+					}, func() {
+						ui.Text("最近打开").Style(descEyebrow)
+						a.recentRows(4, false)
 					})
 				})
 		})

@@ -12,7 +12,7 @@ import (
 
 // 图标体系（IconMCP 16×16 统一风格）的回归护栏。
 
-// toolbarIcons 是工具栏的十枚图标。名字与 app.go 里的变量一一对应。
+// toolbarIcons 是工具栏的全部图标。名字与 app.go 里的变量一一对应。
 func toolbarIcons() []struct {
 	name string
 	svg  *ui.SVG
@@ -31,6 +31,7 @@ func toolbarIcons() []struct {
 		{"fit", iconFit},
 		{"zoom", iconZoom},
 		{"sparkle", iconSparkle},
+		{"recent", iconRecent},
 	}
 }
 
@@ -42,8 +43,8 @@ func TestGuardIconSetComplete(t *testing.T) {
 			t.Fatalf("toolbar icon %q did not parse", ico.name)
 		}
 	}
-	if len(toolbarIcons()) != 10 {
-		t.Fatalf("toolbar icons = %d, want 10", len(toolbarIcons()))
+	if len(toolbarIcons()) != 11 {
+		t.Fatalf("toolbar icons = %d, want 11", len(toolbarIcons()))
 	}
 	seen := make(map[*ui.SVG]document.NodeKind, len(document.AllNodeKinds))
 	for _, k := range document.AllNodeKinds {
@@ -107,7 +108,7 @@ func renderIcons(t *testing.T, items []struct {
 	return ink, sigs, img, tt
 }
 
-// TestGuardToolbarIconsRender 十枚工具栏图标每一枚都画出可见像素，且两两不同。
+// TestGuardToolbarIconsRender 每一枚工具栏图标都画出可见像素，且两两不同。
 func TestGuardToolbarIconsRender(t *testing.T) {
 	ink, sigs, _, _ := renderIcons(t, toolbarIcons())
 	seen := make(map[string]string, len(sigs))

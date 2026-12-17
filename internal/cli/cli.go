@@ -63,7 +63,7 @@ const usage = `wf — 愿型（Wishframe）命令行工具
                                         提交一批事务（省略 ops 时从 stdin 读 JSON 数组）
   save [--path <path>]                  保存当前文档
   mcp                                  以 stdio MCP 服务器运行（供 Claude Desktop 等客户端接入）
-  pack <src.json> <dst.wishframe>      把单文件 JSON 打成标准 ZIP 归档
+  pack <src.json> <dst.wfp>            把单文件 JSON 打成 ZIP 归档（.wfp / .wishframe）
   unpack <src.wishframe> <dst.json>    把 ZIP 归档拆回单文件 JSON
 
 示例:
@@ -604,8 +604,8 @@ func (a *app) runPack() error {
 		return usagef("源文件与目标文件不能相同")
 	}
 	if a.opts.cmd == "pack" {
-		if !strings.EqualFold(filepath.Ext(dst), ".wishframe") {
-			return usagef("pack 的目标必须是 .wishframe 归档")
+		if !storage.IsArchivePath(dst) {
+			return usagef("pack 的目标必须是 .wfp 或 .wishframe 归档")
 		}
 	} else if !strings.HasSuffix(strings.ToLower(dst), ".json") {
 		return usagef("unpack 的目标必须是 .json 单文件")
@@ -624,7 +624,7 @@ func (a *app) runPack() error {
 	}
 
 	format := "json"
-	if strings.EqualFold(filepath.Ext(dst), ".wishframe") {
+	if storage.IsArchivePath(dst) {
 		format = "zip"
 	}
 	return a.printJSON(packResult{

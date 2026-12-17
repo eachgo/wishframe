@@ -192,6 +192,9 @@ func TestGuardSaveAsMigratesDiscovery(t *testing.T) {
 
 	a := NewAppWithController(c)
 	a.AttachBridge(srv.Discovery(), srv.DiscoveryPath())
+	a.SetDiscoveryRelocator(func(dir, filePath string) error {
+		return srv.RelocateDiscovery(dir, filePath)
+	})
 	a.needFit = false
 
 	oldPath := srv.DiscoveryPath()
@@ -199,7 +202,7 @@ func TestGuardSaveAsMigratesDiscovery(t *testing.T) {
 		t.Fatalf("discovery not written: %v", err)
 	}
 
-	target := filepath.Join(newDir, "moved.wishframe.json")
+	target := filepath.Join(newDir, "moved.wfp")
 	a.migrateDiscovery(target)
 
 	if _, err := os.Stat(oldPath); !os.IsNotExist(err) {

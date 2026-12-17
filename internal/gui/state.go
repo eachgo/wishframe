@@ -3,7 +3,6 @@ package gui
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -211,12 +210,12 @@ func (c *Controller) Bus() *command.Bus { return c.currentBus() }
 // Store 返回创建控制器时注入的默认存储实现。
 func (c *Controller) Store() storage.Store { return c.store }
 
-// storeFor 返回某个路径应当使用的存储：`.wishframe` 用 ZIP 归档，
+// storeFor 返回某个路径应当使用的存储：`.wfp` / `.wishframe` 走 ZIP 归档，
 // 其余走注入的默认实现（通常是单文件 JSON）。
 //
-// 因此同一个 Controller 既能打开 *.wishframe.json，也能打开 *.wishframe。
+// 因此同一个 Controller 既能打开 *.wishframe.json，也能打开 *.wfp / *.wishframe。
 func (c *Controller) storeFor(path string) storage.Store {
-	if strings.EqualFold(filepath.Ext(path), ".wishframe") {
+	if storage.IsArchivePath(path) {
 		return storage.NewZipStore()
 	}
 	if c.store != nil {

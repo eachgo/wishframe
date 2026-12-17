@@ -67,12 +67,29 @@ var _ Store = (*ZipStore)(nil)
 // NewZipStore 创建一个 ZIP 归档存储。
 func NewZipStore() *ZipStore { return &ZipStore{} }
 
-// OpenStore 按扩展名选择存储实现：`.wishframe` 走 ZIP 归档，
+// 原型文件的后缀。
+//
+// `.wfp` 是给用户看的标准后缀（Wishframe Prototype，原生文件对话框默认只列它），
+// `.wishframe` 是同一个 ZIP 归档的历史名字，`.wishframe.json` 是单文件 JSON。
+// 三种都能打开，写入时按后缀决定形态。
+const (
+	ExtPrototype = ".wfp"
+	ExtArchive   = ".wishframe"
+	ExtJSON      = ".wishframe.json"
+)
+
+// IsArchivePath 报告该路径是否应当存成 ZIP 归档。
+func IsArchivePath(path string) bool {
+	ext := filepath.Ext(path)
+	return strings.EqualFold(ext, ExtPrototype) || strings.EqualFold(ext, ExtArchive)
+}
+
+// OpenStore 按扩展名选择存储实现：`.wfp` / `.wishframe` 走 ZIP 归档，
 // 其余（典型是 `.wishframe.json`）走单文件 JSON。
 //
 // GUI 与 CLI 都只经它取存储，因此两种形态可以混用同一个 Controller / Bus。
 func OpenStore(path string) Store {
-	if strings.EqualFold(filepath.Ext(path), ".wishframe") {
+	if IsArchivePath(path) {
 		return NewZipStore()
 	}
 	return NewJSONFileStore()

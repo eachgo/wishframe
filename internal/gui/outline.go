@@ -19,9 +19,12 @@ func (a *App) outlinePane() {
 		Children(func() {
 			ui.Text("大纲").Style(paneHeadSty)
 			ui.Text("点击选中，双击或 F2 改名，Delete 删除").Style(descHint)
-			ui.ScrollView().Style(s.Of(s.Width(s.Fill), s.Grow(3), s.MinHeight(80))).Children(func() {
-				ui.Dynamic(func() { a.outlineRows(a.snap.Get()) })
-			})
+			ui.ScrollView().
+				Style(s.Of(s.Width(s.Fill), s.Grow(3), s.MinHeight(80))).
+				Ref(&a.outlineScroll).
+				Children(func() {
+					ui.Dynamic(func() { a.outlineRows(a.snap.Get()) })
+				})
 
 			ui.Divider()
 
@@ -41,19 +44,23 @@ func (a *App) outlineRows(snap *WorkspaceSnapshot) {
 	}
 	// 在 Dynamic 的追踪作用域里用 Get 订阅改名状态，改名态切换才会重建这一栏。
 	renaming := a.renaming.Get()
-	ui.Column().Style(s.Of(s.Direction(s.Vertical), s.Gap(1), s.Width(s.Fill))).Children(func() {
-		var walk func(n *document.Node, depth int)
-		walk = func(n *document.Node, depth int) {
-			if n == nil {
-				return
+	ui.Column().
+		Style(s.Of(s.Direction(s.Vertical), s.Gap(1), s.Width(s.Fill))).
+		Role(ui.RoleTree).
+		Label("语义节点").
+		Children(func() {
+			var walk func(n *document.Node, depth int)
+			walk = func(n *document.Node, depth int) {
+				if n == nil {
+					return
+				}
+				a.outlineRow(n, depth, snap, renaming)
+				for _, c := range n.Children {
+					walk(c, depth+1)
+				}
 			}
-			a.outlineRow(n, depth, snap, renaming)
-			for _, c := range n.Children {
-				walk(c, depth+1)
-			}
-		}
-		walk(snap.Page.Root, 0)
-	})
+			walk(snap.Page.Root, 0)
+		})
 }
 
 func (a *App) outlineRow(n *document.Node, depth int, snap *WorkspaceSnapshot, renaming string) {

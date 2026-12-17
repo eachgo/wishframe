@@ -54,6 +54,9 @@ func main() {
 		})
 		// 文件名与未保存标记跟着文档状态走，原生标题栏始终说实话。
 		app.OnTitle(win.SetTitle)
+		// 原生打开/另存为对话框（U-102）：不注入时 App 会退回手动输入路径。
+		open, save := gui.NativeFilePicker()
+		app.SetFilePicker(open, save)
 
 		// 关窗前把关：有未保存改动就先弹确认，用户确认/保存成功后才真正关闭。
 		win.OnClose(func(e *mygo.CloseEvent) {
@@ -77,6 +80,8 @@ func main() {
 		}
 		started.OnActivity(app.NoteBridgeActivity)
 		app.AttachBridge(started.Discovery(), started.DiscoveryPath())
+		// 另存为换目录时由 Server 自己迁移发现文件（C-209）。
+		app.SetDiscoveryRelocator(started.RelocateDiscovery)
 		srv = started
 		log.Printf("wishframe: bridge on %s · discovery %s", started.Addr(), started.DiscoveryPath())
 	})
