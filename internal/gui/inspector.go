@@ -210,6 +210,14 @@ var layoutModeValues = []string{
 	string(document.LayoutGrid),
 }
 
+var layoutJustifyValues = []string{
+	document.JustifyStart,
+	document.JustifyCenter,
+	document.JustifyEnd,
+	document.JustifySpaceBetween,
+	document.JustifySpaceEvenly,
+}
+
 var layoutAlignValues = []string{
 	document.AlignStart,
 	document.AlignCenter,
@@ -231,6 +239,10 @@ func (a *App) layoutSection(n *document.Node) {
 	a.field("align（跨轴对齐）", func() {
 		ui.Select(a.layoutAlign, layoutAlignValues).Label("跨轴对齐").OnChange(a.commitLayout)
 	})
+	a.field("justify（主轴分布）", func() {
+		ui.Select(a.layoutJustify, layoutJustifyValues).Label("主轴分布").OnChange(a.commitLayout)
+	})
+	ui.Checkbox(a.layoutClip, "clip（按容器边界裁剪子节点）").OnChange(a.commitLayout)
 }
 
 // commitLayout 把检查器里的四个字段合成一套排布参数提交给命令总线。
@@ -249,12 +261,18 @@ func (a *App) commitLayout() {
 		a.notify("padding 无效：%v", err)
 		return
 	}
-	layout := &document.Layout{
-		Mode:    document.LayoutMode(a.layoutMode.Peek()),
-		Gap:     gap,
-		Padding: pad,
-		Align:   a.layoutAlign.Peek(),
+	// 从原布局克隆再覆盖界面上的六个字段：justify / clip 等没被改动的
+	// 字段因此不会因为改 gap 被抹掉。
+	layout := snap.SelectedNode.Layout.Clone()
+	if layout == nil {
+		layout = &document.Layout{Mode: document.LayoutFree}
 	}
+	layout.Mode = document.LayoutMode(a.layoutMode.Peek())
+	layout.Gap = gap
+	layout.Padding = pad
+	layout.Align = a.layoutAlign.Peek()
+	layout.Justify = a.layoutJustify.Peek()
+	layout.Clip = a.layoutClip.Peek()
 	if _, err := a.ctl.SetNodeLayout(snap.Selected, layout); err != nil && err != ErrNoChange {
 		a.notify("布局未更新：%v", err)
 	}

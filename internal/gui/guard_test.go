@@ -547,3 +547,146 @@ func TestGuardPageSwitchFitsAndRestoresSelection(t *testing.T) {
 		t.Fatalf("selection after deleting the remembered node = %q, want the page root", got)
 	}
 }
+
+// ── M4.1 补丁：取消保存不得回放旧动作 / 布局编辑不得抹字段 ──────────────────
+
+// TestGuardPathCancelClearsPendingSave 取消"保存并继续"的路径框后，
+// 之后手动另存为不能把早先的关窗动作用出来。
+func TestGuardPathCancelClearsPendingSave(t *testing.T) {
+	dir := t.TempDir()
+	a, tt := dirtyApp(t) // 有未保存改动，且没有落地路径
+	id := a.ctl.SelectedNodeID()
+
+	closed := false
+	if a.RequestClose(func() { closed = true }) {
+		t.Fatal("a dirty document must not close silently")
+	}
+	tt.Frame()
+	if !tt.HasText("有未保存的改动") {
+		t.Fatalf("no confirm dialog: %v", tt.Texts())
+	}
+
+	// 保存并继续 → 没有路径 → 打开另存为对话框 → 取消。
+	if err := tt.Click("保存并继续"); err != nil {
+		t.Fatalf("save and continue: %v", err)
+	}
+	tt.Frame()
+	if !a.pathOpen.Peek() {
+		t.Fatal("saving without a path should ask for one")
+	}
+	if err := tt.Click("取消"); err != nil {
+		t.Fatalf("cancel path dialog: %v", err)
+	}
+	tt.Frame()
+	if a.pendingAfterSave != nil {
+		t.Fatal("cancelling the path dialog must drop the pending close")
+	}
+
+	// 手动另存为：文档照常保存，但绝不能被关闭。
+	if err := tt.Click("另存为…"); err != nil {
+		t.Fatalf("open save as: %v", err)
+	}
+	tt.Frame()
+	target := filepath.Join(dir, "manual.wishframe.json")
+	if err := tt.Focus("文件路径"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type(target)
+	if err := tt.Click("确定"); err != nil {
+		t.Fatalf("confirm save as: %v", err)
+	}
+	tt.Frame()
+
+	if closed {
+		t.Fatal("the cancelled close action ran during a manual save")
+	}
+	if a.ctl.Dirty() {
+		t.Fatal("the manual save should have written the file")
+	}
+	if _, ok := mustPage(t, a.ctl).FindNode(id); !ok {
+		t.Fatal("the document was reset by a stale pending action")
+	}
+	if _, err := storage.NewJSONFileStore().Load(target); err != nil {
+		t.Fatalf("saved file is not readable: %v", err)
+	}
+}
+
+// TestGuardLayoutEditPreservesJustifyAndClip 改 gap/padding 不能抹掉 justify/clip，
+// 而改 justify/clip 本身要能撤销与重做。
+func TestGuardLayoutEditPreservesJustifyAndClip(t *testing.T) {
+	a := newTestApp(t)
+	if _, err := a.ctl.AddWidget(document.KindContainer); err != nil {
+		t.Fatal(err)
+	}
+	root := mustPage(t, a.ctl).Root.ID
+
+	full := &document.Layout{
+		Mode: document.LayoutRow, Gap: 8, Padding: 4,
+		Align: document.AlignCenter, Justify: document.JustifySpaceBetween, Clip: true,
+	}
+	if _, err := a.ctl.SetNodeLayout(root, full); err != nil {
+		t.Fatalf("SetNodeLayout: %v", err)
+	}
+
+	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
+	a.ctl.Select(root)
+	tt.Frame()
+
+	// 只改 gap：justify 与 clip 必须原样保留。
+	a.layoutGap.Set("20")
+	a.commitLayout()
+	tt.Frame()
+	got := mustPage(t, a.ctl).Root.Layout
+	if got == nil || got.Gap != 20 {
+		t.Fatalf("layout = %+v, want gap 20", got)
+	}
+	if got.Justify != document.JustifySpaceBetween || !got.Clip {
+		t.Fatalf("editing gap wiped fields: %+v", got)
+	}
+
+	// 同样的值再提交一次：不产生事务。
+	rev := a.ctl.Revision()
+	if _, err := a.ctl.SetNodeLayout(root, got.Clone()); err != ErrNoChange {
+		t.Fatalf("repeat = %v, want ErrNoChange", err)
+	}
+	if a.ctl.Revision() != rev {
+		t.Fatal("a no-op layout commit bumped the revision")
+	}
+
+	// 改 justify：可撤销、可重做。
+	a.layoutJustify.Set(document.JustifyEnd)
+	a.commitLayout()
+	if got := mustPage(t, a.ctl).Root.Layout; got.Justify != document.JustifyEnd {
+		t.Fatalf("justify = %q, want end", got.Justify)
+	}
+	if _, err := a.ctl.Undo(); err != nil {
+		t.Fatalf("undo: %v", err)
+	}
+	if got := mustPage(t, a.ctl).Root.Layout; got.Justify != document.JustifySpaceBetween {
+		t.Fatalf("after undo justify = %q", got.Justify)
+	}
+	if _, err := a.ctl.Redo(); err != nil {
+		t.Fatalf("redo: %v", err)
+	}
+	if got := mustPage(t, a.ctl).Root.Layout; got.Justify != document.JustifyEnd {
+		t.Fatalf("after redo justify = %q", got.Justify)
+	}
+
+	// 关掉 clip：同样可撤销。
+	a.layoutClip.Set(false)
+	a.commitLayout()
+	if got := mustPage(t, a.ctl).Root.Layout; got.Clip {
+		t.Fatal("clip was not cleared")
+	}
+	if _, err := a.ctl.Undo(); err != nil {
+		t.Fatalf("undo clip: %v", err)
+	}
+	if got := mustPage(t, a.ctl).Root.Layout; !got.Clip {
+		t.Fatal("undo did not restore clip")
+	}
+	// 顺带确认对齐取值没有被动过。
+	if got := mustPage(t, a.ctl).Root.Layout; got.Align != document.AlignCenter {
+		t.Fatalf("align = %q, want center", got.Align)
+	}
+}

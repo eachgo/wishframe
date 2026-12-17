@@ -1289,7 +1289,8 @@ func validateVisible(n *document.Node, state document.NodeState) error {
 // sameLayout 比较两套排布参数是否等价（nil 与空 mode 都视为 free）。
 func sameLayout(a, b *document.Layout) bool {
 	na, nb := normalizeLayout(a), normalizeLayout(b)
-	return na.Mode == nb.Mode && na.Gap == nb.Gap && na.Padding == nb.Padding && na.Align == nb.Align
+	return na.Mode == nb.Mode && na.Gap == nb.Gap && na.Padding == nb.Padding &&
+		na.Align == nb.Align && na.Justify == nb.Justify && na.Clip == nb.Clip
 }
 
 // normalizeLayout 把 nil / 空 mode 归一到 free，便于比较。

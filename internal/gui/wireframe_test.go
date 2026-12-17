@@ -19,7 +19,7 @@ const (
 	testWinH        = 800
 )
 
-// allKindsPage 把 18 种控件铺成 3x6 的网格，每种都有足够的绘制面积。
+// allKindsPage 把 21 种控件铺成 3 列 7 行的网格，每种都有足够的绘制面积。
 func allKindsPage() *document.Page {
 	root := &document.Node{
 		ID:       "n_0001",
@@ -132,7 +132,7 @@ func TestDrawCanvasRendersEveryKind(t *testing.T) {
 	}
 }
 
-// TestDrawCanvasCoversAllKinds 确认 fixture 本身覆盖了全部 18 种控件。
+// TestDrawCanvasCoversAllKinds 确认 fixture 本身覆盖了全部 21 种控件。
 func TestDrawCanvasCoversAllKinds(t *testing.T) {
 	page := allKindsPage()
 	if len(page.Root.Children) != len(document.AllNodeKinds) {
@@ -416,5 +416,56 @@ func TestDrawCanvasHighlightsFollowComputedRect(t *testing.T) {
 	declared := ui.Rect{X: box.X + 400, Y: box.Y + 200, W: 100, H: 40}
 	if ink := inkIn(img, ui.Rect{X: declared.X, Y: declared.Y - 1, W: declared.W, H: 3}); ink != 0 {
 		t.Fatalf("highlight still drawn at the declared rect (%d ink)", ink)
+	}
+}
+
+// TestDrawCanvasClipCutsBleed layout.clip 必须真的把出血子节点裁在容器边界内。
+func TestDrawCanvasClipCutsBleed(t *testing.T) {
+	render := func(clip bool) *image.RGBA {
+		panel := &document.Node{
+			ID: "panel", Name: "panel", Kind: document.KindCard,
+			Rect:   document.Rect{X: 50, Y: 50, W: 200, H: 150},
+			Layout: &document.Layout{Mode: document.LayoutFree, Clip: clip},
+			Children: []*document.Node{{
+				ID: "bleed", Name: "bleed", Kind: document.KindPlaceholder,
+				Rect: document.Rect{W: 100, H: 100},
+				Placement: &document.PlacementSpec{
+					Position: document.PlacementOverlay,
+					Anchor:   document.AnchorCenterRight,
+					WMode:    document.SizePercent, WPct: f64ptr(150),
+					// 右移 100：宽度 150% 的右对齐块因此真的越过容器右缘。
+					OffsetX: 100,
+				},
+			}},
+		}
+		page := &document.Page{
+			ID: "p", Name: "p", Viewport: document.Viewport{W: 600, H: 400},
+			Root: &document.Node{
+				ID: "root", Name: "root", Kind: document.KindContainer,
+				Rect:     document.Rect{W: 600, H: 400},
+				Children: []*document.Node{panel},
+			},
+		}
+		img, _ := renderCanvas(t, RenderState{
+			Page:          page,
+			Viewport:      IdentityTransform(),
+			ComputedRects: document.ComputePageLayout(page),
+		})
+		return img
+	}
+
+	// 子节点宽 300、右缘在 450，超出容器右缘（250）200px。
+	outside := ui.Rect{X: 260, Y: 60, W: 180, H: 130}
+	clipped := render(true)
+	if ink := inkIn(clipped, outside); ink != 0 {
+		t.Fatalf("clip did not cut the bleed: %d ink pixels outside the container", ink)
+	}
+	// 容器内部仍然有子节点的痕迹。
+	if ink := inkIn(clipped, ui.Rect{X: 60, Y: 60, W: 180, H: 130}); ink < 20 {
+		t.Fatalf("clipped child vanished inside the container (%d ink)", ink)
+	}
+	// 关掉 clip 时同样的像素必须出现，证明差异来自裁剪而不是别处没画。
+	if ink := inkIn(render(false), outside); ink == 0 {
+		t.Fatal("without clip the bleed should be visible outside the container")
 	}
 }

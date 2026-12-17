@@ -143,11 +143,17 @@ Claude Desktop、Cursor 等客户端（stdio 传输，stdout 只有协议帧，�
 
 ## 当前状态
 
-**M3 已完成 · 状态、布局与生态闭环**：在 M1 的线框画布与 M2 的实时 Bridge/CLI 之上，补齐了
-动态面板 States（按状态隐藏子节点与覆盖文案）、Row/Column/Grid 自动布局（纯 Go 求解器，
-不改写 AST）、`wf mcp`（stdio MCP Server，七个工具）以及 ZIP 多层级归档
-（`*.wishframe`，与单文件 JSON 无损互转，固定时间戳因此仍可进 Git）。
-`gofmt` / `go build` / `go vet` / `go test -race ./...` 全绿，零 cgo，除 `mygo` 外无第三方依赖。
+**M4 已完成（含 M4.1 修复）· 布局引擎 v2 与 21 种控件**：在 M3 的状态机/自动布局之上，
+补齐了 `PlacementSpec`（`flow`/`overlay`、`fixed`/`fill`(权重)/`percent`、9 点锚点、
+`offset`，允许 `w_pct > 100` 出血）、主轴 `justify` 五种分布、`layout.clip` 裁剪、
+`card`/`segmented`/`slider` 三种新控件与占位符四种形状（rect/circle/capsule/irregular）、
+按钮图文排布（`text_only`/`icon_only`/`icon_left`/`icon_top`）；工具栏改为图标为主；
+仓库接入官方 mygo 构建（`mygo.json` + `resources/icon.png` + `go tool mygo`），
+`go tool mygo build -skip-installer` 可直接产出 `build/windows-amd64/Wishframe.exe`。
+M4.1 清掉了 P0 数据安全项（未保存确认、NaN/Inf、保存竞态、坏文件启动）与渲染缺口
+（中文宽度、表格数据行、切换页视口）。
+`gofmt` / `go build` / `go vet` / `go tool mygo vet` / `go test -race ./...` 全绿，
+零 cgo，除 `mygo` 外无第三方依赖。
 
 | 文档 / 包 | 内容 |
 | :--- | :--- |
@@ -166,7 +172,7 @@ Claude Desktop、Cursor 等客户端（stdio 传输，stdout 只有协议帧，�
 
 1. `canvas_math.go` / `snap.go` —— 纯几何：坐标变换、命中检测、8 向手柄、吸附引擎；
 2. `state.go` / `props.go` / `kinds.go` —— `Controller`：选择、拖拽草稿、以及经命令总线提交的编辑操作；
-3. `wireframe.go` —— 18 种控件的线框绘制（含选中框、手柄、参考线、批注角标、变更高亮）；
+3. `wireframe.go` —— 21 种控件的线框绘制（含选中框、手柄、参考线、批注角标、变更高亮）；
 4. `app.go` / `outline.go` / `inspector.go` / `canvas_view.go` —— mygo 三栏工作区。
 
 完整需求以 `doc/spec.md` 为唯一事实来源（single source of truth），本 README 只做导航。
@@ -210,7 +216,10 @@ M4 会继续复用 `internal/bridge` 的同一套方法与错误码：MCP 已经
 | M1 | ✅ 已完成 · mygo 线框画布 MVP：三栏工作区、18 种控件渲染、拖拽/吸附、命名、批注、本地读写 |
 | M2 | ✅ 已完成 · DevTools 协议与 CLI：本地 Bridge、`wf` 命令行、实时热更新与变更高亮 |
 | M3 | ✅ 已完成 · 动态 States、Row/Column/Grid 自动布局、MCP Server、ZIP/JSON 双存储定案 |
-| M4 | 页面跳转连线、`page.snapshot` 位图快照、打包分发 |
+| M4 | ✅ 已完成 · 布局引擎 v2（PlacementSpec/Layout v2）、21 种控件、图标工具栏、官方 mygo 打包链路 |
+| M4.1 | ✅ 已完成 · P0 数据安全（未保存确认 / NaN / 保存竞态）、中文宽度、切页视图、构建对齐 |
+| M4.2 | 交互与无障碍打磨（Wave 2）：失焦提交、内联报错、键盘导航、对比度与语义 |
+| M5 | 页面跳转连线、`page.snapshot` 位图快照、分发 |
 
 ## 开发前提
 

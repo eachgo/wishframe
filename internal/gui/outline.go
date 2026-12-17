@@ -9,7 +9,7 @@ import (
 	"github.com/eachgo/wishframe/internal/document"
 )
 
-// outlinePane 是左侧栏：上半区语义节点大纲树，下半区 18 种控件托盘。
+// outlinePane 是左侧栏：上半区语义节点大纲树，下半区 21 种控件托盘。
 func (a *App) outlinePane() {
 	ui.Column().Style(s.Of(paneSty, s.Width(paneLeftWidth), s.MinWidth(paneLeftWidth))).Children(func() {
 		ui.Text("大纲").Style(paneHeadSty)
@@ -95,7 +95,7 @@ func (a *App) outlineRow(n *document.Node, depth int, snap *WorkspaceSnapshot, r
 	})
 }
 
-// widgetTray 是 18 种语义控件的插入托盘，按类别每行三个。
+// widgetTray 是 21 种语义控件的插入托盘，按类别每行三个。
 func (a *App) widgetTray() {
 	ui.Column().Style(sectionSty).Children(func() {
 		kinds := document.AllNodeKinds

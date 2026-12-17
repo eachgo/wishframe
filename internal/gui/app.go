@@ -202,6 +202,8 @@ type App struct {
 	layoutGap     *ui.Signal[string]
 	layoutPadding *ui.Signal[string]
 	layoutAlign   *ui.Signal[string]
+	layoutJustify *ui.Signal[string]
+	layoutClip    *ui.Signal[bool]
 	stateName     *ui.Signal[string]
 	stateText     *ui.Signal[string]
 	stateVisible  *ui.Signal[string]
@@ -345,6 +347,8 @@ func NewAppWithController(c *Controller) *App {
 		layoutGap:       ui.NewSignal("0"),
 		layoutPadding:   ui.NewSignal("0"),
 		layoutAlign:     ui.NewSignal(document.AlignStart),
+		layoutJustify:   ui.NewSignal(document.JustifyStart),
+		layoutClip:      ui.NewSignal(false),
 		stateName:       ui.NewSignal(""),
 		stateText:       ui.NewSignal(""),
 		stateVisible:    ui.NewSignal(""),
@@ -497,6 +501,8 @@ func (a *App) refresh() {
 		a.layoutGap.Set(FormatNumber(layout.Gap))
 		a.layoutPadding.Set(FormatNumber(layout.Padding))
 		a.layoutAlign.Set(firstNonEmpty(layout.Align, document.AlignStart))
+		a.layoutJustify.Set(firstNonEmpty(layout.Justify, document.JustifyStart))
+		a.layoutClip.Set(layout.Clip)
 	}
 }
 
@@ -985,6 +991,9 @@ func (a *App) dialogs() {
 			ui.Button("取消").OnClick(func() {
 				a.pathOpen.Set(false)
 				a.overwriteOK.Set(false)
+				// 放弃这次保存也就放弃了它背后的"新建/打开/关窗"，
+				// 否则之后手动另存为会意外触发早先取消的动作。
+				a.pendingAfterSave = nil
 			})
 		})
 	})

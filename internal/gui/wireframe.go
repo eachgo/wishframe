@@ -186,8 +186,17 @@ func drawNode(p *ui.Painter, st RenderState, n *document.Node, toScreen func(doc
 		drawKind(p, n, r, zoom, document.EffectiveText(n))
 	}
 	// 被当前动态状态隐藏的子节点不绘制：画布必须与状态一致。
-	for _, c := range document.VisibleChildren(n) {
-		drawNode(p, st, c, toScreen, zoom, badges)
+	drawChildren := func() {
+		for _, c := range document.VisibleChildren(n) {
+			drawNode(p, st, c, toScreen, zoom, badges)
+		}
+	}
+	// layout.clip：容器的子节点严格裁在自己的边界内，
+	// 这样 w_pct > 100 的出血元素只会在明确允许出血的容器里溢出。
+	if n.Layout != nil && n.Layout.Clip && r.W > 0.5 && r.H > 0.5 {
+		p.Clip(r, 0, drawChildren)
+	} else {
+		drawChildren()
 	}
 	if count := st.OpenAnnotations[n.ID]; count > 0 && r.W > 0.5 {
 		*badges = append(*badges, annotationBadge{x: r.X + r.W - 4, y: r.Y + 4, count: count})
