@@ -13,6 +13,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/eachgo/wishframe/internal/bridge"
 	"github.com/eachgo/wishframe/internal/document"
 	"github.com/eachgo/wishframe/internal/storage"
 )
@@ -196,6 +197,7 @@ type App struct {
 	pageChoice      *ui.Signal[string]
 	pageStateChoice *ui.Signal[string]
 	msg             *ui.Signal[string]
+	msgLevel        *ui.Signal[string] // info / ok / error，决定状态栏语义色
 
 	// 检查器：自动布局与动态状态草稿
 	layoutMode    *ui.Signal[string]
@@ -214,6 +216,8 @@ type App struct {
 	pathDraft *ui.Signal[string]
 	// overwriteOK 是"目标已存在"的二次确认：第一次点确定只提示，第二次才写。
 	overwriteOK *ui.Signal[bool]
+	// pathErr 是路径对话框内部的红色内联错误（U-103）。
+	pathErr *ui.Signal[string]
 
 	// 未保存确认（新建 / 打开 / 关窗）
 	confirmOpen *ui.Signal[bool]
@@ -222,6 +226,15 @@ type App struct {
 	pending func()
 	// pendingAfterSave 在"保存并继续"还需要先选路径时挂起。
 	pendingAfterSave func()
+	// 智能体状态面板（C-203）：地址、发现文件、失败原因。
+	agentOpen     *ui.Signal[bool]
+	bridgeDisc    bridge.Discovery
+	bridgeDiscAt  string
+	bridgeFailure string
+
+	// 最近一次删除的节点：撤销后把选区还回去（C-206）。
+	lastDeleted string
+
 	// closeAllowed 记住"用户已经确认过放弃改动"：否则 win.Close() 会再次触发
 	// OnClose，把确认框又弹一遍。
 	closeAllowed bool
@@ -252,8 +265,9 @@ type App struct {
 	fitPending ViewportTransform
 	fitTries   int
 
-	canvas    ui.Element
-	titleHook func(string)
+	canvas        ui.Element
+	outlineScroll ui.Element
+	titleHook     func(string)
 
 	// 视图上下文：Bridge 的 HTTP 协程要用它把状态更新派发回主线程。
 	viewCtx atomic.Pointer[ui.Context]
@@ -328,7 +342,7 @@ func NewAppWithLoad(file string) *App {
 	}
 	if err := a.ctl.Open(file); err != nil {
 		// Open 失败不改动任何状态，所以这里仍然是一份干净的空白文档。
-		a.notify("打开 %s 失败，已从空白文档启动：%s", file, humanError(err))
+		a.notifyErr("打开 %s 失败，已从空白文档启动：%s", file, humanError(err))
 	}
 	return a
 }
@@ -361,10 +375,13 @@ func NewAppWithController(c *Controller) *App {
 		stateText:       ui.NewSignal(""),
 		stateVisible:    ui.NewSignal(""),
 		msg:             ui.NewSignal(""),
+		msgLevel:        ui.NewSignal(msgInfo),
+		agentOpen:       ui.NewSignal(false),
 		pathOpen:        ui.NewSignal(false),
 		pathMode:        ui.NewSignal(pathModeOpen),
 		pathDraft:       ui.NewSignal(""),
 		overwriteOK:     ui.NewSignal(false),
+		pathErr:         ui.NewSignal(""),
 		confirmOpen:     ui.NewSignal(false),
 		confirmKind:     ui.NewSignal(""),
 		pinOpen:         ui.NewSignal(false),
@@ -420,6 +437,27 @@ func (a *App) post(fn func()) {
 func (a *App) SetBridge(addr string) {
 	a.bridge.setAddr(addr)
 	a.publishBridge()
+}
+
+// AttachBridge 记录发现信息与路径，状态面板据此显示可复制的连接命令（C-203）。
+func (a *App) AttachBridge(disc bridge.Discovery, path string) {
+	a.bridgeDisc = disc
+	a.bridgeDiscAt = path
+	a.bridgeFailure = ""
+	a.bridge.setAddr(disc.Addr)
+	a.publishBridge()
+}
+
+// SetBridgeError 记录 Bridge 启动/监听失败的可读原因：状态胶囊不再静默显示
+// offline，面板与状态栏都会说明为什么（C-203）。
+func (a *App) SetBridgeError(err error) {
+	if err == nil {
+		return
+	}
+	a.bridgeFailure = humanError(err)
+	a.bridge.setAddr("")
+	a.publishBridge()
+	a.notifyErr("%s", a.bridgeFailure)
 }
 
 // NoteBridgeActivity 记录一次 Bridge 请求。可由 HTTP 协程调用。
@@ -524,8 +562,24 @@ func (a *App) refresh() {
 	}
 }
 
-// notify 在底部状态栏显示一条提示。
-func (a *App) notify(format string, args ...any) {
+// 状态栏消息的级别（V-107）。
+const (
+	msgInfo  = "info"
+	msgOK    = "ok"
+	msgError = "error"
+)
+
+// notify 在底部状态栏显示一条普通提示。
+func (a *App) notify(format string, args ...any) { a.say(msgInfo, format, args...) }
+
+// notifyOK 是成功反馈（绿色）。
+func (a *App) notifyOK(format string, args ...any) { a.say(msgOK, format, args...) }
+
+// notifyErr 是失败反馈（红色）。
+func (a *App) notifyErr(format string, args ...any) { a.say(msgError, format, args...) }
+
+func (a *App) say(level, format string, args ...any) {
+	a.msgLevel.Set(level)
 	a.msg.Set(fmt.Sprintf(format, args...))
 }
 
@@ -580,12 +634,12 @@ func (a *App) toolbar() {
 
 			ui.Divider()
 
-			ui.Text("页面").Style(paneMutedSty)
-			ui.Select(a.pageChoice, a.pageNames).OnChange(a.switchPage)
+			ui.Text("页面").Style(descHint)
+			ui.Select(a.pageChoice, a.pageNames).Label("页面").OnChange(a.switchPage)
 
 			// 页面级动态状态：没有状态时禁用并显示"默认（无状态）"，但不整块消失，
 			// 否则切页时右侧控件会横向跳动（C-105）。
-			ui.Text("状态").Style(paneMutedSty)
+			ui.Text("状态").Style(descHint)
 			ui.SelectNamed(a.pageStateChoice, a.pageStateNames, pageStateLabel).
 				Label("页面状态").
 				Disabled(func() bool {
@@ -613,11 +667,11 @@ func (a *App) toolbar() {
 			a.gridButton()
 			a.iconButton("适应窗口", "把整页缩放居中放进窗口", iconFit, func() {
 				a.fitNow()
-				a.notify("已适应窗口")
+				a.notifyOK("%s", a.fitMessage())
 			})
-			a.iconButton("100%", "缩放复位为 100%%", iconZoom, func() {
+			a.iconButton("100%", "缩放复位为 100%", iconZoom, func() {
 				a.ctl.SetViewport(IdentityTransform())
-				a.notify("缩放已复位为 100%%")
+				a.notifyOK("缩放已复位为 100%%")
 			})
 
 			// 只在画布上确实有智能体变更高亮时才出现，点一下确认已知悉。
@@ -627,13 +681,99 @@ func (a *App) toolbar() {
 			}, func() {
 				a.iconButton("清除高亮", "确认智能体改动，清除画布高亮", iconSparkle, func() {
 					a.ctl.ClearHighlighted()
-					a.notify("已清除智能体变更高亮")
+					a.notifyOK("已清除智能体变更高亮")
 				})
 			})
 
 			ui.Spacer()
-			ui.Text(a.headline).Style(paneMutedSty)
+			a.agentButton()
 		})
+}
+
+// migrateDiscovery 在"另存为"换了目录时把 .wf-bridge.json 迁到新目录（C-209）。
+//
+// 只清理自己写的那一份：旧文件的 token 与本进程一致才删除，避免误删别的实例。
+func (a *App) migrateDiscovery(path string) {
+	if a.bridgeDiscAt == "" || a.bridgeDisc.Addr == "" {
+		return
+	}
+	newDir := filepath.Dir(path)
+	oldDir := filepath.Dir(a.bridgeDiscAt)
+	if newDir == oldDir {
+		return
+	}
+	if _, err := bridge.WriteDiscovery(newDir, a.bridgeDisc); err != nil {
+		a.notifyErr("发现文件迁移失败：%s", humanError(err))
+		return
+	}
+	if old, err := bridge.ReadDiscovery(a.bridgeDiscAt); err == nil && old.Token == a.bridgeDisc.Token {
+		_ = bridge.RemoveDiscovery(a.bridgeDiscAt)
+	}
+	a.bridgeDiscAt = bridge.DiscoveryPath(newDir)
+	a.notifyOK("Bridge 发现文件已迁到 %s", shortenPath(newDir, 40))
+}
+
+// agentStatusText 是面板里的第一行：在线地址，或离线原因（C-203）。
+func (a *App) agentStatusText() string {
+	// 读快照信号：面板开着时状态变化也要跟着刷新（mygo vet 也会检查这一点）。
+	if addr := a.bridgeInfo.Get().Addr; addr != "" {
+		return "状态：已连接 127.0.0.1 随机端口 · " + addr
+	}
+	if a.bridgeFailure != "" {
+		return "状态：未连接 —— " + a.bridgeFailure
+	}
+	return "状态：未连接 —— 本次启动没有开启 Bridge（--no-bridge 或端口监听失败）"
+}
+
+// agentDiscoveryText 显示发现文件路径，过长时截断。
+func (a *App) agentDiscoveryText() string {
+	if a.bridgeDiscAt == "" {
+		return "（本次未写入）"
+	}
+	return shortenPath(a.bridgeDiscAt, 60)
+}
+
+// agentActivityText 汇总最近一次活动与调用次数。
+func (a *App) agentActivityText() string {
+	info := a.bridgeInfo.Get()
+	if info.Requests == 0 || info.LastActivity.IsZero() {
+		return "还没有收到请求"
+	}
+	return fmt.Sprintf("%s · 累计 %d 次调用", info.LastActivity.Format("15:04:05"), info.Requests)
+}
+
+// agentButton 是右上角的智能体状态胶囊：显示在线/离线，点开看详情（C-203）。
+func (a *App) agentButton() {
+	el := ui.ButtonBase().
+		Label("智能体状态").
+		Tooltip("查看 Bridge 状态与 wf 连接命令").
+		Style(s.Of(
+			s.Padding(4, 8), s.Radius(6), s.Gap(6),
+			s.Background(s.Palette.Surface),
+			s.Hover(s.Background(s.Palette.SurfaceHover)),
+			s.Pressed(s.Background(s.Palette.SurfacePressed)),
+			s.Cursor(s.CursorPointer),
+		)).
+		OnClick(func() { a.agentOpen.Set(true) })
+	el.Children(func() {
+		// 在线绿点 / 离线灰点，颜色跟状态一起变。
+		ui.Box().
+			Style(s.Of(s.Width(7), s.Height(7), s.Radius(4), s.Dynamic(func() s.Attr {
+				if a.bridgeInfo.Get().Addr == "" {
+					return s.Background(s.Palette.Danger)
+				}
+				return s.Background(s.Palette.Success)
+			})))
+		ui.Text(a.headline).Style(s.Of(descHint, s.SingleLine(true)))
+	})
+}
+
+// bridgeCommand 是"一键复制"给智能体的命令（C-203）。
+func (a *App) bridgeCommand() string {
+	if a.bridgeDiscAt != "" {
+		return "wf --bridge " + a.bridgeDiscAt + " summary"
+	}
+	return "wf summary"
 }
 
 // 图标按钮的尺寸与状态外观：正方形点击区、圆角、悬停/按下各有一层底色。
@@ -725,12 +865,22 @@ func (a *App) statusline() {
 		Role(ui.RoleStatus).
 		Label(a11yStatus).
 		Children(func() {
-			ui.Text(a.statusText).Style(paneMutedSty)
+			ui.Text(a.statusText).Style(s.Of(descHint, s.SingleLine(true)))
 			ui.Spacer()
-			ui.Text(a.agentSummary).Style(paneMutedSty)
+			ui.Text(a.agentSummary).Style(s.Of(descHint, s.SingleLine(true)))
 			// 反馈区自己的名字会随消息变化，读屏软件在 RoleStatus（aria-live）
-			// 下会把它念出来。
-			ui.Text(a.message).Label(a.message).Style(paneMutedSty)
+			// 下会把它念出来；颜色随级别变（普通/成功/失败）。
+			ui.Text(a.message).
+				Label(a.message).
+				Style(s.Of(descBody, s.SingleLine(true), s.Dynamic(func() s.Attr {
+					switch a.msgLevel.Get() {
+					case msgOK:
+						return s.TextColor(s.Palette.Success)
+					case msgError:
+						return s.TextColor(s.Palette.Danger)
+					}
+					return s.TextColor(s.Palette.TextMuted)
+				})))
 		})
 }
 
@@ -743,7 +893,20 @@ func (a *App) statusText() string {
 	if path == "" {
 		path = "（未保存）"
 	}
+	// 长路径压成一行：保留开头与结尾，避免折行把底部栏撑高（N-211）。
+	path = shortenPath(path, 46)
 	return fmt.Sprintf("当前文件：%s · 缩放 %s%%", path, strconv.Itoa(int(snap.VP.Normalized().Zoom*100+0.5)))
+}
+
+// shortenPath 把过长的路径截成"开头…结尾"，保证状态栏始终单行。
+func shortenPath(path string, limit int) string {
+	runes := []rune(path)
+	if len(runes) <= limit {
+		return path
+	}
+	head := limit / 3
+	tail := limit - head - 1
+	return string(runes[:head]) + "…" + string(runes[len(runes)-tail:])
 }
 
 func (a *App) message() string { return a.msg.Get() }
@@ -765,7 +928,7 @@ func (a *App) newDocument() {
 		a.ctl.Reset(NewDefaultDocument())
 		a.renaming.Set("")
 		a.fitNow()
-		a.notify("已新建空白 main_window 文档")
+		a.notifyOK("已新建空白 main_window 文档")
 	})
 }
 
@@ -776,6 +939,16 @@ func (a *App) fitNow() {
 		return
 	}
 	a.needFit = true
+}
+
+// fitMessage 描述刚才那次"适应窗口"的结果（C-306）：
+// 页面大到一个屏幕放不下而触底最小比例时，要如实说明被夹住了。
+func (a *App) fitMessage() string {
+	zoom := a.ctl.Viewport().Normalized().Zoom
+	if zoom <= MinZoom+1e-9 {
+		return fmt.Sprintf("页面过大，已缩至最小比例 %d%%", int(MinZoom*100))
+	}
+	return fmt.Sprintf("已适应窗口（%d%%）", int(zoom*100+0.5))
 }
 
 // stateNoneValue 是"默认（无状态）"在下拉里的取值：空串没法作为选项值显示。
@@ -810,7 +983,7 @@ func (a *App) switchPageState() {
 		name = "" // 回到默认：清空激活态
 	}
 	if _, err := a.ctl.SetActiveState(a.ctl.PageID(), "", name); err != nil && err != ErrNoChange {
-		a.notify("切换状态失败：%s", humanError(err))
+		a.notifyErr("切换状态失败：%s", humanError(err))
 	}
 }
 
@@ -823,11 +996,15 @@ func (a *App) switchPage() {
 	for i := range snap.Doc.Pages {
 		if snap.Doc.Pages[i].Name == name || snap.Doc.Pages[i].ID == name {
 			if err := a.ctl.SetPage(snap.Doc.Pages[i].ID); err != nil {
-				a.notify("%s", humanError(err))
+				a.notifyErr("%s", humanError(err))
 				return
 			}
-			// 新页的视口/尺寸完全不同：适应窗口，避免内容落在视口外（N-101）。
+			// 新页的视口/尺寸完全不同：适应窗口，避免内容落在视口外（N-101）；
+			// 大纲也回到顶部，别停在上一页的滚动位置（N-106）。
 			a.fitNow()
+			if a.outlineScroll.Valid() {
+				a.outlineScroll.ScrollTo(0, 0)
+			}
 			return
 		}
 	}
@@ -835,18 +1012,27 @@ func (a *App) switchPage() {
 
 func (a *App) undo() {
 	if _, err := a.ctl.Undo(); err != nil {
-		a.notify("无可撤销：%s", humanError(err))
+		a.notifyErr("无可撤销：%s", humanError(err))
 		return
 	}
-	a.notify("已撤销")
+	// 撤销把删掉的节点还回来时，把选中状态也还回去（C-206）。
+	if id := a.lastDeleted; id != "" {
+		if page, ok := a.ctl.Page(); ok {
+			if _, ok := page.FindNode(id); ok {
+				a.ctl.Select(id)
+				a.lastDeleted = ""
+			}
+		}
+	}
+	a.notifyOK("已撤销")
 }
 
 func (a *App) redo() {
 	if _, err := a.ctl.Redo(); err != nil {
-		a.notify("无可重做：%s", humanError(err))
+		a.notifyErr("无可重做：%s", humanError(err))
 		return
 	}
-	a.notify("已重做")
+	a.notifyOK("已重做")
 }
 
 func (a *App) save() {
@@ -855,35 +1041,37 @@ func (a *App) save() {
 			a.openPathDialog(pathModeSave)
 			return
 		}
-		a.notify("保存失败：%s", humanError(err))
+		a.notifyErr("保存失败：%s", humanError(err))
 		return
 	}
-	a.notify("已保存到 %s", a.ctl.Path())
+	a.notifyOK("已保存到 %s", a.ctl.Path())
 }
 
 func (a *App) openPathDialog(mode string) {
 	a.pathMode.Set(mode)
 	a.pathDraft.Set(a.ctl.Path())
 	a.overwriteOK.Set(false)
+	a.pathErr.Set("")
 	a.pathOpen.Set(true)
 }
 
 func (a *App) commitPathDialog() {
 	path := strings.TrimSpace(a.pathDraft.Peek())
 	if path == "" {
-		a.notify("请填写文件路径")
+		a.pathErr.Set("请填写文件路径")
 		return
 	}
 
 	if a.pathMode.Peek() == pathModeOpen {
 		// 打开失败时直接收手：文档、视图变换都不许被这次失败改写（P-103）。
-		if err := a.ctl.Open(path); err != nil {
-			a.notify("打开失败：%s", humanError(err))
+		// 错误留在对话框内（U-103），否则它会被弹层压暗、用户看不到。
+		if err := a.openFile(path); err != nil {
+			a.pathErr.Set(humanError(err))
 			return
 		}
-		a.fitNow()
+		a.pathErr.Set("")
 		a.pathOpen.Set(false)
-		a.notify("已打开 %s", path)
+		a.notifyOK("已打开 %s", path)
 		return
 	}
 
@@ -896,12 +1084,14 @@ func (a *App) commitPathDialog() {
 		return
 	}
 	if err := a.ctl.SaveAs(path); err != nil {
-		a.notify("保存失败：%s", humanError(err))
+		a.pathErr.Set(humanError(err))
 		return
 	}
+	a.pathErr.Set("")
 	a.pathOpen.Set(false)
 	a.overwriteOK.Set(false)
-	a.notify("%s %s", savedPrefix, path)
+	a.notifyOK("%s %s", savedPrefix, path)
+	a.migrateDiscovery(path)
 	a.runPendingAfterSave()
 }
 
@@ -955,11 +1145,27 @@ func (a *App) commitRenameFrom(nodeID string, refocus bool) {
 }
 
 func (a *App) deleteSelected() {
+	// 删除前先记住名字与子树规模：反馈里要说清楚删掉了什么（U-204）。
+	// 必须用控制器里的"当前选中"，快照可能还是上一帧的（比如刚用代码改过选区）。
+	name, children, id := "", 0, a.ctl.SelectedNodeID()
+	if node, ok := a.ctl.SelectedNode(); ok {
+		name = node.Name
+		document.WalkNodes(node, func(n *document.Node) bool {
+			children++
+			return true
+		})
+		children-- // 不含被删节点自己
+	}
 	if _, err := a.ctl.DeleteSelected(); err != nil {
-		a.notify("删除失败：%s", humanError(err))
+		a.notifyErr("删除失败：%s", humanError(err))
 		return
 	}
-	a.notify("已删除部件")
+	a.lastDeleted = id
+	if children > 0 {
+		a.notifyOK("已删除「%s」及 %d 个子节点，可按 Ctrl+Z 撤销", name, children)
+		return
+	}
+	a.notifyOK("已删除「%s」，可按 Ctrl+Z 撤销", name)
 }
 
 func (a *App) commitName() {
@@ -973,7 +1179,7 @@ func (a *App) commitName() {
 		return
 	}
 	a.clearFieldError(errName)
-	a.notify("已改名")
+	a.notifyOK("已改名")
 }
 
 func (a *App) commitGeometry() {
@@ -1032,7 +1238,7 @@ func (a *App) commitProp(field string) {
 
 func (a *App) commitPropBool(field string, on bool) {
 	if _, err := a.ctl.SetSelectedPropBool(field, on); err != nil {
-		a.notify("属性未更新：%s", humanError(err))
+		a.notifyErr("属性未更新：%s", humanError(err))
 	}
 }
 
@@ -1042,17 +1248,17 @@ func (a *App) addAnnotationTo(nodeID string, kind, body string) {
 		return
 	}
 	if _, err := a.ctl.AddNodeAnnotation(nodeID, document.AnnotationKind(kind), body); err != nil {
-		a.notify("批注未添加：%s", humanError(err))
+		a.notifyErr("批注未添加：%s", humanError(err))
 		return
 	}
 	a.annotBody.Set("")
 	a.pinBody.Set("")
-	a.notify("已钉入批注")
+	a.notifyOK("已钉入批注")
 }
 
 func (a *App) toggleAnnotation(id string) {
 	if _, err := a.ctl.ToggleAnnotationStatus(id); err != nil {
-		a.notify("批注状态未更新：%s", humanError(err))
+		a.notifyErr("批注状态未更新：%s", humanError(err))
 	}
 }
 
@@ -1061,17 +1267,24 @@ func (a *App) toggleAnnotation(id string) {
 func (a *App) dialogs() {
 	ui.Dialog(a.pathOpen, func(panel ui.Element) {
 		panel.Style(s.Of(s.Padding(16), s.Gap(10), s.Direction(s.Vertical), s.Width(520)))
-		ui.Text(a.pathTitle).Style(paneHeadSty)
-		ui.Text("输入 *.wishframe.json（单文件）或 *.wishframe（ZIP 归档）的路径；保存会原子写盘。").Style(paneMutedSty)
+		ui.Text(a.pathTitle).Style(descTitle)
+		ui.Text("选择文件位置：可以存成单个 .wishframe.json，也可以存成 .wishframe 归档包。").Style(descHint)
 		pathInput := ui.TextInput(a.pathDraft)
 		selectAllOnFocus(pathInput, a.pathDraft.Peek)
 		pathInput.
 			Placeholder("testdata/sample.wishframe.json 或 proto.wishframe").
-			OnChange(func() { a.overwriteOK.Set(false) }).
+			OnChange(func() {
+				a.overwriteOK.Set(false)
+				a.pathErr.Set("")
+			}).
 			OnSubmit(a.commitPathDialog).
 			Label("文件路径")
+		// 失败原因直接贴在输入框下面（U-103）：对话框不关，用户改一下就能重试。
+		ui.Show(func() bool { return a.pathErr.Get() != "" }, func() {
+			ui.Text(func() string { return a.pathErr.Get() }).Style(inlineErrorStyle)
+		})
 		ui.Show(func() bool { return a.overwriteOK.Get() }, func() {
-			ui.Text("目标文件已存在，继续会覆盖它。").Style(s.Of(s.FontSize(11), s.TextColor(s.Palette.Warning)))
+			ui.Text("目标文件已存在，继续会覆盖它。").Style(s.Of(descHint, s.TextColor(s.Palette.Warning)))
 		})
 		ui.Row().Style(rowSty).Children(func() {
 			ui.PrimaryButton(a.pathPrimaryLabel).OnClick(a.commitPathDialog)
@@ -1082,6 +1295,28 @@ func (a *App) dialogs() {
 				// 否则之后手动另存为会意外触发早先取消的动作。
 				a.pendingAfterSave = nil
 			})
+		})
+	})
+
+	ui.Dialog(a.agentOpen, func(panel ui.Element) {
+		panel.Style(s.Of(s.Padding(16), s.Gap(gapField), s.Direction(s.Vertical), s.Width(560)))
+		ui.Text("智能体连接").Style(descTitle)
+		// 这几行都随 Bridge 状态变化，交给绑定（函数）而不是在视图体里读一次。
+		ui.Text(a.agentStatusText).Style(descBody)
+		ui.Text(func() string { return "发现文件：" + a.agentDiscoveryText() }).Style(descHint)
+		ui.Text(func() string { return "最近活动：" + a.agentActivityText() }).Style(descHint)
+		ui.Text("在终端里运行：").Style(descHint)
+		ui.Text(a.bridgeCommand).Style(s.Of(descBody, s.Font("Consolas")))
+		ui.Row().Style(rowSty).Children(func() {
+			ui.PrimaryButton("复制连接命令").OnClick(func() {
+				ui.Current().WriteClipboard(a.bridgeCommand())
+				a.notifyOK("已复制命令：%s", a.bridgeCommand())
+			})
+			ui.Button("复制发现文件路径").OnClick(func() {
+				ui.Current().WriteClipboard(a.bridgeDiscAt)
+				a.notifyOK("已复制发现文件路径")
+			})
+			ui.Button("关闭").OnClick(func() { a.agentOpen.Set(false) })
 		})
 	})
 
@@ -1197,10 +1432,10 @@ func (a *App) confirmSaveAndContinue() {
 			a.openPathDialog(pathModeSave)
 			return
 		}
-		a.notify("保存失败：%s", humanError(err))
+		a.notifyErr("保存失败：%s", humanError(err))
 		return
 	}
-	a.notify("%s %s", savedPrefix, a.ctl.Path())
+	a.notifyOK("%s %s", savedPrefix, a.ctl.Path())
 	a.runPending()
 }
 

@@ -70,11 +70,13 @@ func main() {
 		started, startErr := bridge.Start(gui.BridgeBackend{Controller: app.Controller()}, bridgeDir(app))
 		if startErr != nil {
 			// Bridge 起不来不该拖垮 GUI：人照样能画，只是智能体暂时连不上。
+			// 失败原因要留到界面上（C-203），不能只写日志。
 			log.Printf("wishframe: bridge unavailable: %v", startErr)
+			app.SetBridgeError(startErr)
 			return
 		}
 		started.OnActivity(app.NoteBridgeActivity)
-		app.SetBridge(started.Addr())
+		app.AttachBridge(started.Discovery(), started.DiscoveryPath())
 		srv = started
 		log.Printf("wishframe: bridge on %s · discovery %s", started.Addr(), started.DiscoveryPath())
 	})

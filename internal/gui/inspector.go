@@ -38,20 +38,18 @@ func (a *App) inspectorBody(snap *WorkspaceSnapshot) {
 
 	ui.Column().Style(sectionSty).Children(func() {
 		// 语义名：回车提交，重名会原地报错且文档不变。
-		a.fieldKey("名称 name", errName, func() {
-			ui.TextInput(a.nameDraft).
+		a.fieldKey("名称", errName, func() {
+			input := ui.TextInput(a.nameDraft)
+			// 聚焦即全选 + 失焦提交（C-102 / C-104）。
+			focusThen(input, a.nameDraft.Peek, a.commitName)
+			input.
 				OnSubmit(a.commitName).
-				OnFocus(func(focused bool) {
-					if !focused {
-						a.commitName()
-					}
-				}).
 				Label("部件名称").
 				Style(s.Of(s.Width(s.Fill)))
 		})
-		ui.Text("类型 kind：" + KindLabel(n.Kind) + " (" + n.Kind.String() + ")").Style(paneMutedSty)
+		ui.Text("类型 " + KindLabel(n.Kind) + "（" + n.Kind.String() + "）").Style(descHint)
 
-		ui.Text("几何 rect").Style(paneMutedSty)
+		a.section("位置与尺寸")
 		ui.Row().Style(s.Of(rowSty, s.Width(s.Fill))).Children(func() {
 			a.numField("x", 0)
 			a.numField("y", 1)
@@ -68,7 +66,7 @@ func (a *App) inspectorBody(snap *WorkspaceSnapshot) {
 
 		fields := PropsFields(n.Kind)
 		if len(fields) > 0 {
-			ui.Text("属性 props").Style(paneMutedSty)
+			a.section("属性")
 		}
 		for _, f := range fields {
 			a.propField(n, f)
@@ -79,11 +77,19 @@ func (a *App) inspectorBody(snap *WorkspaceSnapshot) {
 	})
 }
 
+// section 是检查器里的小节头：上分隔线 + 13px 半粗标题，间距统一（V-202/P-204）。
+func (a *App) section(title string) {
+	ui.Column().Style(s.Of(s.Direction(s.Vertical), s.Gap(gapField), s.Width(s.Fill))).Children(func() {
+		ui.Divider().Style(s.Of(s.Width(s.Fill)))
+		ui.Text(title).Style(descTitle)
+	})
+}
+
 // field 渲染"标签在上、控件在下"的表单项。控件用闭包构造，
 // 这样输入框的 OnSubmit 之类的链式调用不会被 Element 的类型挡住。
 func (a *App) field(label string, control func()) {
 	ui.Column().Style(s.Of(fieldSty, s.Width(s.Fill))).Children(func() {
-		ui.Text(label).Style(paneMutedSty)
+		ui.Text(label).Style(descHint)
 		control()
 	})
 }
@@ -91,7 +97,7 @@ func (a *App) field(label string, control func()) {
 // fieldKey 是同上的带内联错误版本：错误键为空时不显示任何提示。
 func (a *App) fieldKey(label, errKey string, control func()) {
 	ui.Column().Style(s.Of(fieldSty, s.Width(s.Fill))).Children(func() {
-		ui.Text(label).Style(paneMutedSty)
+		ui.Text(label).Style(descHint)
 		control()
 		if errKey != "" {
 			a.errorLine(errKey)
@@ -113,7 +119,7 @@ func (a *App) smallField(label string, sig *ui.Signal[string], onSubmit func()) 
 // smallFieldKey 带内联错误与失焦提交的窄输入框（C-104）。
 func (a *App) smallFieldKey(label, errKey string, sig *ui.Signal[string], onSubmit func()) {
 	ui.Column().Style(s.Of(fieldSty, s.Grow(1), s.MinWidth(0))).Children(func() {
-		ui.Text(label).Style(paneMutedSty)
+		ui.Text(label).Style(descHint)
 		ui.TextInput(sig).
 			OnSubmit(onSubmit).
 			OnFocus(func(focused bool) {
@@ -217,8 +223,7 @@ func (a *App) annotationSection(snap *WorkspaceSnapshot, nodeID string) {
 	}
 	anns := a.ctl.AnnotationsFor(nodeID, pageID)
 
-	ui.Divider().Style(s.Of(s.Width(s.Fill)))
-	ui.Text("批注 annotations").Style(paneMutedSty)
+	a.section("批注")
 	if len(anns) == 0 {
 		ui.Text("暂无批注").Style(paneMutedSty)
 	}
@@ -230,12 +235,15 @@ func (a *App) annotationSection(snap *WorkspaceSnapshot, nodeID string) {
 		return
 	}
 	ui.Row().Style(rowSty).Children(func() {
-		ui.Text("类型").Style(paneMutedSty)
-		ui.Select(a.annotKind, annotationKindValues()).Style(s.Of(s.Grow(1)))
+		ui.Text("类型").Style(descHint)
+		ui.Select(a.annotKind, annotationKindValues()).
+			Label("批注类型").
+			Style(s.Of(s.Grow(1)))
 	})
 	ui.TextArea(a.annotBody).
 		Placeholder("说明这条部件要表达什么").
-		Style(s.Of(s.Height(72), s.Width(s.Fill)))
+		Label("批注正文").
+		Style(s.Of(s.Height(72), s.Width(s.Fill), s.LineHeight(1.5)))
 	ui.Button("添加批注").OnClick(func() {
 		a.addAnnotationTo(nodeID, a.annotKind.Peek(), a.annotBody.Peek())
 	})
@@ -260,7 +268,7 @@ func (a *App) annotationRow(ann document.Annotation) {
 				Style(s.Of(s.Padding(4, 2), s.FontSize(11))).
 				OnClick(func() { a.toggleAnnotation(ann.ID) })
 		})
-		ui.Text(ann.Body).Style(s.Of(s.FontSize(12)))
+		ui.Text(ann.Body).Style(s.Of(descBody, s.LineHeight(1.5)))
 	})
 }
 
@@ -291,8 +299,7 @@ var layoutAlignValues = []string{
 
 // layoutSection 渲染容器的排布参数编辑区。
 func (a *App) layoutSection(n *document.Node) {
-	ui.Divider().Style(s.Of(s.Width(s.Fill)))
-	ui.Text("布局 layout").Style(paneMutedSty)
+	a.section("布局")
 	a.field("mode", func() {
 		ui.Select(a.layoutMode, layoutModeValues).Label("布局模式").OnChange(a.commitLayout)
 	})
@@ -360,8 +367,7 @@ func (a *App) commitLayout() {
 
 // stateSection 渲染当前部件的动态状态列表与新建表单。
 func (a *App) stateSection(snap *WorkspaceSnapshot, n *document.Node) {
-	ui.Divider().Style(s.Of(s.Width(s.Fill)))
-	ui.Text("动态状态 states").Style(paneMutedSty)
+	a.section("动态状态")
 
 	states, active := a.ctl.NodeStates(snap.PageID, n.ID)
 	if len(states) == 0 {
@@ -399,17 +405,17 @@ func (a *App) stateRow(snap *WorkspaceSnapshot, n *document.Node, st document.No
 			Style(s.Of(s.Padding(4, 2), s.FontSize(11))).
 			OnClick(func() {
 				if _, err := a.ctl.SetActiveState(snap.PageID, n.ID, st.Name); err != nil && err != ErrNoChange {
-					a.notify("切换状态失败：%s", humanError(err))
+					a.notifyErr("切换状态失败：%s", humanError(err))
 				}
 			})
 		ui.Button("删除").
 			Style(s.Of(s.Padding(4, 2), s.FontSize(11))).
 			OnClick(func() {
 				if _, err := a.ctl.DeleteState(snap.PageID, n.ID, st.Name); err != nil {
-					a.notify("删除状态失败：%s", humanError(err))
+					a.notifyErr("删除状态失败：%s", humanError(err))
 					return
 				}
-				a.notify("已删除状态 %s", st.Name)
+				a.notifyOK("已删除状态 %s", st.Name)
 			})
 	})
 }
@@ -432,7 +438,7 @@ func (a *App) commitState() {
 		Visible: a.resolveVisibleIDs(snap.SelectedNode, a.stateVisible.Peek()),
 	}
 	if _, err := a.ctl.UpsertState(snap.PageID, snap.SelectedNode.ID, state, true); err != nil {
-		a.notify("状态未保存：%s", humanError(err))
+		a.notifyErr("状态未保存：%s", humanError(err))
 		return
 	}
 	a.stateName.Set("")

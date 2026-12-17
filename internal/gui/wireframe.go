@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"fmt"
 	"math"
 	"strconv"
 
@@ -14,7 +15,7 @@ import (
 // 文字始终取主题前景色保证对比度，不引入圆角、阴影、渐变等精细装饰。
 var (
 	wirePaper     = s.LightDark(s.RGB(255, 255, 255), s.RGB(27, 27, 29))
-	wireBackdrop  = s.LightDark(s.RGB(238, 238, 240), s.RGB(16, 16, 18))
+	wireBackdrop  = s.LightDark(s.RGB(0xe3, 0xe3, 0xe8), s.RGB(0x0d, 0x0d, 0x0f))
 	wireFillSoft  = s.Palette.Text.Alpha(0.045)
 	wireFill      = s.Palette.Text.Alpha(0.08)
 	wireFillFirm  = s.Palette.Text.Alpha(0.14)
@@ -100,12 +101,19 @@ func DrawCanvas(p *ui.Painter, box ui.Rect, st RenderState) {
 	p.Fill(box, wireBackdrop, 0)
 	p.Clip(box, 0, func() {
 		if st.Page == nil {
+			// 没有页面时不要留一块纯白：给一句说明（N-204）。
+			paintText(p, "当前没有页面", ui.Rect{X: box.X, Y: box.Y + box.H/2 - 14, W: box.W, H: 20},
+				13, 1, s.Medium, wireMuted, true, false)
+			paintText(p, "用「新建」创建一份 main_window 文档，或打开已有的原型文件。",
+				ui.Rect{X: box.X, Y: box.Y + box.H/2 + 8, W: box.W, H: 18},
+				12, 1, s.Regular, wireMuted, true, false)
 			return
 		}
 		pageRect := toScreen(document.Rect{
 			X: 0, Y: 0, W: st.Page.Viewport.W, H: st.Page.Viewport.H,
 		})
 		p.Fill(pageRect, wirePaper, 0)
+		drawPageHeader(p, st, box, pageRect)
 		if st.GridOn && st.GridSize > 0 {
 			drawGrid(p, pageRect, float32(st.GridSize)*z)
 		}
@@ -136,10 +144,39 @@ func DrawCanvas(p *ui.Painter, box ui.Rect, st RenderState) {
 				if st.Draft != nil && st.Draft.NodeID == n.ID {
 					r = toScreen(st.Draft.Rect)
 				}
-				drawSelection(p, r)
+				// 页面根就是这张纸：给它画框可以，但八个手柄既拖不动也没意义。
+				drawSelection(p, r, st.Page.Root == nil || n.ID != st.Page.Root.ID)
 			}
 		}
 	})
+}
+
+// drawPageHeader 在页面纸张的左上角上方画当前页名称与尺寸（N-301）。
+//
+// 它跟着页面走、放在纸张上方的留白里：不压画布内容，放大后也贴着页面左缘，
+// 一眼就知道在编辑哪一页。页面被拖到视口顶边、上方没有留白时就不画。
+func drawPageHeader(p *ui.Painter, st RenderState, box, page ui.Rect) {
+	if st.Page == nil {
+		return
+	}
+	label := fmt.Sprintf("%s · %s × %s",
+		st.Page.Name, shortSize(st.Page.Viewport.W), shortSize(st.Page.Viewport.H))
+	chip := ui.Rect{X: page.X, Y: page.Y - 24, W: minf(300, box.W-20), H: 20}
+	if chip.Y < box.Y+2 || chip.X < box.X || chip.X+chip.W > box.X+box.W {
+		return
+	}
+	p.Fill(chip, wirePaper, 4)
+	p.Border(chip, wireInk, 1, 4)
+	paintText(p, label, ui.Rect{X: chip.X + 8, Y: chip.Y, W: chip.W - 16, H: chip.H},
+		11, 1, s.Medium, wireText, false, false)
+}
+
+// shortSize 把 1280 这样的尺寸写成整数，去掉无意义的小数位。
+func shortSize(v float64) string {
+	if v == math.Trunc(v) {
+		return strconv.Itoa(int(v))
+	}
+	return strconv.FormatFloat(v, 'f', 1, 64)
 }
 
 // drawGrid 画可选网格。间距换算到屏幕后太密就自动跳过，避免糊成一片纯灰。
@@ -620,8 +657,11 @@ func drawTree(p *ui.Painter, props *document.NodeProps, r ui.Rect, zoom float32)
 
 // ── 选中、手柄、参考线、高亮 ────────────────────────────────────────────────
 
-func drawSelection(p *ui.Painter, r ui.Rect) {
+func drawSelection(p *ui.Painter, r ui.Rect, handles bool) {
 	p.Border(r, wireSelected, 1.5, 0)
+	if !handles {
+		return
+	}
 	half := float32(wireHandleHalf)
 	for _, h := range AllHandles {
 		cx, cy := screenHandleAnchor(r, h)

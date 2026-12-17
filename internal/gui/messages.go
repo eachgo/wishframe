@@ -26,6 +26,14 @@ func humanError(err error) string {
 
 	var pathErr *fs.PathError
 	if errors.As(err, &pathErr) {
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return fmt.Sprintf("找不到文件：%s（请检查路径是否写对）", pathErr.Path)
+		case errors.Is(err, fs.ErrPermission):
+			return fmt.Sprintf("没有权限读写：%s", pathErr.Path)
+		case errors.Is(err, fs.ErrExist):
+			return fmt.Sprintf("目标已存在：%s", pathErr.Path)
+		}
 		return fmt.Sprintf("无法读写 %s：%v", pathErr.Path, pathErr.Err)
 	}
 

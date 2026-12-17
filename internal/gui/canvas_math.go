@@ -134,7 +134,7 @@ func FitTransform(page *document.Page, boxW, boxH, pad float64) ViewportTransfor
 	if availW <= 0 || availH <= 0 {
 		availW, availH = boxW, boxH
 	}
-	zoom := math.Min(availW/page.Viewport.W, availH/page.Viewport.H)
+	zoom := RawFitZoom(page, boxW, boxH, pad)
 	if zoom > 1 {
 		zoom = 1
 	}
@@ -144,6 +144,20 @@ func FitTransform(page *document.Page, boxW, boxH, pad float64) ViewportTransfor
 		PanX: (boxW - page.Viewport.W*zoom) / 2,
 		PanY: (boxH - page.Viewport.H*zoom) / 2,
 	}
+}
+
+// RawFitZoom 返回把整页放进 box 所需的原始缩放（未夹紧、也不封顶）。
+// FitTransform 用它算 v、FitToPage 用它判断是否触到了 MinZoom 下限。
+func RawFitZoom(page *document.Page, boxW, boxH, pad float64) float64 {
+	if page == nil || page.Viewport.W <= 0 || page.Viewport.H <= 0 || boxW <= 0 || boxH <= 0 {
+		return 1
+	}
+	availW := boxW - pad*2
+	availH := boxH - pad*2
+	if availW <= 0 || availH <= 0 {
+		availW, availH = boxW, boxH
+	}
+	return math.Min(availW/page.Viewport.W, availH/page.Viewport.H)
 }
 
 // rectContains 报告画布坐标点是否落在矩形内（左闭右开，与命中堆叠一致）。

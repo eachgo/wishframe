@@ -18,7 +18,7 @@ func (a *App) outlinePane() {
 		Label(a11yOutline).
 		Children(func() {
 			ui.Text("大纲").Style(paneHeadSty)
-			ui.Text("点击选中，双击或 F2 改名，Delete 删除").Style(paneMutedSty)
+			ui.Text("点击选中，双击或 F2 改名，Delete 删除").Style(descHint)
 			ui.ScrollView().Style(s.Of(s.Width(s.Fill), s.Grow(3), s.MinHeight(80))).Children(func() {
 				ui.Dynamic(func() { a.outlineRows(a.snap.Get()) })
 			})
@@ -85,7 +85,7 @@ func (a *App) outlineRow(n *document.Node, depth int, snap *WorkspaceSnapshot, r
 	}
 
 	selected := snap.Selected == n.ID
-	style := s.Of(outlineRowOK, indent)
+	style := s.Of(outlineRowOK, indent, s.Hover(s.Background(s.Palette.SurfaceHover)))
 	if selected {
 		style = s.Of(style, s.Background(s.Palette.Selection), s.Radius(4))
 	}
@@ -169,8 +169,17 @@ func (a *App) trayButton(kind document.NodeKind) {
 
 func (a *App) addWidget(kind document.NodeKind) {
 	if _, err := a.ctl.AddWidget(kind); err != nil {
-		a.notify("插入失败：%s", humanError(err))
+		a.notifyErr("插入失败：%s", humanError(err))
 		return
 	}
-	a.notify("已插入 %s", kind.String())
+	// 说清楚插到了哪儿（C-109）：选了容器就报容器名，否则就是页面根。
+	place := "页面根"
+	if page, ok := a.ctl.Page(); ok {
+		if node, ok := page.FindNode(a.ctl.SelectedNodeID()); ok {
+			if parent, ok := page.FindParent(node.ID); ok && parent != nil && parent.ID != page.Root.ID {
+				place = "「" + parent.Name + "」"
+			}
+		}
+	}
+	a.notifyOK("已在%s中插入 %s", place, KindLabel(kind))
 }

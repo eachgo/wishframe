@@ -17,21 +17,58 @@ import (
 //
 // 具体比值由 theme_test.go 直接计算锁定。
 
+// 字号阶梯（V-201 / V-202）。
+//
+// 之前所有标签都在 11/12px 之间打转，差 1px 看不出层级。现在分三层：
+//   - 小节标题 13px 半粗主色（descTitle）
+//   - 正文与输入 12px 主色（descBody）
+//   - 辅助提示 11px 次色（descHint）
+//
+// 面板标题（大纲/检查器）与小节标题同号但更靠上，靠留白拉开层级。
+var (
+	descTitle   = s.Of(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+	descBody    = s.Of(s.FontSize(12), s.TextColor(s.Palette.Text))
+	descHint    = s.Of(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+	descEyebrow = s.Of(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted))
+)
+
+// 间距节奏（V-205 / P-204）：小节之间 14px，小节内字段 8px，标签与控件 4px。
+const (
+	gapSection = 14.0
+	gapField   = 8.0
+)
+
 // LightTheme 返回调优过的浅色主题。
 func LightTheme() *ui.Theme {
-	t := ui.LightTheme()
+	t := tuneFocusRing(ui.LightTheme())
 	t.TextMuted = s.RGB(0x5b, 0x5b, 0x66)
 	t.Border = s.RGB(0x8a, 0x8a, 0x93)
 	t.BorderStrong = s.RGB(0x5f, 0x5f, 0x6b)
+	// 语义色也要当小字号文字用（状态栏反馈）：默认的 Success/Danger 在浅色
+	// 面板上只有 3.0 / 4.39，压到 4.5 以下，这里各压深一档。
+	t.Success = s.RGB(0x16, 0x65, 0x34)
+	t.Danger = s.RGB(0xb9, 0x1c, 0x1c)
+	t.Warning = s.RGB(0xb4, 0x53, 0x09)
 	return t
 }
 
 // DarkTheme 返回调优过的深色主题。
 func DarkTheme() *ui.Theme {
-	t := ui.DarkTheme()
+	t := tuneFocusRing(ui.DarkTheme())
 	t.TextMuted = s.RGB(0xb4, 0xb4, 0xc0)
 	t.Border = s.RGB(0x75, 0x75, 0x8a)
 	t.BorderStrong = s.RGB(0x9a, 0x9a, 0xb0)
+	// 深色下默认 Danger 只有 3.96:1，提到 5.2:1。
+	t.Success = s.RGB(0x4a, 0xde, 0x80)
+	t.Danger = s.RGB(0xf8, 0x71, 0x71)
+	t.Warning = s.RGB(0xfb, 0xbf, 0x24)
+	return t
+}
+
+// tuneFocusRing 统一焦点环的粗与偏移：键盘用户在任何可聚焦控件上都能看清。
+func tuneFocusRing(t *ui.Theme) *ui.Theme {
+	t.FocusRingWidth = 2
+	t.FocusRingOffset = 2
 	return t
 }
 

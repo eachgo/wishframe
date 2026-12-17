@@ -298,8 +298,12 @@ func TestGuardOpenFailureKeepsViewport(t *testing.T) {
 	if !nearly(after.Zoom, before.Zoom) || !nearly(after.PanX, before.PanX) || !nearly(after.PanY, before.PanY) {
 		t.Fatalf("failed open moved the viewport: %+v → %+v", before, after)
 	}
-	if !tt.HasText("打开失败") {
-		t.Fatalf("no error message: %v", tt.Texts())
+	// 失败原因显示在对话框内部（U-103），而不是被弹层压暗的状态栏。
+	if !a.pathOpen.Peek() {
+		t.Fatal("the path dialog must stay open after a failure")
+	}
+	if !tt.HasText("找不到文件") {
+		t.Fatalf("no inline error: %v", tt.Texts())
 	}
 }
 

@@ -35,6 +35,11 @@ func (a *App) canvasPane() {
 		}
 		DrawCanvas(p, r, st)
 	})
+	// 空白文档时在画布中央给一张首屏引导卡（N-205 / V-204）。
+	// 外层通到底层，因此卡片之外的地方照旧可以拖动、框选、平移。
+	box.Children(func() {
+		ui.Show(a.isBlankDocument, a.emptyGuide)
+	})
 	box.OnPointer(a.onCanvasPointer)
 	box.OnScroll(a.onCanvasScroll)
 	box.OnKey(a.onCanvasKey)
@@ -119,7 +124,7 @@ func (a *App) onCanvasPointer(ev ui.PointerEvent) {
 			shown := snap.RectOf(n)
 			if h := HitTestHandle(shown, cx, cy, z); h != HandleNone {
 				if err := a.ctl.BeginResizeAt(n.ID, h, cx, cy, shown); err != nil {
-					a.notify("开始缩放失败：%s", humanError(err))
+					a.notifyErr("开始缩放失败：%s", humanError(err))
 				}
 				return
 			}
@@ -134,8 +139,10 @@ func (a *App) onCanvasPointer(ev ui.PointerEvent) {
 			// 自动布局下位置由容器决定：告诉人类该动容器而不是子节点。
 			if err == ErrAutoLayout {
 				a.notify("该部件由容器的自动布局排布，改容器布局或在检查器里调尺寸")
+			} else if err == ErrPageRoot {
+				a.notify("页面根代表整页，不能拖动；请拖动具体的部件")
 			} else {
-				a.notify("开始拖动失败：%s", humanError(err))
+				a.notifyErr("开始拖动失败：%s", humanError(err))
 			}
 		}
 
@@ -157,7 +164,7 @@ func (a *App) onCanvasPointer(ev ui.PointerEvent) {
 			err = a.ctl.UpdateResize(cx, cy)
 		}
 		if err != nil {
-			a.notify("%s", humanError(err))
+			a.notifyErr("%s", humanError(err))
 		}
 
 	case ui.PointerRelease:
@@ -174,7 +181,7 @@ func (a *App) onCanvasPointer(ev ui.PointerEvent) {
 			_, err = a.ctl.CommitResize()
 		}
 		if err != nil && err != ErrNoChange {
-			a.notify("%s", humanError(err))
+			a.notifyErr("%s", humanError(err))
 		}
 
 	case ui.PointerCancel:
@@ -248,6 +255,81 @@ func (a *App) nudgeSelected(dx, dy float64) {
 		if err == ErrNoChange {
 			return
 		}
-		a.notify("移动失败：%s", humanError(err))
+		a.notifyErr("移动失败：%s", humanError(err))
 	}
+}
+
+// isBlankDocument 报告当前页是不是"新建出来还没放东西"的空白文档。
+func (a *App) isBlankDocument() bool {
+	snap := a.snap.Get()
+	return snap != nil && snap.Page != nil && snap.Page.Root != nil &&
+		len(snap.Page.Root.Children) == 0
+}
+
+// emptyGuide 是新建空白文档时的首屏引导：说清两条上手路径，并给示例入口。
+func (a *App) emptyGuide() {
+	ui.Column().
+		Style(s.Of(
+			s.Width(s.Fill), s.Height(s.Fill),
+			s.Align(s.Center), s.Justify(s.Center),
+			s.Direction(s.Vertical), s.Padding(24),
+		)).
+		PassThrough(true).
+		Children(func() {
+			ui.Column().
+				Style(s.Of(
+					s.Width(440), s.Padding(20), s.Gap(gapField), s.Direction(s.Vertical),
+					s.Radius(10), s.Background(s.Palette.Background),
+					s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+				)).
+				Children(func() {
+					ui.Text("从这里开始搭第一张线框").Style(descTitle)
+					ui.Text("点左侧「控件」托盘里的任一控件，它会插入到当前选中的容器或页面根。").
+						Style(descHint)
+					ui.Text("也可以交给智能体").Style(descTitle)
+					ui.Text("在终端运行 wf（或接入 MCP），智能体就能读画布、按事务改布局。").
+						Style(descHint)
+					ui.Row().Style(rowSty).Children(func() {
+						ui.PrimaryButton("打开示例").OnClick(a.openSample)
+						ui.Button("打开文件…").OnClick(func() {
+							a.guardUnsaved(confirmOpen, func() { a.openPathDialog(pathModeOpen) })
+						})
+					})
+				})
+		})
+}
+
+// sampleCandidates 是「打开示例」会依次尝试的内置原型（相对当前工作目录）。
+var sampleCandidates = []string{
+	"testdata/sample.wishframe.json",
+	"testdata/hmi_cards.wishframe.json",
+}
+
+// openSample 打开仓库内置示例；找不到就退回到"选择文件"（N-205）。
+func (a *App) openSample() {
+	for _, cand := range sampleCandidates {
+		if !fileExists(cand) {
+			continue
+		}
+		path := cand
+		a.guardUnsaved(confirmOpen, func() {
+			if err := a.openFile(path); err != nil {
+				a.notifyErr("打开示例失败：%s", humanError(err))
+				return
+			}
+			a.notifyOK("已打开示例 %s", path)
+		})
+		return
+	}
+	a.notify("没找到内置示例，请手动选择一个原型文件")
+	a.guardUnsaved(confirmOpen, func() { a.openPathDialog(pathModeOpen) })
+}
+
+// openFile 打开一份文档并把视图调整到整页可见。
+func (a *App) openFile(path string) error {
+	if err := a.ctl.Open(path); err != nil {
+		return err
+	}
+	a.fitNow()
+	return nil
 }

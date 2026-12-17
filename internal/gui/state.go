@@ -30,6 +30,8 @@ var (
 	ErrAutoLayout = errors.New("gui: this node is placed by its container's auto layout")
 	// ErrNoState 表示要激活/删除的动态状态不存在。
 	ErrNoState = errors.New("gui: unknown dynamic state")
+	// ErrPageRoot 表示试图拖动页面根节点：它定义页面本身，不允许整体拖走。
+	ErrPageRoot = errors.New("gui: the page root cannot be dragged")
 )
 
 // 默认常量。
@@ -528,13 +530,25 @@ func (c *Controller) SetViewport(v ViewportTransform) {
 	c.notify()
 }
 
+// FitResult 是"适应窗口"的结果。
+type FitResult struct {
+	Viewport ViewportTransform
+	// Clamped 为真表示页面大到装不下，缩放已经触到 MinZoom 下限。
+	Clamped bool
+}
+
 // FitToPage 把当前页整页放进 boxW×boxH 的视口并居中。
-func (c *Controller) FitToPage(boxW, boxH float64) {
+func (c *Controller) FitToPage(boxW, boxH float64) FitResult {
 	page, ok := c.Page()
 	if !ok {
-		return
+		return FitResult{Viewport: c.Viewport()}
 	}
-	c.SetViewport(FitTransform(page, boxW, boxH, FitPadding))
+	v := FitTransform(page, boxW, boxH, FitPadding)
+	c.SetViewport(v)
+	return FitResult{
+		Viewport: v,
+		Clamped:  RawFitZoom(page, boxW, boxH, FitPadding) < MinZoom,
+	}
 }
 
 // FitPadding 是"适应窗口"时页面四周留出的边距（屏幕 DIP）。
@@ -637,6 +651,10 @@ func (c *Controller) BeginDrag(nodeID string, x, y float64) error {
 	node, page, err := c.lookupNode(nodeID)
 	if err != nil {
 		return err
+	}
+	// 页面根定义页面本身：拖它等于把整页搬走，只会让用户困惑（C-110）。
+	if page.Root != nil && page.Root.ID == nodeID {
+		return ErrPageRoot
 	}
 	// 自动布局容器决定**流式**子节点的位置：拖动它只会产生一条"被布局覆盖"
 	// 的空事务，因此明确拒绝。叠层（overlay）子节点按父矩形定位，位置本来就
