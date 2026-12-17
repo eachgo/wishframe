@@ -1365,13 +1365,22 @@ func (c *Controller) SaveAs(path string) error {
 }
 
 func (c *Controller) writeTo(path string) error {
+	// 写盘前先取修订号：Revision 内部取读锁，必须在拿写锁之前调用（否则自锁）。
+	revBefore := c.Revision()
 	if err := c.storeFor(path).Save(path, c.Document()); err != nil {
 		return err
 	}
+	revAfter := c.Revision()
+
 	c.mu.Lock()
 	c.path = path
-	c.dirty = false
+	// 写盘期间若又落了一条事务，盘上的已经不是当前文档，dirty 必须保留，否则
+	// 用户会以为改动已经保存（P-304）。
+	if revAfter == revBefore {
+		c.dirty = false
+	}
 	c.mu.Unlock()
+
 	c.notify()
 	return nil
 }

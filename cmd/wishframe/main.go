@@ -36,10 +36,9 @@ func main() {
 		return
 	}
 
-	app, err := gui.NewApp(opts.path)
-	if err != nil {
-		log.Fatalf("wishframe: %v", err)
-	}
+	// U-105：文件不存在或损坏时不再直接退出，而是以空白文档启动并把原因
+	// 留在状态栏——用户至少还能新建、打开正确的文件。
+	app := gui.NewAppWithLoad(opts.path)
 
 	var srv *bridge.Server
 
@@ -55,6 +54,14 @@ func main() {
 		})
 		// 文件名与未保存标记跟着文档状态走，原生标题栏始终说实话。
 		app.OnTitle(win.SetTitle)
+
+		// 关窗前把关：有未保存改动就先弹确认，用户确认/保存成功后才真正关闭。
+		win.OnClose(func(e *mygo.CloseEvent) {
+			if app.RequestClose(func() { win.Close() }) {
+				return
+			}
+			e.PreventDefault()
+		})
 
 		if opts.noBridge {
 			log.Printf("wishframe: bridge disabled (--no-bridge)")

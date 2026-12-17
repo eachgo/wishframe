@@ -2,8 +2,10 @@ package gui
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -208,6 +210,19 @@ type App struct {
 	pathOpen  *ui.Signal[bool]
 	pathMode  *ui.Signal[string]
 	pathDraft *ui.Signal[string]
+	// overwriteOK 是"目标已存在"的二次确认：第一次点确定只提示，第二次才写。
+	overwriteOK *ui.Signal[bool]
+
+	// 未保存确认（新建 / 打开 / 关窗）
+	confirmOpen *ui.Signal[bool]
+	confirmKind *ui.Signal[string]
+	// pending 是"用户确认后要执行的动作"，只在主线程上读写。
+	pending func()
+	// pendingAfterSave 在"保存并继续"还需要先选路径时挂起。
+	pendingAfterSave func()
+	// closeAllowed 记住"用户已经确认过放弃改动"：否则 win.Close() 会再次触发
+	// OnClose，把确认框又弹一遍。
+	closeAllowed bool
 
 	// 画布右键钉批注的对话框
 	pinOpen   *ui.Signal[bool]
@@ -294,6 +309,20 @@ func NewApp(file string) (*App, error) {
 	return a, nil
 }
 
+// NewAppWithLoad 是入口用的容错版本：文件打不开时不退出进程，而是以空白文档
+// 启动，并把原因留在状态栏（U-105）。返回值永远非 nil。
+func NewAppWithLoad(file string) *App {
+	a := NewAppWithController(NewDefaultController(storage.NewJSONFileStore()))
+	if file == "" {
+		return a
+	}
+	if err := a.ctl.Open(file); err != nil {
+		// Open 失败不改动任何状态，所以这里仍然是一份干净的空白文档。
+		a.notify("打开 %s 失败，已从空白文档启动：%v", file, err)
+	}
+	return a
+}
+
 // NewAppWithController 以给定控制器创建应用，便于测试注入内存状态。
 func NewAppWithController(c *Controller) *App {
 	if c == nil {
@@ -323,6 +352,9 @@ func NewAppWithController(c *Controller) *App {
 		pathOpen:        ui.NewSignal(false),
 		pathMode:        ui.NewSignal(pathModeOpen),
 		pathDraft:       ui.NewSignal(""),
+		overwriteOK:     ui.NewSignal(false),
+		confirmOpen:     ui.NewSignal(false),
+		confirmKind:     ui.NewSignal(""),
 		pinOpen:         ui.NewSignal(false),
 		pinTarget:       ui.NewSignal(""),
 		pinKind:         ui.NewSignal(string(document.AnnotationIntent)),
@@ -419,6 +451,10 @@ func (a *App) refresh() {
 	snap := buildSnapshot(a.ctl)
 	a.snap.Set(snap)
 
+	if snap.Dirty && strings.HasPrefix(a.msg.Peek(), savedPrefix) {
+		// C-116：文档又脏了，"已保存到 …" 立即作废，免得和工具栏的"未保存"自相矛盾。
+		a.msg.Set("")
+	}
 	if a.titleHook != nil {
 		a.titleHook(a.Title())
 	}
@@ -505,7 +541,7 @@ func (a *App) toolbar() {
 	ui.Row().Style(toolbarSty).Children(func() {
 		a.iconButton("新建", "新建空白 main_window 文档", iconNew, a.newDocument)
 		a.iconButton("打开…", "打开原型文件（*.wishframe.json 或 *.wishframe）", iconOpen,
-			func() { a.openPathDialog(pathModeOpen) })
+			func() { a.guardUnsaved(confirmOpen, func() { a.openPathDialog(pathModeOpen) }) })
 		a.iconButton("保存", "保存当前文档 (Ctrl+S)", iconSave, a.save)
 		a.iconButton("另存为…", "另存为新的路径", iconSaveAs,
 			func() { a.openPathDialog(pathModeSave) })
@@ -677,10 +713,13 @@ func (a *App) agentSummary() string {
 // ── 动作 ────────────────────────────────────────────────────────────────────
 
 func (a *App) newDocument() {
-	a.ctl.Reset(NewDefaultDocument())
-	a.renaming.Set("")
-	a.fitNow()
-	a.notify("已新建空白 main_window 文档")
+	// 新建会丢掉当前文档：有未保存改动时必须先确认。
+	a.guardUnsaved(confirmNew, func() {
+		a.ctl.Reset(NewDefaultDocument())
+		a.renaming.Set("")
+		a.fitNow()
+		a.notify("已新建空白 main_window 文档")
+	})
 }
 
 // fitNow 用上一次 Layout 得到的画布尺寸把整页放进窗口。
@@ -763,28 +802,45 @@ func (a *App) save() {
 func (a *App) openPathDialog(mode string) {
 	a.pathMode.Set(mode)
 	a.pathDraft.Set(a.ctl.Path())
+	a.overwriteOK.Set(false)
 	a.pathOpen.Set(true)
 }
 
 func (a *App) commitPathDialog() {
-	path := a.pathDraft.Peek()
+	path := strings.TrimSpace(a.pathDraft.Peek())
 	if path == "" {
 		a.notify("请填写文件路径")
 		return
 	}
-	var err error
+
 	if a.pathMode.Peek() == pathModeOpen {
-		err = a.ctl.Open(path)
+		// 打开失败时直接收手：文档、视图变换都不许被这次失败改写（P-103）。
+		if err := a.ctl.Open(path); err != nil {
+			a.notify("打开失败：%v", err)
+			return
+		}
 		a.fitNow()
-	} else {
-		err = a.ctl.SaveAs(path)
+		a.pathOpen.Set(false)
+		a.notify("已打开 %s", path)
+		return
 	}
-	if err != nil {
-		a.notify("%v", err)
+
+	// 另存为：补后缀（U-110），目标已存在则要求二次确认（U-201）。
+	path = normalizeDocPath(path)
+	a.pathDraft.Set(path)
+	if !a.overwriteOK.Peek() && fileExists(path) {
+		a.overwriteOK.Set(true)
+		a.notify("目标已存在：再点一次“覆盖已有文件”才会写出")
+		return
+	}
+	if err := a.ctl.SaveAs(path); err != nil {
+		a.notify("保存失败：%v", err)
 		return
 	}
 	a.pathOpen.Set(false)
-	a.notify("已%s %s", map[string]string{pathModeOpen: "打开", pathModeSave: "保存到"}[a.pathMode.Peek()], path)
+	a.overwriteOK.Set(false)
+	a.notify("%s %s", savedPrefix, path)
+	a.runPendingAfterSave()
 }
 
 func (a *App) renameSelected() {
@@ -899,11 +955,29 @@ func (a *App) dialogs() {
 		ui.Text("输入 *.wishframe.json（单文件）或 *.wishframe（ZIP 归档）的路径；保存会原子写盘。").Style(paneMutedSty)
 		ui.TextInput(a.pathDraft).
 			Placeholder("testdata/sample.wishframe.json 或 proto.wishframe").
+			OnChange(func() { a.overwriteOK.Set(false) }).
 			OnSubmit(a.commitPathDialog).
 			Label("文件路径")
+		ui.Show(func() bool { return a.overwriteOK.Peek() }, func() {
+			ui.Text("目标文件已存在，继续会覆盖它。").Style(s.Of(s.FontSize(11), s.TextColor(s.Palette.Warning)))
+		})
 		ui.Row().Style(rowSty).Children(func() {
-			ui.PrimaryButton("确定").OnClick(a.commitPathDialog)
-			ui.Button("取消").OnClick(func() { a.pathOpen.Set(false) })
+			ui.PrimaryButton(a.pathPrimaryLabel).OnClick(a.commitPathDialog)
+			ui.Button("取消").OnClick(func() {
+				a.pathOpen.Set(false)
+				a.overwriteOK.Set(false)
+			})
+		})
+	})
+
+	ui.Dialog(a.confirmOpen, func(panel ui.Element) {
+		panel.Style(s.Of(s.Padding(16), s.Gap(10), s.Direction(s.Vertical), s.Width(520)))
+		ui.Text("有未保存的改动").Style(paneHeadSty)
+		ui.Text(a.confirmQuestion).Style(paneMutedSty)
+		ui.Row().Style(rowSty).Children(func() {
+			ui.PrimaryButton("保存并继续").OnClick(a.confirmSaveAndContinue)
+			ui.Button("放弃改动").OnClick(a.confirmDiscard)
+			ui.Button("取消").OnClick(a.confirmCancel)
 		})
 	})
 
@@ -928,6 +1002,14 @@ func (a *App) dialogs() {
 	})
 }
 
+// pathPrimaryLabel 让主按钮在"目标已存在"时变成明确的覆盖动作。
+func (a *App) pathPrimaryLabel() string {
+	if a.overwriteOK.Peek() {
+		return "覆盖已有文件"
+	}
+	return "确定"
+}
+
 func (a *App) pathTitle() string {
 	if a.pathMode.Peek() == pathModeOpen {
 		return "打开原型文件"
@@ -949,4 +1031,119 @@ func (a *App) openPinDialog(nodeID string) {
 	a.pinTarget.Set(nodeID)
 	a.pinBody.Set("")
 	a.pinOpen.Set(true)
+}
+
+// ── 未保存确认与文件路径把关 ────────────────────────────────────────────────
+
+// 未保存确认的触发来源。
+const (
+	confirmNew   = "new"   // 新建会丢掉当前文档
+	confirmOpen  = "open"  // 打开另一份文档
+	confirmClose = "close" // 关闭窗口
+)
+
+// savedPrefix 是"已保存到"提示的前缀：C-116 靠它识别并清掉过时提示。
+const savedPrefix = "已保存到"
+
+// guardUnsaved 在"会丢改动"的操作前把关：干净就直接执行，脏就弹确认。
+//
+// 取消后文档、撤销栈、视图变换都不动；确认后执行挂起的动作。
+func (a *App) guardUnsaved(kind string, proceed func()) {
+	if !a.ctl.Dirty() {
+		proceed()
+		return
+	}
+	a.pending = proceed
+	a.confirmKind.Set(kind)
+	a.confirmOpen.Set(true)
+}
+
+// 确认文案里描述"接下来要做什么"。
+func (a *App) confirmQuestion() string {
+	switch a.confirmKind.Peek() {
+	case confirmNew:
+		return "当前文档有未保存改动，新建空白文档后这些改动会丢失。"
+	case confirmOpen:
+		return "当前文档有未保存改动，打开另一份文件后这些改动会丢失。"
+	case confirmClose:
+		return "当前文档有未保存改动，关闭窗口后这些改动会丢失。"
+	}
+	return "当前文档有未保存改动。"
+}
+
+// confirmSaveAndContinue 是"保存并继续"。
+func (a *App) confirmSaveAndContinue() {
+	a.confirmOpen.Set(false)
+	if err := a.ctl.Save(); err != nil {
+		if err == ErrNoPath {
+			// 还没有落地路径：先让用户选路径，保存成功后再执行挂起的动作。
+			a.pendingAfterSave = a.takePending()
+			a.openPathDialog(pathModeSave)
+			return
+		}
+		a.notify("保存失败：%v", err)
+		return
+	}
+	a.notify("%s %s", savedPrefix, a.ctl.Path())
+	a.runPending()
+}
+
+// confirmDiscard 是"放弃改动"。
+func (a *App) confirmDiscard() {
+	a.pendingAfterSave = nil
+	a.confirmOpen.Set(false)
+	a.runPending()
+}
+
+// confirmCancel 是"取消"：什么都不做。
+func (a *App) confirmCancel() {
+	a.pending = nil
+	a.pendingAfterSave = nil
+	a.confirmOpen.Set(false)
+}
+
+func (a *App) takePending() func() {
+	fn := a.pending
+	a.pending = nil
+	return fn
+}
+
+func (a *App) runPending() {
+	if fn := a.takePending(); fn != nil {
+		fn()
+	}
+}
+
+func (a *App) runPendingAfterSave() {
+	if fn := a.pendingAfterSave; fn != nil {
+		a.pendingAfterSave = nil
+		fn()
+	}
+}
+
+// RequestClose 是窗口关闭前的把关口（供入口调用）：返回 true 表示可以立即关闭，
+// 返回 false 表示已经拦下并弹出了未保存确认，用户确认后回调 allow。
+func (a *App) RequestClose(allow func()) bool {
+	if a.closeAllowed || !a.ctl.Dirty() {
+		return true
+	}
+	a.guardUnsaved(confirmClose, func() {
+		a.closeAllowed = true
+		allow()
+	})
+	return false
+}
+
+// normalizeDocPath 为缺少后缀的保存路径补上默认后缀（U-110）。
+func normalizeDocPath(path string) string {
+	lower := strings.ToLower(path)
+	if strings.HasSuffix(lower, ".wishframe.json") || strings.HasSuffix(lower, ".wishframe") {
+		return path
+	}
+	return path + ".wishframe.json"
+}
+
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }

@@ -33,8 +33,12 @@ func (c *Controller) UpdateSelectedGeometry(rect document.Rect) (command.Event, 
 	if err != nil {
 		return command.Event{}, err
 	}
-	if rect.W < 0 || rect.H < 0 {
-		return command.Event{}, errors.New("gui: width and height must not be negative")
+	// 与 ApplyResize 用同一套最小尺寸：数值输入也不能把部件抹成不可见的碎片。
+	if rect.W < MinNodeWidth {
+		rect.W = MinNodeWidth
+	}
+	if rect.H < MinNodeHeight {
+		rect.H = MinNodeHeight
 	}
 	if rectEqual(node.Rect, rect) {
 		return command.Event{}, ErrNoChange
@@ -193,10 +197,16 @@ func FormatNumber(v float64) string {
 }
 
 // ParseNumber 解析检查器里输入的数值。
+//
+// strconv 会接受 "NaN" / "Inf" / "Infinity"：它们既写不进 JSON（encoding/json
+// 直接报错），也会让几何与布局求解出 NaN 并把整页画没。因此在入口就拒掉。
 func ParseNumber(s string) (float64, error) {
 	v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
 	if err != nil {
 		return 0, fmt.Errorf("gui: %q is not a number", s)
+	}
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, fmt.Errorf("gui: %q is not a finite number", s)
 	}
 	return v, nil
 }
