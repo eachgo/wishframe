@@ -1,0 +1,491 @@
+package document
+
+import (
+	"fmt"
+	"math"
+	"strings"
+)
+
+// sprintf 是 fmt.Sprintf 的短名字（这一文件里用了很多次）。
+func sprintf(format string, args ...any) string { return fmt.Sprintf(format, args...) }
+
+// 页面几何体检（纯 Go，零 GUI 依赖）。
+//
+// 复用 ComputePageLayout 的页面绝对坐标，找出四类常见问题：
+// 兄弟重叠、子节点溢出父容器、节点超出视口、以及按中英文字宽估算的文本溢出。
+// GUI 与 CLI（`wf check`）看的是同一份结果。
+
+// 诊断的严重级别。
+const (
+	SeverityError   = "error"
+	SeverityWarning = "warning"
+	SeverityInfo    = "info"
+)
+
+// 诊断类别。
+const (
+	IssueOverlaps      = "overlaps"
+	IssueOutOfParent   = "out_of_parent"
+	IssueOutOfViewport = "out_of_viewport"
+	IssueTextOverflow  = "text_overflow"
+)
+
+// OverlapPair 是一对重叠的兄弟节点。Area 是重叠面积（平方像素）。
+type OverlapPair struct {
+	A    string  `json:"a"`
+	B    string  `json:"b"`
+	Area float64 `json:"area"`
+}
+
+// Issue 是一条体检诊断。所有类别共用这一种结构，便于消费方按 severity 过滤。
+type Issue struct {
+	Kind     string `json:"kind"`
+	Severity string `json:"severity"`
+	NodeID   string `json:"node_id"`
+	PageID   string `json:"page_id,omitempty"`
+	NodeName string `json:"node_name,omitempty"`
+	// Message 是一句可读的中文说明。
+	Message string `json:"message"`
+	// 以下字段按类别填充。
+	Area     float64  `json:"area,omitempty"`     // overlaps
+	Overflow float64  `json:"overflow,omitempty"` // out_of_parent / out_of_viewport（像素）
+	Pair     string   `json:"pair,omitempty"`     // overlaps 的另一个节点 ID
+	Rect     *Rect    `json:"rect,omitempty"`     // 出问题的绝对矩形
+	Bounds   *Rect    `json:"bounds,omitempty"`   // 被越出的父/视口矩形
+	Detail   string   `json:"detail,omitempty"`   // text_overflow 的补充
+	Extra    []string `json:"extra,omitempty"`
+}
+
+// CheckReport 是一次体检的结果。
+type CheckReport struct {
+	Revision int64    `json:"revision"`
+	PageID   string   `json:"page_id"`
+	PageName string   `json:"page_name"`
+	Viewport Viewport `json:"viewport"`
+	Issues   []Issue  `json:"issues"`
+	// Counts 按类别汇总，方便一眼看出哪类最多。
+	Counts map[string]int `json:"counts"`
+	// Errors / Warnings 是总数，方便脚本判断"有没有要修的"。
+	Errors   int `json:"errors"`
+	Warnings int `json:"warnings"`
+}
+
+// IsClean 报告体检没有发现问题。
+func (r CheckReport) IsClean() bool { return len(r.Issues) == 0 }
+
+// CheckPage 对单页做几何与文本体检。
+//
+// 页面根自身不参与"溢出父容器"与"兄弟重叠"（它没有父/兄弟），
+// 但会参与"超出视口"（视口比根容器小的时候）。
+func CheckPage(page *Page) CheckReport {
+	report := CheckReport{
+		Issues: []Issue{},
+		Counts: map[string]int{},
+	}
+	if page == nil || page.Root == nil {
+		return report
+	}
+	report.PageID = page.ID
+	report.PageName = page.Name
+	report.Viewport = page.Viewport
+
+	rects := ComputePageLayout(page)
+	abs := func(n *Node) Rect {
+		if r, ok := rects[n.ID]; ok {
+			return r
+		}
+		return n.Rect
+	}
+
+	viewport := Rect{X: 0, Y: 0, W: page.Viewport.W, H: page.Viewport.H}
+	add := func(issue Issue) {
+		report.Issues = append(report.Issues, issue)
+		report.Counts[issue.Kind]++
+		switch issue.Severity {
+		case SeverityError:
+			report.Errors++
+		case SeverityWarning:
+			report.Warnings++
+		}
+	}
+
+	var walk func(n *Node, parent *Node)
+	walk = func(n *Node, parent *Node) {
+		if n == nil {
+			return
+		}
+		r := abs(n)
+
+		// out_of_viewport：任何节点超出页面视口。
+		if over := rectOverflow(r, viewport); over > 0 {
+			bounds := viewport
+			rr := r
+			add(Issue{
+				Kind: IssueOutOfViewport, Severity: SeverityWarning,
+				NodeID: n.ID, PageID: page.ID, NodeName: n.Name,
+				Message:  sprintf("「%s」超出页面视口 %.0f 像素", n.Name, over),
+				Overflow: over, Rect: &rr, Bounds: &bounds,
+			})
+		}
+
+		// out_of_parent：子节点超出父容器（页面根不参与）。
+		if parent != nil {
+			if over := rectOverflow(r, abs(parent)); over > 0 {
+				bounds := abs(parent)
+				rr := r
+				add(Issue{
+					Kind: IssueOutOfParent, Severity: SeverityWarning,
+					NodeID: n.ID, PageID: page.ID, NodeName: n.Name,
+					Message:  sprintf("「%s」超出父容器「%s」%.0f 像素", n.Name, parent.Name, over),
+					Overflow: over, Rect: &rr, Bounds: &bounds, Pair: parent.ID,
+				})
+			}
+		}
+
+		// text_overflow：按真实字宽估算文字是否会被裁剪或高度不够。
+		for _, issue := range checkTextOverflow(n, r) {
+			issue.PageID = page.ID
+			add(issue)
+		}
+
+		// overlaps：同级兄弟之间的重叠（排除 overlay 与浮动定位）。
+		children := VisibleChildren(n)
+		flow := make([]*Node, 0, len(children))
+		freeParent := n.Layout == nil || n.Layout.Mode == LayoutFree
+		for _, c := range children {
+			if isFloating(c, freeParent) {
+				continue
+			}
+			flow = append(flow, c)
+		}
+		for i := 0; i < len(flow); i++ {
+			for j := i + 1; j < len(flow); j++ {
+				area := rectOverlapArea(abs(flow[i]), abs(flow[j]))
+				if area <= 0.5 {
+					continue
+				}
+				a, b := abs(flow[i]), abs(flow[j])
+				_ = a
+				_ = b
+				add(Issue{
+					Kind: IssueOverlaps, Severity: SeverityWarning,
+					NodeID: flow[i].ID, PageID: page.ID, NodeName: flow[i].Name,
+					Message: sprintf("「%s」与「%s」重叠 %.0f 平方像素", flow[i].Name, flow[j].Name, area),
+					Area:    area, Pair: flow[j].ID,
+				})
+			}
+		}
+
+		for _, c := range children {
+			walk(c, n)
+		}
+	}
+	walk(page.Root, nil)
+	return report
+}
+
+// isFloating 报告节点是否脱离流式布局（overlay，或自由布局下按百分比/锚点定位）。
+//
+// 在 row/column/grid 里只有 overlay 才算浮动：带 w_pct 的流式子节点仍然占位。
+// 在 free 容器里，任何带 Placement 的节点都是相对父矩形定位的（见 layoutPlaced），
+// 因此压在一起是刻意的叠放，不算"意外重叠"。
+func isFloating(n *Node, freeParent bool) bool {
+	if n == nil || n.Placement == nil {
+		return false
+	}
+	if n.Placement.Position == PlacementOverlay {
+		return true
+	}
+	if !freeParent {
+		return false
+	}
+	p := n.Placement
+	return p.Anchor != "" || p.XPct != nil || p.YPct != nil ||
+		p.WPct != nil || p.HPct != nil ||
+		p.WMode != "" || p.HMode != ""
+}
+
+// rectOverlapArea 返回两个矩形的交集面积。
+func rectOverlapArea(a, b Rect) float64 {
+	w := math.Min(a.X+a.W, b.X+b.W) - math.Max(a.X, b.X)
+	h := math.Min(a.Y+a.H, b.Y+b.H) - math.Max(a.Y, b.Y)
+	if w <= 0 || h <= 0 {
+		return 0
+	}
+	return w * h
+}
+
+// rectOverflow 返回 a 超出 b 的总像素（四条边超出量之和；完全在内为 0）。
+func rectOverflow(a, b Rect) float64 {
+	var over float64
+	if a.X < b.X {
+		over += b.X - a.X
+	}
+	if a.Y < b.Y {
+		over += b.Y - a.Y
+	}
+	if right := a.X + a.W; right > b.X+b.W {
+		over += right - (b.X + b.W)
+	}
+	if bottom := a.Y + a.H; bottom > b.Y+b.H {
+		over += bottom - (b.Y + b.H)
+	}
+	return over
+}
+
+// ── 文本溢出估算 ────────────────────────────────────────────────────────────
+
+// RuneEmWidth 是单个字符相对字号的宽度（em）：CJK 与全角 1.0，拉丁 0.55。
+// 与 GUI 的 textWidth 用同一套口径，CLI 的体检结果因此与画布所见一致。
+func RuneEmWidth(r rune) float64 {
+	switch {
+	case r == ' ':
+		return 0.28
+	case r == '\t':
+		return 1.12
+	case r < 0x1100:
+		return 0.55
+	case r < 0x2e80:
+		return 0.75
+	default:
+		return 1.0
+	}
+}
+
+// TextEmWidth 返回一段文字的总宽度（em）。
+func TextEmWidth(s string) float64 {
+	var ems float64
+	for _, r := range s {
+		ems += RuneEmWidth(r)
+	}
+	return ems
+}
+
+// TextWidthPx 返回一段文字在给定字号下的估算宽度（像素）。
+func TextWidthPx(s string, size float64) float64 {
+	return TextEmWidth(s) * size
+}
+
+// TextLines 返回一段文字在给定宽度下会折成几行（至少 1 行）。
+func TextLines(s string, size, maxW float64) int {
+	if strings.TrimSpace(s) == "" {
+		return 1
+	}
+	if maxW <= 0 {
+		return 1
+	}
+	lines := 0
+	for _, para := range strings.Split(s, "\n") {
+		w := TextWidthPx(para, size)
+		n := int(math.Ceil(w / maxW))
+		if n < 1 {
+			n = 1
+		}
+		lines += n
+	}
+	if lines < 1 {
+		lines = 1
+	}
+	return lines
+}
+
+// checkTextOverflow 按控件类型估算文字是否会被裁剪或高度不够。
+func checkTextOverflow(n *Node, r Rect) []Issue {
+	props := n.Props
+	if props == nil {
+		props = &NodeProps{}
+	}
+	override := EffectiveText(n)
+	var out []Issue
+	add := func(severity, message, detail string) {
+		rr := r
+		out = append(out, Issue{
+			Kind: IssueTextOverflow, Severity: severity,
+			NodeID: n.ID, NodeName: n.Name, Message: message, Detail: detail, Rect: &rr,
+		})
+	}
+
+	// 单行文字：估算宽度超过可用宽度就算"会被裁剪"。
+	single := func(text string, size, padX float64, what string) {
+		text = strings.TrimSpace(text)
+		if text == "" {
+			return
+		}
+		avail := r.W - padX*2
+		if avail <= 0 {
+			return
+		}
+		w := TextWidthPx(text, size)
+		if w > avail+0.5 {
+			add(SeverityWarning,
+				sprintf("%s「%s」预计被裁剪（需要 %.0f px，可用 %.0f px）", what, n.Name, w, avail),
+				sprintf("text=%q size=%.0f width=%.0f avail=%.0f", text, size, w, avail))
+		}
+	}
+
+	switch n.Kind {
+	case KindText:
+		text := firstNonEmptyStr(override, props.Text, props.Label, n.Name)
+		avail := r.W
+		if avail <= 0 {
+			return nil
+		}
+		lines := TextLines(text, 13, avail)
+		need := float64(lines) * 13 * 1.35
+		if need > r.H+0.5 {
+			add(SeverityWarning,
+				sprintf("文本「%s」需要 %d 行（约 %.0f px），容器只有 %.0f px", n.Name, lines, need, r.H),
+				sprintf("text=%q lines=%d need=%.0f height=%.0f", text, lines, need, r.H))
+		}
+
+	case KindButton:
+		single(firstNonEmptyStr(override, props.Label, n.Name), 12, 6, "按钮文案")
+
+	case KindInput, KindSelect:
+		single(firstNonEmptyStr(override, props.Placeholder, props.Text, props.Label), 12, 8, "输入框文案")
+
+	case KindTextarea:
+		text := firstNonEmptyStr(override, props.Placeholder, props.Text, props.Label)
+		avail := r.W - 16
+		if avail <= 0 {
+			return nil
+		}
+		lines := TextLines(text, 12, avail)
+		need := float64(lines) * 12 * 1.35
+		if need > r.H-10+0.5 {
+			add(SeverityWarning,
+				sprintf("文本域「%s」需要 %d 行（约 %.0f px），容器只有 %.0f px", n.Name, lines, need, r.H-10),
+				sprintf("text=%q lines=%d need=%.0f height=%.0f", text, lines, need, r.H-10))
+		}
+
+	case KindSegmented:
+		items := props.Items
+		if len(items) == 0 {
+			return nil
+		}
+		vertical := props.Direction == "vertical"
+		if vertical {
+			cellH := r.H / float64(len(items))
+			for _, item := range items {
+				if w := TextWidthPx(item, 11); w > r.W-8+0.5 {
+					add(SeverityWarning, sprintf("分段项「%s」在竖排时被裁剪", item),
+						sprintf("text=%q width=%.0f avail=%.0f", item, w, r.W-8))
+				}
+			}
+			if cellH < 11*1.2 {
+				add(SeverityWarning, sprintf("分段「%s」竖向高度不足（每项 %.0f px）", n.Name, cellH),
+					sprintf("cell_height=%.0f", cellH))
+			}
+			return out
+		}
+		cellW := r.W / float64(len(items))
+		for _, item := range items {
+			if w := TextWidthPx(item, 11); w > cellW-8+0.5 {
+				add(SeverityWarning, sprintf("分段项「%s」在均分宽度下被裁剪", item),
+					sprintf("text=%q width=%.0f avail=%.0f", item, w, cellW-8))
+			}
+		}
+
+	case KindToolbar:
+		items := props.Items
+		if len(items) == 0 {
+			return nil
+		}
+		x := 6.0
+		for _, label := range items {
+			w := TextWidthPx(label, 11) + 14
+			if x+w > r.W-4+0.5 {
+				add(SeverityInfo, sprintf("工具栏「%s」的按钮「%s」放不下", n.Name, label),
+					sprintf("items=%d width=%.0f avail=%.0f", len(items), x+w, r.W-4))
+				break
+			}
+			x += w + 6
+		}
+
+	case KindBreadcrumb:
+		items := props.Items
+		if len(items) == 0 {
+			return nil
+		}
+		total := 0.0
+		for i, item := range items {
+			if i > 0 {
+				total += 14
+			}
+			total += TextWidthPx(item, 12) + 12
+		}
+		if total > r.W+0.5 {
+			add(SeverityWarning, sprintf("面包屑「%s」共 %d 级放不下（需要 %.0f px，可用 %.0f px）", n.Name, len(items), total, r.W),
+				sprintf("width=%.0f avail=%.0f", total, r.W))
+		}
+
+	case KindTable:
+		cols := props.Columns
+		if len(cols) == 0 {
+			cols = []string{"Column A", "Column B", "Column C"}
+		}
+		colW := r.W / float64(len(cols))
+		for _, col := range cols {
+			if w := TextWidthPx(col, 11); w > colW-12+0.5 {
+				add(SeverityWarning, sprintf("表头「%s」在列宽下被裁剪", col),
+					sprintf("text=%q width=%.0f avail=%.0f", col, w, colW-12))
+			}
+		}
+		// 数据行：第一列放 items，高度不足时会被截掉行。
+		rowH := 24.0
+		headerH := math.Min(26, r.H)
+		availRows := int(math.Floor((r.H - headerH) / rowH))
+		if len(props.Items) > availRows {
+			add(SeverityWarning, sprintf("表格「%s」有 %d 行数据，只能显示 %d 行", n.Name, len(props.Items), availRows),
+				sprintf("items=%d visible=%d", len(props.Items), availRows))
+		}
+		for _, item := range props.Items {
+			if w := TextWidthPx(item, 11); w > colW-12+0.5 {
+				add(SeverityWarning, sprintf("表格单元格「%s」在列宽下被裁剪", item),
+					sprintf("text=%q width=%.0f avail=%.0f", item, w, colW-12))
+				break
+			}
+		}
+
+	case KindList:
+		rowH := 24.0
+		availRows := int(math.Floor(r.H / rowH))
+		if len(props.Items) > availRows {
+			add(SeverityWarning, sprintf("列表「%s」有 %d 项，只能显示 %d 项", n.Name, len(props.Items), availRows),
+				sprintf("items=%d visible=%d", len(props.Items), availRows))
+		}
+		for _, item := range props.Items {
+			if w := TextWidthPx(item, 11); w > r.W-16+0.5 {
+				add(SeverityWarning, sprintf("列表项「%s」被裁剪", item),
+					sprintf("text=%q width=%.0f avail=%.0f", item, w, r.W-16))
+				break
+			}
+		}
+
+	case KindTree:
+		rowH := 24.0
+		availRows := int(math.Floor(r.H / rowH))
+		if len(props.Items) > availRows {
+			add(SeverityWarning, sprintf("树形「%s」有 %d 项，只能显示 %d 项", n.Name, len(props.Items), availRows),
+				sprintf("items=%d visible=%d", len(props.Items), availRows))
+		}
+
+	case KindCheckbox, KindToggle:
+		// 标签在勾选框/轨道右侧：勾选框占 14 + 6，开关占 1.75 倍高度 + 8。
+		pad := 20.0
+		if n.Kind == KindToggle {
+			pad = math.Min(20, r.H)*1.75 + 8
+		}
+		single(firstNonEmptyStr(override, props.Label, n.Name), 12, pad, "标签")
+	}
+	return out
+}
+
+func firstNonEmptyStr(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}

@@ -405,6 +405,11 @@ func applyAddAnnotation(doc *document.Document, op Op) error {
 	if ann.Status == "" {
 		ann.Status = document.StatusOpen
 	}
+	// 客户端省略 author 时默认记为 agent：与 `wf schema` 的文案一致，
+	// 智能体不必每次重复写 author，Live 与 Headless 行为也一致。
+	if ann.Author == "" {
+		ann.Author = document.AuthorAgent
+	}
 	if !ann.Author.Valid() {
 		return fmt.Errorf("invalid annotation author %q", ann.Author)
 	}

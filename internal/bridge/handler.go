@@ -7,6 +7,7 @@ import (
 
 	"github.com/eachgo/wishframe/internal/command"
 	"github.com/eachgo/wishframe/internal/document"
+	"github.com/eachgo/wishframe/internal/render"
 )
 
 // Backend 是 Bridge 需要的最小后端能力。
@@ -73,6 +74,12 @@ func (h *Handler) dispatch(req Request) (any, *RPCError) {
 		return h.apply(req.Params)
 	case MethodSave:
 		return h.save(req.Params)
+	case MethodAnnotations:
+		return h.annotations(req.Params)
+	case MethodCheck:
+		return h.check(req.Params)
+	case MethodSnapshot:
+		return h.snapshot(req.Params)
 	default:
 		return nil, newError(CodeMethodNotFound, &ErrorData{Method: req.Method},
 			"unknown method %q", req.Method)
@@ -212,6 +219,97 @@ func (h *Handler) save(raw json.RawMessage) (any, *RPCError) {
 			"save failed")
 	}
 	return SaveResult{Path: path, Revision: h.backend.Bus().Revision()}, nil
+}
+
+// annotations 列出文档里的批注，可按页面 / 分类 / 状态过滤。
+func (h *Handler) annotations(raw json.RawMessage) (any, *RPCError) {
+	var p AnnotationsParams
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	doc := h.backend.Bus().Document()
+	out := AnnotationsResult{Annotations: []document.Annotation{}}
+
+	pageID := ""
+	if strings.TrimSpace(p.Page) != "" {
+		page, rerr := resolvePage(doc, p.Page)
+		if rerr != nil {
+			return nil, rerr
+		}
+		pageID = page.ID
+		out.PageID = pageID
+	}
+	if p.Kind != "" && !document.AnnotationKind(p.Kind).Valid() {
+		return nil, invalidParams("unknown annotation kind %q", p.Kind)
+	}
+	if p.Status != "" && !document.AnnotationStatus(p.Status).Valid() {
+		return nil, invalidParams("unknown annotation status %q", p.Status)
+	}
+	for _, a := range doc.Annotations {
+		if pageID != "" {
+			// 页面过滤：只保留钉在该页节点上或钉在该页坐标上的批注。
+			onPage := a.Target.PageID == pageID
+			if !onPage && a.Target.NodeID != "" {
+				if page, ok := doc.FindPage(pageID); ok {
+					_, onPage = page.FindNode(a.Target.NodeID)
+				}
+			}
+			if !onPage {
+				continue
+			}
+		}
+		if p.Kind != "" && string(a.Kind) != p.Kind {
+			continue
+		}
+		if p.Status != "" && string(a.Status) != p.Status {
+			continue
+		}
+		out.Annotations = append(out.Annotations, a)
+	}
+	out.Count = len(out.Annotations)
+	return out, nil
+}
+
+// check 对一页做几何与文本体检（纯 Go，与 GUI/CLI 同一套逻辑）。
+func (h *Handler) check(raw json.RawMessage) (any, *RPCError) {
+	var p CheckParams
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	doc := h.backend.Bus().Document()
+	page, rerr := resolvePage(doc, p.Page)
+	if rerr != nil {
+		return nil, rerr
+	}
+	report := document.CheckPage(page)
+	report.Revision = doc.Revision
+	return report, nil
+}
+
+// snapshot 把一页渲染成自包含 SVG 线框快照（纯 Go，零 GUI 依赖）。
+func (h *Handler) snapshot(raw json.RawMessage) (any, *RPCError) {
+	var p SnapshotParams
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	doc := h.backend.Bus().Document()
+	page, rerr := resolvePage(doc, p.Page)
+	if rerr != nil {
+		return nil, rerr
+	}
+	opts := render.DefaultOptions()
+	opts.Annotations = p.Annotations
+	svg := render.PageSVG(page, doc.Annotations, opts)
+	out := SnapshotResult{
+		PageID: page.ID,
+		Width:  page.Viewport.W + opts.Margin*2,
+		Height: page.Viewport.H + opts.Margin*2,
+		Bytes:  len(svg),
+	}
+	if p.Inline {
+		out.SVG = svg
+	}
+	return out, nil
 }
 
 // ── 辅助 ────────────────────────────────────────────────────────────────────

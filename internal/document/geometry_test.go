@@ -1,0 +1,216 @@
+package document
+
+import (
+	"math"
+	"strings"
+	"testing"
+)
+
+// 页面体检的四类检测与文本宽度估算。
+
+func TestCheckOverlapsAndFloatingExclusion(t *testing.T) {
+	root := &Node{ID: "r", Name: "r", Kind: KindContainer,
+		Rect:   Rect{W: 600, H: 400},
+		Layout: &Layout{Mode: LayoutFree},
+		Children: []*Node{
+			{ID: "a", Name: "a", Kind: KindContainer, Rect: Rect{X: 10, Y: 10, W: 200, H: 100}},
+			{ID: "b", Name: "b", Kind: KindButton, Rect: Rect{X: 100, Y: 60, W: 100, H: 80}},
+			// overlay 浮层压在 a 上不算"重叠"。
+			{ID: "dock", Name: "dock", Kind: KindCard, Rect: Rect{X: 20, Y: 20, W: 100, H: 40},
+				Placement: &PlacementSpec{Position: PlacementOverlay, Anchor: AnchorBottomCenter}},
+			// 百分比定位同样视为浮动。
+			{ID: "pct", Name: "pct", Kind: KindCard, Rect: Rect{X: 10, Y: 10, W: 100, H: 40},
+				Placement: &PlacementSpec{WPct: f64(20), HPct: f64(10)}},
+		}}
+	page := &Page{ID: "p", Name: "p", Viewport: Viewport{W: 600, H: 400}, Root: root}
+	report := CheckPage(page)
+
+	if report.Counts[IssueOverlaps] != 1 {
+		t.Fatalf("overlaps = %d, want 1 (a∩b only): %+v", report.Counts[IssueOverlaps], report.Issues)
+	}
+	var overlap Issue
+	for _, is := range report.Issues {
+		if is.Kind == IssueOverlaps {
+			overlap = is
+		}
+	}
+	if overlap.NodeID != "a" || overlap.Pair != "b" {
+		t.Fatalf("overlap pair = %s/%s", overlap.NodeID, overlap.Pair)
+	}
+	// a=(10,10,200,100) 与 b=(100,60,100,80) 的交集 = 100 x 50 = 5000。
+	if overlap.Area != 5000 {
+		t.Fatalf("overlap area = %g, want 5000", overlap.Area)
+	}
+}
+
+func TestCheckOutOfParentAndViewport(t *testing.T) {
+	root := &Node{ID: "r", Name: "r", Kind: KindContainer,
+		Rect:   Rect{W: 400, H: 300},
+		Layout: &Layout{Mode: LayoutFree},
+		Children: []*Node{
+			// 完全在内：干净。
+			{ID: "ok", Name: "ok", Kind: KindButton, Rect: Rect{X: 10, Y: 10, W: 100, H: 40}},
+			// 超出父容器右边 50、下边 20 → 70。
+			{ID: "spill", Name: "spill", Kind: KindText, Rect: Rect{X: 350, Y: 280, W: 100, H: 40}},
+			// 也超出视口（视口只有 400x300）。
+		}}
+	page := &Page{ID: "p", Name: "p", Viewport: Viewport{W: 400, H: 300}, Root: root}
+	report := CheckPage(page)
+
+	var parent, viewport *Issue
+	for i := range report.Issues {
+		switch report.Issues[i].Kind {
+		case IssueOutOfParent:
+			parent = &report.Issues[i]
+		case IssueOutOfViewport:
+			viewport = &report.Issues[i]
+		}
+	}
+	if parent == nil || parent.NodeID != "spill" {
+		t.Fatalf("out_of_parent missing: %+v", report.Issues)
+	}
+	if parent.Overflow != 70 {
+		t.Fatalf("out_of_parent overflow = %g, want 70", parent.Overflow)
+	}
+	if viewport == nil || viewport.NodeID != "spill" {
+		t.Fatalf("out_of_viewport missing: %+v", report.Issues)
+	}
+	if viewport.Overflow != 70 {
+		t.Fatalf("out_of_viewport overflow = %g, want 70", viewport.Overflow)
+	}
+}
+
+func TestCheckTextOverflow(t *testing.T) {
+	root := &Node{ID: "r", Name: "r", Kind: KindContainer,
+		Rect:   Rect{W: 800, H: 600},
+		Layout: &Layout{Mode: LayoutFree},
+		Children: []*Node{
+			// 单行按钮：中文 6 字 × 12px = 72px，可用 100-12=88 → 放得下。
+			{ID: "btn_ok", Name: "btn_ok", Kind: KindButton, Rect: Rect{X: 10, Y: 10, W: 100, H: 32},
+				Props: &NodeProps{Label: "保存更改"}},
+			// 按钮放不下：20 个中文 × 12 = 240px，可用 60-12=48。
+			{ID: "btn_over", Name: "btn_over", Kind: KindButton, Rect: Rect{X: 10, Y: 50, W: 60, H: 32},
+				Props: &NodeProps{Label: "这是一个非常长的按钮文案需要被裁剪"}},
+			// 表格：3 列挤在 150px 里，列头放不下；且 5 行数据只显示得下 2 行。
+			{ID: "tbl", Name: "tbl", Kind: KindTable, Rect: Rect{X: 10, Y: 100, W: 150, H: 80},
+				Props: &NodeProps{
+					Columns: []string{"Column Name", "Status", "Updated"},
+					Items:   []string{"row1", "row2", "row3", "row4", "row5"},
+				}},
+			// 文本：窄框 + 长文本，需要多行但高度不够。
+			{ID: "txt", Name: "txt", Kind: KindText, Rect: Rect{X: 200, Y: 10, W: 60, H: 20},
+				Props: &NodeProps{Text: "这是一段会折成很多行但容器只有一行的文本"}},
+			// 分段：三个档位挤在 90px 里。
+			{ID: "seg", Name: "seg", Kind: KindSegmented, Rect: Rect{X: 200, Y: 50, W: 90, H: 32},
+				Props: &NodeProps{Items: []string{"Comfort", "Sport", "Eco"}}},
+			// 列表：5 项只有 2 行高。
+			{ID: "lst", Name: "lst", Kind: KindList, Rect: Rect{X: 400, Y: 10, W: 200, H: 50},
+				Props: &NodeProps{Items: []string{"a", "b", "c", "d", "e"}}},
+			// 面包屑：三级放不下。
+			{ID: "crumb", Name: "crumb", Kind: KindBreadcrumb, Rect: Rect{X: 400, Y: 70, W: 80, H: 24},
+				Props: &NodeProps{Items: []string{"Home", "Workspace", "Detail"}}},
+		}}
+	page := &Page{ID: "p", Name: "p", Viewport: Viewport{W: 800, H: 600}, Root: root}
+	report := CheckPage(page)
+
+	byNode := map[string][]Issue{}
+	for _, is := range report.Issues {
+		if is.Kind == IssueTextOverflow {
+			byNode[is.NodeID] = append(byNode[is.NodeID], is)
+		}
+	}
+	if len(byNode["btn_ok"]) != 0 {
+		t.Errorf("short button flagged: %+v", byNode["btn_ok"])
+	}
+	for _, id := range []string{"btn_over", "tbl", "txt", "seg", "lst", "crumb"} {
+		if len(byNode[id]) == 0 {
+			t.Errorf("node %q has no text_overflow issue", id)
+		}
+	}
+	// 每条都要带可读的中文说明与 node_id。
+	for _, is := range report.Issues {
+		if is.NodeID == "" || is.Message == "" {
+			t.Errorf("issue lacks node_id or message: %+v", is)
+		}
+		if is.Severity != SeverityWarning && is.Severity != SeverityError && is.Severity != SeverityInfo {
+			t.Errorf("issue has odd severity %q", is.Severity)
+		}
+	}
+}
+
+func TestTextWidthMetrics(t *testing.T) {
+	// 全角 1em、拉丁 0.55em、空格 0.28em。
+	if got := TextWidthPx("温控面板", 10); got != 40 {
+		t.Fatalf("CJK width = %g, want 40", got)
+	}
+	if got := TextWidthPx("abcd", 10); got != 22 {
+		t.Fatalf("latin width = %g, want 22", got)
+	}
+	if got := TextWidthPx(" ", 10); math.Abs(got-2.8) > 1e-9 {
+		t.Fatalf("space width = %g, want 2.8", got)
+	}
+	// 折行：30px 宽、10px 字号，6 个中文 → 2 行。
+	if lines := TextLines("温控面板测试", 10, 30); lines != 2 {
+		t.Fatalf("lines = %d, want 2", lines)
+	}
+	// 显式换行符至少多一行。
+	if lines := TextLines("a\nb", 10, 100); lines != 2 {
+		t.Fatalf("explicit newline lines = %d, want 2", lines)
+	}
+}
+
+func TestCheckCleanPage(t *testing.T) {
+	root := &Node{ID: "r", Name: "r", Kind: KindContainer,
+		Rect:   Rect{W: 400, H: 300},
+		Layout: &Layout{Mode: LayoutFree},
+		Children: []*Node{
+			{ID: "a", Name: "a", Kind: KindButton, Rect: Rect{X: 10, Y: 10, W: 120, H: 32},
+				Props: &NodeProps{Label: "Save"}},
+			{ID: "b", Name: "b", Kind: KindButton, Rect: Rect{X: 10, Y: 60, W: 120, H: 32},
+				Props: &NodeProps{Label: "Cancel"}},
+		}}
+	page := &Page{ID: "p", Name: "p", Viewport: Viewport{W: 400, H: 300}, Root: root}
+	report := CheckPage(page)
+	if !report.IsClean() {
+		t.Fatalf("clean page reported %+v", report.Issues)
+	}
+	if report.Errors != 0 || report.Warnings != 0 {
+		t.Fatalf("counts = %d/%d", report.Errors, report.Warnings)
+	}
+	// nil 页面不 panic。
+	if r := CheckPage(nil); !r.IsClean() {
+		t.Fatalf("nil page = %+v", r)
+	}
+}
+
+func TestCheckUsesComputedLayout(t *testing.T) {
+	// 声明位置不重叠，但 row 布局把它们放重叠？——这里验证体检读的是计算后的坐标：
+	// 两个子项声明在 (0,0) 完全重叠，但 row 把它们排开，因此不该报重叠。
+	root := &Node{ID: "r", Name: "r", Kind: KindContainer,
+		Rect:   Rect{W: 400, H: 100},
+		Layout: &Layout{Mode: LayoutRow, Gap: 10},
+		Children: []*Node{
+			{ID: "a", Name: "a", Kind: KindButton, Rect: Rect{X: 0, Y: 0, W: 100, H: 40}},
+			{ID: "b", Name: "b", Kind: KindButton, Rect: Rect{X: 0, Y: 0, W: 100, H: 40}},
+		}}
+	page := &Page{ID: "p", Name: "p", Viewport: Viewport{W: 400, H: 100}, Root: root}
+	report := CheckPage(page)
+	if report.Counts[IssueOverlaps] != 0 {
+		t.Fatalf("layout-separated nodes reported as overlapping: %+v", report.Issues)
+	}
+	// 反过来：声明在内、但自由布局里被推到父容器外面的子节点必须报出来。
+	root2 := &Node{ID: "r2", Name: "r2", Kind: KindContainer,
+		Rect:   Rect{W: 200, H: 100},
+		Layout: &Layout{Mode: LayoutFree},
+		Children: []*Node{
+			{ID: "wide", Name: "wide", Kind: KindButton, Rect: Rect{X: 150, Y: 0, W: 100, H: 40}},
+		}}
+	page2 := &Page{ID: "p2", Name: "p2", Viewport: Viewport{W: 200, H: 100}, Root: root2}
+	report2 := CheckPage(page2)
+	if report2.Counts[IssueOutOfParent] == 0 {
+		t.Fatalf("a child hanging out of its parent should be reported: %+v", report2.Issues)
+	}
+	if !strings.Contains(report2.Issues[0].Message, "超出") {
+		t.Fatalf("message = %q", report2.Issues[0].Message)
+	}
+}

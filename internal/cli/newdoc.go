@@ -69,12 +69,13 @@ func (a *app) runNew() error {
 		format = "zip"
 	}
 	return a.printJSON(packResult{
-		Source:   "",
-		Target:   path,
-		Format:   format,
-		Revision: doc.Revision,
-		Pages:    len(doc.Pages),
-		Bytes:    info.Size(),
+		Target:     path,
+		Format:     format,
+		Revision:   doc.Revision,
+		Pages:      len(doc.Pages),
+		Bytes:      info.Size(),
+		PageID:     doc.Pages[0].ID,
+		RootNodeID: doc.Pages[0].Root.ID,
 	})
 }
 

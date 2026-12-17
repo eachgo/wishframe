@@ -25,6 +25,8 @@ type schemaKind struct {
 	Kind          document.NodeKind   `json:"kind"`
 	HostsChildren bool                `json:"hosts_children"`
 	Props         []document.PropSpec `json:"props"`
+	// ItemsSemantics 是该 kind 的 items 怎么被渲染（没有 items 的 kind 省略）。
+	ItemsSemantics string `json:"items_semantics,omitempty"`
 }
 
 // schemaLayout 是一种排布模式的描述。
@@ -39,6 +41,8 @@ type Schema struct {
 	Tool            string                        `json:"tool"`
 	BridgeVersion   string                        `json:"bridge_version"`
 	CoordinateSpace string                        `json:"coordinate_space"`
+	NodeIDRule      string                        `json:"node_id_rule"`
+	AddNodeExample  string                        `json:"add_node_example"`
 	Kinds           []schemaKind                  `json:"kinds"`
 	Layouts         []schemaLayout                `json:"layouts"`
 	Annotations     []document.AnnotationKindInfo `json:"annotations"`
@@ -59,9 +63,10 @@ func BuildSchema() Schema {
 	kinds := make([]schemaKind, 0, len(document.AllNodeKinds))
 	for _, k := range document.AllNodeKinds {
 		kinds = append(kinds, schemaKind{
-			Kind:          k,
-			HostsChildren: document.HostsChildren(k),
-			Props:         document.PropsSchema(k),
+			Kind:           k,
+			HostsChildren:  document.HostsChildren(k),
+			Props:          document.PropsSchema(k),
+			ItemsSemantics: document.ItemsSemanticsOf(k),
 		})
 	}
 
@@ -77,6 +82,8 @@ func BuildSchema() Schema {
 		Tool:            "wishframe",
 		BridgeVersion:   bridge.Version(),
 		CoordinateSpace: document.CoordinateSpace,
+		NodeIDRule:      document.NodeIDRule,
+		AddNodeExample:  document.AddNodeExample,
 		Kinds:           kinds,
 		Layouts:         layouts,
 		Annotations:     document.AnnotationKinds,

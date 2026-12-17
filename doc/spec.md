@@ -255,7 +255,9 @@ annotations.json      {annotations[]}
 | `page.tree` | 导出页面精简语义树 | 节点 `id`、`name`、`kind`、层级嵌套、简略位置与**自动派生的相对方位标签**（如 `top-left`、`center-left`、`bottom-bar`）、批注计数 |
 | `node.inspect` | 检查单个部件详情 | 支持按 `name` 或 `id` 查询；返回完整 `rect`、计算后布局盒、父子关系、`props`、`states` 与全部关联批注 |
 | `doc.diff` | 读取增量变更（高频） | 传入 `since_revision`，返回自上次读取以来人类的移动、缩放、重命名、增删节点与批注更新 |
-| `page.snapshot` | 按需导出线框截图 | 仅在智能体需要视觉核对整体密度或重叠问题时调用，输出轻量 PNG |
+| `page.snapshot` | 按需导出线框快照 | 纯 Go 渲染的自包含 SVG（`wf snapshot` 与 MCP `wishframe_snapshot` 共用），返回 SVG 文本与宽高元数据 |
+| `doc.annotations` | 列出批注 | 可按页面 / 分类 / 状态过滤（`wf annotations`） |
+| `doc.check` | 几何与文本体检 | `overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` 四类诊断（`wf check`、`wf patch --check`） |
 
 ### 6.3 核心写入原语（Transactional Write）
 
@@ -269,6 +271,7 @@ annotations.json      {annotations[]}
 - `delete_node`：删除部件及其子树。
 - `set_state`：创建、切换或修改动态面板状态。
 - `add_annotation` / `resolve_annotation`：由智能体写入疑问/实现说明，或标记人类批注已落实。
+  省略 `author` 时默认记为 `agent`（与 `wf schema` 一致）。
 - `update_document`：替换文档元信息（`meta.title` / `description` / `design_refs`）。
 - `add_page`：新增页面（`id` / `name` / `viewport` / `root_kind` / `root_layout`），根容器铺满视口。
 - `rename_page` / `delete_page`：页面改名与删除（文档至少保留 1 页，页面级批注一并清理）。
@@ -324,6 +327,6 @@ annotations.json      {annotations[]}
 2. **页面跳转连线（Flow）优先级**：是否需要在 M4 支持 Axure 式的按钮点击跳转页面/切换状态连线，
    还是继续仅靠批注表达即可？当前动态状态已经能表达"同一区域的不同分支"，
    跨页面跳转仍建议先用 `behavior` 批注记录。
-4. **快照渲染方式**：`page.snapshot` 是复用 `mygo` 离屏渲染（GUI 侧）还是由纯 Go 2D 光栅器
-   按线框规则独立绘制（无头 CLI / MCP 也能出图）？当前 `page.snapshot` 未实现，
-   线框绘制已收敛在 `internal/gui/wireframe.go`，可参照它抽取纯 Go 光栅器。
+4. ~~**快照渲染方式**~~ → **纯 Go 独立渲染**（`internal/render`，零 GUI 依赖）：
+   `page.snapshot` 输出自包含 SVG，覆盖全部 21 种控件与批注角标；CLI、Bridge、MCP 共用。
+   这样无头 CLI 与 MCP 也能出图，不必启动窗口。

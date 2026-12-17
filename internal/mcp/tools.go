@@ -24,18 +24,22 @@ type Tool struct {
 
 // 七个工具名。与 bridge 的方法一一对应，方便人机对照。
 const (
-	ToolPing    = "wishframe_ping"
-	ToolSummary = "wishframe_summary"
-	ToolTree    = "wishframe_tree"
-	ToolInspect = "wishframe_inspect"
-	ToolDiff    = "wishframe_diff"
-	ToolPatch   = "wishframe_patch"
-	ToolSave    = "wishframe_save"
+	ToolPing        = "wishframe_ping"
+	ToolSummary     = "wishframe_summary"
+	ToolTree        = "wishframe_tree"
+	ToolInspect     = "wishframe_inspect"
+	ToolDiff        = "wishframe_diff"
+	ToolPatch       = "wishframe_patch"
+	ToolSave        = "wishframe_save"
+	ToolAnnotations = "wishframe_annotations"
+	ToolCheck       = "wishframe_check"
+	ToolSnapshot    = "wishframe_snapshot"
 )
 
 // ToolNames 按定义顺序列出全部工具名。
 var ToolNames = []string{
 	ToolPing, ToolSummary, ToolTree, ToolInspect, ToolDiff, ToolPatch, ToolSave,
+	ToolAnnotations, ToolCheck, ToolSnapshot,
 }
 
 // 空对象的 JSON Schema（ping / summary 不需要参数）。
@@ -183,6 +187,50 @@ func (s *Server) defineTools() []Tool {
 			}`),
 			Call: s.toolSave,
 		},
+		{
+			Name: ToolAnnotations,
+			Description: "List annotations, optionally filtered by page (id or name), kind " +
+				"(intent/behavior/constraint/design_ref/question) or status (open/resolved). " +
+				"Returns id, target, author, kind, body and status for each.",
+			InputSchema: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"page": {"type": "string", "description": "Page id or name."},
+					"kind": {"type": "string", "enum": ["intent", "behavior", "constraint", "design_ref", "question"]},
+					"status": {"type": "string", "enum": ["open", "resolved"]}
+				},
+				"additionalProperties": false
+			}`),
+			Call: s.toolAnnotations,
+		},
+		{
+			Name: ToolCheck,
+			Description: "Geometric and text health check for a page: sibling overlaps, children " +
+				"outside their parent, nodes outside the viewport, and text that would clip or " +
+				"not fit. Pure Go, no GUI needed.",
+			InputSchema: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"page": {"type": "string", "description": "Page id or name. Defaults to the first page."}
+				},
+				"additionalProperties": false
+			}`),
+			Call: s.toolCheck,
+		},
+		{
+			Name: ToolSnapshot,
+			Description: "Render a page as a self-contained SVG wireframe (pure Go, no GUI needed). " +
+				"Returns the SVG text plus width, height and byte count.",
+			InputSchema: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"page": {"type": "string", "description": "Page id or name. Defaults to the first page."},
+					"annotations": {"type": "boolean", "description": "Draw open-annotation pin badges."}
+				},
+				"additionalProperties": false
+			}`),
+			Call: s.toolSnapshot,
+		},
 	}
 }
 
@@ -294,6 +342,55 @@ func (s *Server) toolSave(ctx context.Context, raw json.RawMessage) (any, error)
 	}
 	var out bridge.SaveResult
 	if err := s.caller.Call(ctx, bridge.MethodSave, bridge.SaveParams{Path: args.Path}, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Server) toolAnnotations(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		Page   string `json:"page"`
+		Kind   string `json:"kind"`
+		Status string `json:"status"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	var out bridge.AnnotationsResult
+	if err := s.caller.Call(ctx, bridge.MethodAnnotations, bridge.AnnotationsParams{
+		Page: args.Page, Kind: args.Kind, Status: args.Status,
+	}, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Server) toolCheck(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		Page string `json:"page"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	var out document.CheckReport
+	if err := s.caller.Call(ctx, bridge.MethodCheck, bridge.CheckParams{Page: args.Page}, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Server) toolSnapshot(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		Page        string `json:"page"`
+		Annotations bool   `json:"annotations"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	var out bridge.SnapshotResult
+	if err := s.caller.Call(ctx, bridge.MethodSnapshot, bridge.SnapshotParams{
+		Page: args.Page, Annotations: args.Annotations, Inline: true,
+	}, &out); err != nil {
 		return nil, err
 	}
 	return out, nil

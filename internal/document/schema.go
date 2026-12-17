@@ -53,7 +53,7 @@ var propCatalog = map[string]PropSpec{
 	PropLabel:       {Key: PropLabel, Type: PropString, Desc: "显示名 / 文案"},
 	PropText:        {Key: PropText, Type: PropString, Desc: "正文（文本类控件）"},
 	PropPlaceholder: {Key: PropPlaceholder, Type: PropString, Desc: "输入框的占位提示"},
-	PropItems:       {Key: PropItems, Type: PropStringList, Desc: "按钮组 / 列表项 / 面包屑层级 / 分段项"},
+	PropItems:       {Key: PropItems, Type: PropStringList, Desc: "字符串列表，含义按 kind 区分（见 items_semantics）"},
 	PropColumns:     {Key: PropColumns, Type: PropStringList, Desc: "表格列头"},
 	PropDirection: {Key: PropDirection, Type: PropString, Enum: []string{"horizontal", "vertical"},
 		Desc: "方向（分栏、分段、滑杆）"},
@@ -98,6 +98,31 @@ var propsByKind = map[NodeKind][]string{
 	KindTree:        {PropItems},
 	KindPlaceholder: {PropShape},
 }
+
+// ItemsSemantics 说明每种 kind 的 items 各自怎么被渲染，避免"一句话套所有控件"。
+//
+// 渲染层的真实行为：
+//   - toolbar：每个 item 一个按钮，水平排列，放不下就截断；
+//   - statusbar：首项靠左、其余靠右；
+//   - breadcrumb：层级路径，每级前面有 › 分隔符，最后一级高亮；
+//   - list：每项一行，隔行底色，行高 24；
+//   - tree：每项一行，按 index%3 做 0/1/2 三档缩进并画展开箭头；
+//   - table：items 是数据行，每项占一行且只画在第一列（其余列留空）；
+//   - tabs：每个 item 一个标签页，active_tab 选中的那个与内容区连通；
+//   - segmented：每项一个等分档位，active_index 选中的那个高亮。
+var ItemsSemantics = map[NodeKind]string{
+	KindToolbar:    "每个 item 是一个工具按钮（水平排列，放不下就停止绘制）",
+	KindStatusbar:  "首项靠左、其余靠右显示",
+	KindBreadcrumb: "层级路径，每级之间用 › 分隔，最后一级加粗",
+	KindList:       "每项一行，隔行底色，行高 24",
+	KindTree:       "每项一行，按序号取 0/1/2 三档缩进并画展开箭头",
+	KindTable:      "数据行：每项占一行，文字只画在第一列，其余列留空",
+	KindTabs:       "标签页标题，active_tab 选中的标签与内容区连通",
+	KindSegmented:  "等分档位，active_index 选中的档位高亮",
+}
+
+// ItemsSemanticsOf 返回某个 kind 的 items 渲染规则；不支持 items 的 kind 返回空串。
+func ItemsSemanticsOf(k NodeKind) string { return ItemsSemantics[k] }
 
 // PropsSchema 返回某个控件支持的属性表，按固定顺序排列：
 // 先是 label/ref，再是 kind 专属字段。未知 kind 返回通用两项。
@@ -169,8 +194,28 @@ const (
 // CoordinateSpace 用一句话说明 rect 的参照系，`wf schema` 原样输出。
 const CoordinateSpace = "rect 一律是父容器坐标系里的绝对像素（页面根则以页面左上角为原点）：" +
 	"free 容器里它就是最终位置；row/column/grid 容器里它是尺寸基数与兜底坐标，最终位置由布局求解器算出" +
-	"（见 page.tree / node.inspect 返回的 computed_rect）；placement 里的 w_pct/x_pct 等百分比相对父容器矩形的宽/高，" +
+	"（见 page.tree / node.inspect 返回的 abs_rect / computed_rect）；placement 里的 w_pct/x_pct 等百分比相对父容器矩形的宽/高，" +
 	"允许大于 100 以实现出血。"
+
+// NodeIDRule 说明节点 id 的必填性与命名建议，`wf schema` 原样输出。
+const NodeIDRule = "add_node 的 node.id 必填，且必须全局唯一：建议用语义化前缀 n_xxx（例如 n_filter_bar、n_result_table），" +
+	"便于后续按 id 或 name 寻址。name 也是必填项（同页唯一）。"
+
+// AddNodeExample 是一个"整页一条 op 建完"的示例，`wf schema` 原样输出。
+// 用 children 嵌套可以直接建出树，不必分多条 op。
+const AddNodeExample = `{"summary":"build the main window","ops":[` +
+	`{"type":"add_node","page_id":"p_main","node":{` +
+	`"id":"n_shell","name":"shell","kind":"split_pane",` +
+	`"rect":{"x":0,"y":0,"w":1280,"h":800},` +
+	`"props":{"direction":"horizontal","ratio":0.24},` +
+	`"children":[` +
+	`{"id":"n_side","name":"sidebar","kind":"container","rect":{"x":0,"y":0,"w":307,"h":800},` +
+	`"children":[{"id":"n_tree","name":"nav_tree","kind":"tree","rect":{"x":8,"y":8,"w":291,"h":784},` +
+	`"props":{"items":["Home","Settings"]}}]},` +
+	`{"id":"n_main","name":"content","kind":"card","rect":{"x":307,"y":0,"w":973,"h":800},` +
+	`"props":{"label":"Detail"},` +
+	`"children":[{"id":"n_cta","name":"primary_cta","kind":"button","rect":{"x":32,"y":32,"w":120,"h":36},` +
+	`"props":{"label":"Save","icon":"check","arrange":"icon_left"}}]}]}}]}`
 
 // LayoutSemantics 说明每种排布模式如何决定子节点位置。
 var LayoutSemantics = map[LayoutMode]string{

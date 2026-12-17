@@ -25,18 +25,22 @@ const JSONRPCVersion = "2.0"
 
 // 方法名。与 doc/spec.md §6.2 / §6.3 一一对应。
 const (
-	MethodPing    = "bridge.ping"
-	MethodSummary = "doc.summary"
-	MethodTree    = "page.tree"
-	MethodInspect = "node.inspect"
-	MethodDiff    = "doc.diff"
-	MethodApply   = "tx.apply"
-	MethodSave    = "doc.save"
+	MethodPing        = "bridge.ping"
+	MethodSummary     = "doc.summary"
+	MethodTree        = "page.tree"
+	MethodInspect     = "node.inspect"
+	MethodDiff        = "doc.diff"
+	MethodApply       = "tx.apply"
+	MethodSave        = "doc.save"
+	MethodAnnotations = "doc.annotations"
+	MethodCheck       = "doc.check"
+	MethodSnapshot    = "page.snapshot"
 )
 
 // AllMethods 按文档顺序列出全部方法，供网关自检、CLI 帮助与测试遍历。
 var AllMethods = []string{
 	MethodPing, MethodSummary, MethodTree, MethodInspect, MethodDiff, MethodApply, MethodSave,
+	MethodAnnotations, MethodCheck, MethodSnapshot,
 }
 
 // JSON-RPC 2.0 标准错误码。
@@ -152,6 +156,26 @@ type SaveParams struct {
 	Path string `json:"path,omitempty"`
 }
 
+// AnnotationsParams 是 doc.annotations 的过滤条件（全部可选）。
+type AnnotationsParams struct {
+	Page   string `json:"page,omitempty"`
+	Kind   string `json:"kind,omitempty"`
+	Status string `json:"status,omitempty"`
+}
+
+// CheckParams 是 doc.check 的参数：Page 省略时检查首页。
+type CheckParams struct {
+	Page string `json:"page,omitempty"`
+}
+
+// SnapshotParams 是 page.snapshot 的参数。Inline 为真（或 CLI 需要）时
+// 结果里带 SVG 文本；否则只给尺寸与字节数。
+type SnapshotParams struct {
+	Page        string `json:"page,omitempty"`
+	Annotations bool   `json:"annotations,omitempty"`
+	Inline      bool   `json:"inline,omitempty"`
+}
+
 // ── 各方法的强类型结果 ──────────────────────────────────────────────────────
 
 // PingResult 是 bridge.ping 的返回体：探活同时顺带确认修订号与文件路径。
@@ -184,6 +208,22 @@ type InspectResult struct {
 type SaveResult struct {
 	Path     string `json:"path"`
 	Revision int64  `json:"revision"`
+}
+
+// AnnotationsResult 是 doc.annotations 的返回体。
+type AnnotationsResult struct {
+	PageID      string                `json:"page_id,omitempty"`
+	Annotations []document.Annotation `json:"annotations"`
+	Count       int                   `json:"count"`
+}
+
+// SnapshotResult 是 page.snapshot 的返回体。
+type SnapshotResult struct {
+	PageID string  `json:"page_id"`
+	Width  float64 `json:"width"`
+	Height float64 `json:"height"`
+	Bytes  int     `json:"bytes"`
+	SVG    string  `json:"svg,omitempty"`
 }
 
 // Methods 返回全部方法名（已排序的副本，便于稳定输出帮助信息）。

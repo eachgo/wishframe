@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/eachgo/wishframe/internal/bridge"
 	"github.com/eachgo/wishframe/internal/command"
 	"github.com/eachgo/wishframe/internal/document"
 	"github.com/eachgo/wishframe/internal/storage"
@@ -345,5 +346,323 @@ func TestPatchArrayUnknownPropSurfaces(t *testing.T) {
 	node, _ := doc.FindNodeByID("p_main", "n_tree")
 	if node.Name != "sidebar_tree" {
 		t.Fatalf("document changed: %q", node.Name)
+	}
+}
+
+// ── 契约一致性、可观测性与体检 ──────────────────────────────────────────────
+
+// TestAddAnnotationAuthorDefaultsToAgent 省略 author 时默认记为 agent。
+func TestAddAnnotationAuthorDefaultsToAgent(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFixture(t, dir)
+
+	ops := `[{"type":"add_annotation","annotation":{"target":{"node_id":"n_tree"},"kind":"question","body":"这里要几列？"}}]`
+	code, out, errOut := run(t, ops, "--file", path, "--headless", "patch", "--summary", "ask")
+	if code != ExitOK {
+		t.Fatalf("code = %d err = %q", code, errOut)
+	}
+	if !strings.Contains(out, `"author":"agent"`) {
+		t.Fatalf("output does not mention the defaulted author: %q", out)
+	}
+	doc, err := storage.NewJSONFileStore().Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, a := range doc.Annotations {
+		if a.Body == "这里要几列？" {
+			found = true
+			if a.Author != document.AuthorAgent {
+				t.Fatalf("author = %q, want agent", a.Author)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("annotation was not added")
+	}
+}
+
+// TestNewOutputCarriesPageAndRootID wf new 的返回体带 page_id / root_node_id，且没有空的 source。
+func TestNewOutputCarriesPageAndRootID(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "fresh.wfp")
+	code, out, errOut := run(t, "", "new", path)
+	if code != ExitOK {
+		t.Fatalf("code = %d err = %q", code, errOut)
+	}
+	var res map[string]any
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatal(err)
+	}
+	if _, hasSource := res["source"]; hasSource {
+		t.Fatalf("empty source should be omitted: %q", out)
+	}
+	if res["page_id"] == "" || res["root_node_id"] == "" {
+		t.Fatalf("page_id / root_node_id missing: %q", out)
+	}
+	doc, err := storage.OpenStore(path).Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res["page_id"] != doc.Pages[0].ID || res["root_node_id"] != doc.Pages[0].Root.ID {
+		t.Fatalf("ids = %v / %v, doc has %s / %s", res["page_id"], res["root_node_id"],
+			doc.Pages[0].ID, doc.Pages[0].Root.ID)
+	}
+}
+
+// TestPatchInheritsDefaultPageID 顶层 page_id 被未写 page_id 的 op 继承。
+func TestPatchInheritsDefaultPageID(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFixture(t, dir)
+
+	body := `{"page_id":"p_main","ops":[` +
+		`{"type":"rename","node_id":"n_tree","name":"inherited_tree"},` +
+		`{"type":"update_props","node_id":"n_tree","props":{"label":"Outline"}}]}`
+	code, _, errOut := run(t, body, "--file", path, "--headless", "patch", "--summary", "inherit")
+	if code != ExitOK {
+		t.Fatalf("code = %d err = %q", code, errOut)
+	}
+	doc, err := storage.NewJSONFileStore().Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, ok := doc.Pages[0].FindNode("n_tree")
+	if !ok || node.Name != "inherited_tree" {
+		t.Fatalf("op without page_id was not applied: %+v", node)
+	}
+
+	// 显式写了 page_id 的 op 优先。
+	body2 := `{"page_id":"p_main","ops":[{"type":"rename","page_id":"p_dlg","node_id":"n_dlg","name":"dialog_root"}]}`
+	if code, _, errOut := run(t, body2, "--file", path, "--headless", "patch", "--summary", "explicit"); code != ExitOK {
+		t.Fatalf("explicit page_id: code = %d err = %q", code, errOut)
+	}
+}
+
+// TestAnnotationsFilter 批注列表按状态 / 分类 / 页面过滤。
+func TestAnnotationsFilter(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFixture(t, dir)
+
+	// 加一条已解决的批注，便于验证 status 过滤。
+	ops := `[{"type":"add_annotation","annotation":{"target":{"node_id":"n_tb"},"kind":"intent","body":"toolbar hint","status":"resolved"}}]`
+	if code, _, errOut := run(t, ops, "--file", path, "--headless", "patch", "--summary", "seed"); code != ExitOK {
+		t.Fatalf("seed: %d %q", code, errOut)
+	}
+
+	code, out, errOut := run(t, "", "--file", path, "--headless", "annotations")
+	if code != ExitOK {
+		t.Fatalf("annotations: code = %d err = %q", code, errOut)
+	}
+	var all bridge.AnnotationsResult
+	if err := json.Unmarshal([]byte(out), &all); err != nil {
+		t.Fatal(err)
+	}
+	if all.Count != 2 {
+		t.Fatalf("count = %d, want 2", all.Count)
+	}
+
+	// --status open 只留未解决的。
+	code, out, _ = run(t, "", "--file", path, "--headless", "annotations", "--status", "open")
+	var open bridge.AnnotationsResult
+	_ = json.Unmarshal([]byte(out), &open)
+	if open.Count != 1 || open.Annotations[0].Status != document.StatusOpen {
+		t.Fatalf("open filter = %+v", open)
+	}
+	// --kind intent 只留 intent。
+	code, out, _ = run(t, "", "--file", path, "--headless", "annotations", "--kind", "intent")
+	var intent bridge.AnnotationsResult
+	_ = json.Unmarshal([]byte(out), &intent)
+	if intent.Count != 1 || intent.Annotations[0].Kind != document.AnnotationIntent {
+		t.Fatalf("kind filter = %+v", intent)
+	}
+	// --page 过滤到指定页。
+	code, out, _ = run(t, "", "--file", path, "--headless", "annotations", "--page", "settings_dialog")
+	var onDlg bridge.AnnotationsResult
+	_ = json.Unmarshal([]byte(out), &onDlg)
+	if onDlg.Count != 0 {
+		t.Fatalf("page filter = %+v, want none on settings_dialog", onDlg)
+	}
+	// 未知枚举是用法错误。
+	if code, _, _ := run(t, "", "--file", path, "--headless", "annotations", "--status", "maybe"); code != ExitUsage {
+		t.Fatalf("bad status: code = %d, want usage", code)
+	}
+}
+
+// TestCheckReportsFourKinds wf check 报出四类问题。
+func TestCheckReportsFourKinds(t *testing.T) {
+	doc := document.NewDocument("Check Fixture")
+	root := &document.Node{ID: "n_root", Name: "root", Kind: document.KindContainer,
+		Rect: document.Rect{W: 1280, H: 800}}
+	doc.Pages = []document.Page{{ID: "p_main", Name: "main_window",
+		Viewport: document.Viewport{W: 1280, H: 800}, Root: root}}
+	root.Layout = &document.Layout{Mode: document.LayoutFree}
+	// 两个重叠的兄弟、一个溢出父容器、一个超出视口的节点、一个过窄的文本。
+	root.Children = []*document.Node{
+		{ID: "n_a", Name: "a", Kind: document.KindContainer, Rect: document.Rect{X: 20, Y: 20, W: 200, H: 120},
+			Children: []*document.Node{
+				{ID: "n_in", Name: "in", Kind: document.KindText, Rect: document.Rect{X: 10, Y: 10, W: 60, H: 20},
+					Props: &document.NodeProps{Text: "这段文字会溢出容器边界"}},
+			}},
+		{ID: "n_b", Name: "b", Kind: document.KindButton, Rect: document.Rect{X: 100, Y: 60, W: 200, H: 100},
+			Props: &document.NodeProps{Label: "B"}},
+		{ID: "n_out", Name: "out", Kind: document.KindContainer, Rect: document.Rect{X: 1200, Y: 700, W: 200, H: 200}},
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "check.wishframe.json")
+	if err := storage.NewJSONFileStore().Save(path, doc); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, errOut := run(t, "", "--file", path, "--headless", "check")
+	if code != ExitOK {
+		t.Fatalf("check: code = %d err = %q", code, errOut)
+	}
+	var report document.CheckReport
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{document.IssueOverlaps, document.IssueOutOfParent,
+		document.IssueOutOfViewport, document.IssueTextOverflow} {
+		if report.Counts[kind] == 0 {
+			t.Errorf("check did not report %q: %v", kind, report.Counts)
+		}
+	}
+	if report.Errors+report.Warnings == 0 {
+		t.Fatal("report has no severities")
+	}
+}
+
+// TestCheckCleanDocument 干净的文档体检无问题。
+func TestCheckCleanDocument(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFixture(t, dir)
+	// 夹具本身很规整（两张页、无重叠）。
+	code, out, errOut := run(t, "", "--file", path, "--headless", "check", "--page", "settings_dialog")
+	if code != ExitOK {
+		t.Fatalf("check: code = %d err = %q", code, errOut)
+	}
+	var report document.CheckReport
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		t.Fatal(err)
+	}
+	if !report.IsClean() {
+		t.Fatalf("settings_dialog should be clean, got %+v", report.Issues)
+	}
+}
+
+// TestPatchWithCheck patch --check 把体检报告附在事务事件后面。
+func TestPatchWithCheck(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFixture(t, dir)
+	ops := `[{"type":"add_node","page_id":"p_main","node":{"id":"n_far","name":"far_away","kind":"text",` +
+		`"rect":{"x":1500,"y":900,"w":100,"h":20},"props":{"text":"off canvas"}}}]`
+	code, out, errOut := run(t, ops, "--file", path, "--headless", "patch", "--summary", "add far", "--check")
+	if code != ExitOK {
+		t.Fatalf("code = %d err = %q", code, errOut)
+	}
+	var res struct {
+		Revision int64                 `json:"revision"`
+		Check    *document.CheckReport `json:"check"`
+	}
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Check == nil {
+		t.Fatal("--check did not attach a report")
+	}
+	if res.Check.Counts[document.IssueOutOfViewport] == 0 {
+		t.Fatalf("report = %v, want an out_of_viewport issue", res.Check.Counts)
+	}
+}
+
+// TestSnapshotOutputsSVG snapshot 的两种输出形态与离线 --help。
+func TestSnapshotOutputsSVG(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFixture(t, dir)
+
+	// 省略 --out：stdout 就是 SVG 文本。
+	code, out, errOut := run(t, "", "--file", path, "--headless", "snapshot")
+	if code != ExitOK {
+		t.Fatalf("snapshot: code = %d err = %q", code, errOut)
+	}
+	if !strings.HasPrefix(out, "<svg ") || !strings.HasSuffix(out, "</svg>\n") {
+		t.Fatalf("stdout is not SVG: %q", out[:120])
+	}
+	if strings.Contains(out, `{"`) {
+		t.Fatal("stdout mixed JSON into the SVG stream")
+	}
+
+	// 传 --out：写文件 + 输出元信息 JSON。
+	svgPath := filepath.Join(dir, "out.svg")
+	code, out, errOut = run(t, "", "--file", path, "--headless", "snapshot", "--out", svgPath)
+	if code != ExitOK {
+		t.Fatalf("snapshot --out: code = %d err = %q", code, errOut)
+	}
+	var meta struct {
+		Path   string  `json:"path"`
+		PageID string  `json:"page_id"`
+		Width  float64 `json:"width"`
+		Height float64 `json:"height"`
+		Bytes  int     `json:"bytes"`
+	}
+	if err := json.Unmarshal([]byte(out), &meta); err != nil {
+		t.Fatalf("meta json: %v (%q)", err, out)
+	}
+	if meta.Path != svgPath || meta.PageID == "" || meta.Width <= 0 || meta.Height <= 0 || meta.Bytes <= 0 {
+		t.Fatalf("meta = %+v", meta)
+	}
+	data, err := os.ReadFile(svgPath)
+	if err != nil {
+		t.Fatalf("svg file missing: %v", err)
+	}
+	if len(data) != meta.Bytes {
+		t.Fatalf("bytes = %d, file has %d", meta.Bytes, len(data))
+	}
+	if !strings.HasPrefix(string(data), "<svg ") {
+		t.Fatal("written file is not SVG")
+	}
+
+	// 离线 --help。
+	if code, out, _ := run(t, "", "snapshot", "--help"); code != ExitOK || !strings.Contains(out, "wf snapshot") {
+		t.Fatalf("snapshot --help = %d %q", code, out)
+	}
+}
+
+// TestTreeFilters tree 的 --depth 与 --kind 过滤。
+func TestTreeFilters(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFixture(t, dir)
+
+	// --depth 0：只有根。
+	code, out, _ := run(t, "", "--file", path, "--headless", "tree", "--depth", "0")
+	if code != ExitOK {
+		t.Fatalf("tree --depth 0: code = %d", code)
+	}
+	var shallow document.TreeNode
+	if err := json.Unmarshal([]byte(out), &shallow); err != nil {
+		t.Fatal(err)
+	}
+	if shallow.ID != "n_root" || len(shallow.Children) != 0 {
+		t.Fatalf("depth 0 tree = %+v", shallow)
+	}
+
+	// --kind toolbar：只保留工具栏及其祖先。
+	code, out, _ = run(t, "", "--file", path, "--headless", "tree", "--kind", "toolbar")
+	if code != ExitOK {
+		t.Fatalf("tree --kind: code = %d", code)
+	}
+	var filtered document.TreeNode
+	if err := json.Unmarshal([]byte(out), &filtered); err != nil {
+		t.Fatal(err)
+	}
+	if len(filtered.Children) != 1 || filtered.Children[0].Kind != document.KindToolbar {
+		t.Fatalf("filtered tree = %+v", filtered)
+	}
+	// 根仍然在，且有 abs_rect。
+	if filtered.AbsRect == nil {
+		t.Fatal("tree node lacks abs_rect")
+	}
+	if code, _, _ := run(t, "", "--file", path, "--headless", "tree", "--kind", "nope"); code != ExitUsage {
+		t.Fatalf("bad kind: code = %d, want usage", code)
 	}
 }

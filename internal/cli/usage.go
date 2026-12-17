@@ -79,6 +79,31 @@ add_page / set_viewport / update_document …）。整批要么全部生效要�
 layout 语义、批注分类、placement 字段、全部事务原语与字段形状。
 写 patch 之前先读它，比试错省时间。
 `,
+	"annotations": `wf annotations — 列出批注
+
+用法: wf annotations [--page <id|name>] [--kind <k>] [--status <open|resolved>]
+
+--kind 取 intent | behavior | constraint | design_ref | question。
+输出完整批注（id、target、author、kind、body、status）与总数。
+`,
+	"check": `wf check — 页面几何与文本体检
+
+用法: wf check [--page <id|name>]
+
+输出四类诊断（每条带 node_id、severity、说明）：
+  overlaps          同级兄弟重叠（排除 overlay/百分比锚点定位的浮动节点）
+  out_of_parent     子节点超出父容器
+  out_of_viewport   节点超出页面视口
+  text_overflow     按中英文字宽估算的文本裁剪 / 行数或高度不足
+`,
+	"snapshot": `wf snapshot — 输出 SVG 线框快照（纯 Go，离线可用）
+
+用法: wf snapshot [--page <id|name>] [--out <path.svg>] [--annotations]
+
+传 --out 时原子写入 SVG 文件，stdout 输出紧凑 JSON 元信息
+（path、page_id、width、height、bytes）；省略 --out 时直接把 SVG 文本打到 stdout。
+--annotations 额外画未解决批注角标。
+`,
 	"mcp": `wf mcp — 以 stdio MCP 服务器运行
 
 用法: wf mcp

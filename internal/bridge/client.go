@@ -158,6 +158,27 @@ func (c *Client) Apply(ctx context.Context, summary string, ops []command.Op) (c
 	return out, err
 }
 
+// Annotations 列出批注（可按页面 / 分类 / 状态过滤）。
+func (c *Client) Annotations(ctx context.Context, page, kind, status string) (AnnotationsResult, error) {
+	var out AnnotationsResult
+	err := c.Call(ctx, MethodAnnotations, AnnotationsParams{Page: page, Kind: kind, Status: status}, &out)
+	return out, err
+}
+
+// Check 对一页做几何与文本体检。
+func (c *Client) Check(ctx context.Context, page string) (document.CheckReport, error) {
+	var out document.CheckReport
+	err := c.Call(ctx, MethodCheck, CheckParams{Page: page}, &out)
+	return out, err
+}
+
+// Snapshot 渲染一页的 SVG 快照；inline 为真时结果里带 SVG 文本。
+func (c *Client) Snapshot(ctx context.Context, page string, annotations, inline bool) (SnapshotResult, error) {
+	var out SnapshotResult
+	err := c.Call(ctx, MethodSnapshot, SnapshotParams{Page: page, Annotations: annotations, Inline: inline}, &out)
+	return out, err
+}
+
 // Save 保存当前文档。
 func (c *Client) Save(ctx context.Context, path string) (SaveResult, error) {
 	var out SaveResult

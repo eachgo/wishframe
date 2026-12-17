@@ -93,26 +93,44 @@ GUI 与 CLI 共用一套 JSON-RPC 2.0 方法与同一份命令总线：智能体
 | `wf tree [--page <p>]` | 页面语义树 | 节点层级 + 简略 `rect` + 派生方位标签（`top-bar`、`left-sidebar`…） |
 | `wf inspect <name-or-id>` | 单个部件详情 | 完整 `rect`、父子关系、`props`、`states`、关联批注 |
 | `wf diff --since <rev>` | 增量变更 | 人类自 `rev` 以来的移动/缩放/改名/增删/批注变化 |
-| `wf patch --summary "<msg>"` | 提交事务 | `--ops '<json>'`、`--ops-file <path>` 或 stdin 的 JSON 数组 |
+| `wf patch --summary "<msg>"` | 提交事务 | `--ops '<json>'`、`--ops-file <path>` 或 stdin；`--ops-file -` 读 stdin；可加 `--check` 顺带体检 |
 | `wf save [--path <p>]` | 落盘 | 写回当前文件或指定路径 |
 | `wf schema` | **离线自描述** | 全部 kind 与 props（键/类型/枚举）、坐标空间约定、批注分类、placement 字段、全部原语与字段形状 |
-| `wf new <path>` | **离线新建** | `--title`、`--page`、`--viewport WxH`、`--layout free\|column\|row\|grid`；按后缀写 JSON 或 `.wfp` 归档 |
+| `wf new <path>` | **离线新建** | `--title`、`--page`、`--viewport WxH`、`--layout free\|column\|row\|grid`；按后缀写 JSON 或 `.wfp` 归档；返回带 `page_id` / `root_node_id` |
+| `wf annotations [--page] [--kind] [--status]` | 批注列表 | 完整批注（id/target/author/kind/body/status）与总数，可按页/分类/状态过滤 |
+| `wf check [--page <p>]` | **几何与文本体检** | `overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` 四类诊断，每条带 `node_id`、`severity` 与中文说明 |
+| `wf snapshot [--page] [--out f.svg] [--annotations]` | **SVG 视觉快照** | 纯 Go 渲染整页线框；传 `--out` 写文件并输出元信息 JSON，省略则直接把 SVG 打到 stdout |
 
 全局选项：`--file <path>`（无头模式必需）、`--bridge <discovery.json>`、`--headless`。
 每个子命令都支持 `wf <cmd> --help`：**在连接 Bridge、检查 `--file` 之前**就打印用法并退出 0，
 所以离线也能查。子命令的 flag 可以写在位置参数之后（`wf inspect settings_title --page p_settings`），
-`--ops-file -` 从 stdin 读，`--ops-file` 同时接受顶层数组与 `{"ops":[…]}`。
+`--ops-file -` 从 stdin 读，`--ops-file` 同时接受顶层数组与 `{"ops":[…]}`
+（对象里可带顶层 `page_id`，未写 `page_id` 的 op 自动继承）。
+`wf tree` 支持 `--depth N` 与 `--kind k` 过滤，每个节点带 `abs_rect`（页面绝对坐标）
+与 `layout_mode`。
 
 ### 写入原语（`tx.apply`）
 
 节点：`add_node`、`move_resize`、`rename`、`update_props`、`reparent`、`delete_node`。
-状态与批注：`set_state`、`add_annotation`、`resolve_annotation`。
+状态与批注：`set_state`、`add_annotation`（省略 `author` 默认记为 `agent`）、`resolve_annotation`。
 文档与页面生命周期：`update_document`（meta）、`add_page`、`rename_page`、`delete_page`
 （至少保留 1 页）、`set_viewport`、`update_layout`（页面根或任意容器）。
 
 整批要么全部生效，要么完全回滚——被拒绝的事务连一个字节都不会写进磁盘。
 `props` 里的**未知字段会被拒绝**（不再静默丢弃），错误信息会列出该 kind 的合法字段；
 权威清单永远以 `wf schema` 为准。
+
+### 快照与体检
+
+```bash
+wf --file proto.wfp --headless snapshot --out scratch/proto.svg   # 写 SVG + 元信息
+wf --file proto.wfp --headless snapshot | head -c 200             # 直接看 SVG 文本
+wf --file proto.wfp --headless check                              # 四类几何/文本体检
+wf --file proto.wfp --headless annotations --status open          # 未解决批注
+```
+
+`page.snapshot` / `doc.check` / `doc.annotations` 在 Bridge 与 MCP（`wishframe_snapshot`、
+`wishframe_check`、`wishframe_annotations`）上都有对应原语，Live 与 Headless 共用同一套实现。
 
 ```bash
 # 智能体在画布上搭一行操作按钮，人类随即在 GUI 里看到并可以直接拖拽微调

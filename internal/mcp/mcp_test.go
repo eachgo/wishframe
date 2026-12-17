@@ -731,3 +731,81 @@ func TestNewKindsThroughMCP(t *testing.T) {
 		}
 	}
 }
+
+// ── 新工具：annotations / check / snapshot ──────────────────────────────────
+
+func TestToolsAnnotationsCheckSnapshot(t *testing.T) {
+	backend := newTestBackend(t, t.TempDir())
+	h := newHarness(t, Config{Caller: handlerCaller{h: bridge.NewHandler(backend)}})
+
+	// tools/list 里能看到三个新工具。
+	h.send(1, "tools/list", nil)
+	var list listToolsResult
+	if err := json.Unmarshal(h.recv().Result, &list); err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, tool := range list.Tools {
+		names[tool.Name] = true
+	}
+	for _, want := range []string{ToolAnnotations, ToolCheck, ToolSnapshot} {
+		if !names[want] {
+			t.Fatalf("tools/list lacks %q", want)
+		}
+	}
+
+	// annotations：夹具里有一条未解决批注。
+	res := h.callTool(2, ToolAnnotations, map[string]any{"status": "open"})
+	if res.IsError {
+		t.Fatalf("annotations = %s", res.text(t))
+	}
+	var anns bridge.AnnotationsResult
+	if err := json.Unmarshal([]byte(res.text(t)), &anns); err != nil {
+		t.Fatal(err)
+	}
+	if anns.Count != 1 || anns.Annotations[0].ID != "a_0001" {
+		t.Fatalf("annotations = %+v", anns)
+	}
+
+	// check：把工具栏压到分栏上，应当报出重叠。
+	ops := []map[string]any{{
+		"type": "move_resize", "page_id": "p_main", "node_id": "n_tree",
+		"rect": map[string]any{"x": 0, "y": 0, "w": 1280, "h": 44},
+	}}
+	if res := h.callTool(3, ToolPatch, map[string]any{"summary": "overlap the toolbar", "ops": ops}); res.IsError {
+		t.Fatalf("patch = %s", res.text(t))
+	}
+	res = h.callTool(4, ToolCheck, map[string]any{"page": "main_window"})
+	if res.IsError {
+		t.Fatalf("check = %s", res.text(t))
+	}
+	var report document.CheckReport
+	if err := json.Unmarshal([]byte(res.text(t)), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Counts[document.IssueOverlaps] == 0 {
+		t.Fatalf("check missed the overlap: %v", report.Counts)
+	}
+
+	// snapshot：返回 SVG 文本与尺寸。
+	res = h.callTool(5, ToolSnapshot, map[string]any{"page": "main_window", "annotations": true})
+	if res.IsError {
+		t.Fatalf("snapshot = %s", res.text(t))
+	}
+	var snap bridge.SnapshotResult
+	if err := json.Unmarshal([]byte(res.text(t)), &snap); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(snap.SVG, "<svg ") || snap.Width <= 0 || snap.Bytes != len(snap.SVG) {
+		t.Fatalf("snapshot = %+v", snap)
+	}
+
+	// 错误路径：未知页面变成 isError，不中断会话。
+	res = h.callTool(6, ToolCheck, map[string]any{"page": "nope"})
+	if !res.IsError {
+		t.Fatal("checking an unknown page must be a tool error")
+	}
+	if res := h.callTool(7, ToolPing, nil); res.IsError {
+		t.Fatalf("session broke after the error: %s", res.text(t))
+	}
+}

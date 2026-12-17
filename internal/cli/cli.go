@@ -63,6 +63,9 @@ const usage = `wf — 愿型（Wishframe）命令行工具
   patch --summary "<msg>" [--ops '<json>' | --ops-file <path>]
                                         提交一批事务（省略 ops 时从 stdin 读 JSON 数组）
   save [--path <path>]                  保存当前文档
+  annotations [--page|--kind|--status]  列出批注（可过滤）
+  check [--page <id|name>]              页面几何与文本体检
+  snapshot [--page|--out|--annotations] SVG 线框快照（离线可用）
   schema                               输出协议自描述（离线，写 patch 前先读）
   new <path> [--title|--page|--viewport|--layout]
                                        离线创建一份干净原型
@@ -228,6 +231,7 @@ var knownCommands = map[string]bool{
 	"ping": true, "summary": true, "tree": true,
 	"inspect": true, "diff": true, "patch": true, "save": true, "mcp": true,
 	"pack": true, "unpack": true, "new": true, "schema": true,
+	"annotations": true, "check": true, "snapshot": true,
 }
 
 func (a *app) run() error {
@@ -274,6 +278,12 @@ func (a *app) run() error {
 		return a.runPatch(sess)
 	case "save":
 		return a.runSave(sess)
+	case "annotations":
+		return a.runAnnotations(sess)
+	case "check":
+		return a.runCheck(sess)
+	case "snapshot":
+		return a.runSnapshot(sess)
 	case "mcp":
 		return a.runMCP(sess)
 	default:
@@ -404,14 +414,124 @@ func (a *app) runSummary(sess *session) error {
 func (a *app) runTree(sess *session) error {
 	fs := a.flagSet("tree")
 	page := fs.String("page", "", "页面 ID 或语义名")
+	depth := fs.Int("depth", -1, "最多展开的层级（0 只给根，-1 不限）")
+	kind := fs.String("kind", "", "只保留该 kind 的节点（其祖先仍保留以便定位）")
 	if err := parseFlags(fs, a.opts.rest); err != nil {
 		return usagef("tree: %v", err)
+	}
+	if *kind != "" && !document.NodeKind(*kind).Valid() {
+		return usagef("tree: 未知 kind %q", *kind)
 	}
 	var out document.TreeNode
 	if err := sess.call(bridge.MethodTree, bridge.TreeParams{Page: *page}, &out); err != nil {
 		return err
 	}
+	if *depth >= 0 {
+		out = trimTreeDepth(out, *depth)
+	}
+	if *kind != "" {
+		out = filterTreeKind(out, document.NodeKind(*kind))
+	}
 	return a.printJSON(out)
+}
+
+// trimTreeDepth 把树截到 depth 层（0 只留根）。
+func trimTreeDepth(n document.TreeNode, depth int) document.TreeNode {
+	if depth <= 0 {
+		n.Children = nil
+		return n
+	}
+	for i := range n.Children {
+		n.Children[i] = trimTreeDepth(n.Children[i], depth-1)
+	}
+	return n
+}
+
+// filterTreeKind 只保留指定 kind 的节点：命中节点的整棵子树照常展开，
+// 未命中的节点只作为通往命中后代的路径保留（自身不带兄弟）。
+func filterTreeKind(n document.TreeNode, kind document.NodeKind) document.TreeNode {
+	if n.Kind == kind {
+		return n
+	}
+	kept := make([]document.TreeNode, 0, len(n.Children))
+	for _, c := range n.Children {
+		f := filterTreeKind(c, kind)
+		if f.Kind == kind || len(f.Children) > 0 {
+			kept = append(kept, f)
+		}
+	}
+	n.Children = kept
+	return n
+}
+
+// runAnnotations 列出批注（可按页面 / 分类 / 状态过滤）。
+func (a *app) runAnnotations(sess *session) error {
+	fs := a.flagSet("annotations")
+	page := fs.String("page", "", "页面 ID 或语义名")
+	kind := fs.String("kind", "", "批注分类：intent | behavior | constraint | design_ref | question")
+	status := fs.String("status", "", "批注状态：open | resolved")
+	if err := parseFlags(fs, a.opts.rest); err != nil {
+		return usagef("annotations: %v", err)
+	}
+	if *kind != "" && !document.AnnotationKind(*kind).Valid() {
+		return usagef("annotations: 未知分类 %q", *kind)
+	}
+	if *status != "" && !document.AnnotationStatus(*status).Valid() {
+		return usagef("annotations: 未知状态 %q（open | resolved）", *status)
+	}
+	var out bridge.AnnotationsResult
+	if err := sess.call(bridge.MethodAnnotations, bridge.AnnotationsParams{
+		Page: *page, Kind: *kind, Status: *status,
+	}, &out); err != nil {
+		return err
+	}
+	return a.printJSON(out)
+}
+
+// runCheck 输出页面几何与文本体检报告。
+func (a *app) runCheck(sess *session) error {
+	fs := a.flagSet("check")
+	page := fs.String("page", "", "页面 ID 或语义名")
+	if err := parseFlags(fs, a.opts.rest); err != nil {
+		return usagef("check: %v", err)
+	}
+	var out document.CheckReport
+	if err := sess.call(bridge.MethodCheck, bridge.CheckParams{Page: *page}, &out); err != nil {
+		return err
+	}
+	return a.printJSON(out)
+}
+
+// runSnapshot 渲染 SVG 快照：传 --out 写文件并输出元信息，否则把 SVG 打到 stdout。
+func (a *app) runSnapshot(sess *session) error {
+	fs := a.flagSet("snapshot")
+	page := fs.String("page", "", "页面 ID 或语义名")
+	outPath := fs.String("out", "", "SVG 输出路径（省略则直接输出 SVG 文本）")
+	annotations := fs.Bool("annotations", false, "绘制未解决批注角标")
+	if err := parseFlags(fs, a.opts.rest); err != nil {
+		return usagef("snapshot: %v", err)
+	}
+	var res bridge.SnapshotResult
+	if err := sess.call(bridge.MethodSnapshot, bridge.SnapshotParams{
+		Page: *page, Annotations: *annotations, Inline: true,
+	}, &res); err != nil {
+		return err
+	}
+	if *outPath == "" {
+		// 直接把 SVG 文本打到 stdout，方便管道。
+		_, err := io.WriteString(a.stdout, res.SVG)
+		return err
+	}
+	if err := writeFileAtomic(*outPath, []byte(res.SVG)); err != nil {
+		return err
+	}
+	return a.printJSON(map[string]any{
+		"path":    *outPath,
+		"page_id": res.PageID,
+		"width":   res.Width,
+		"height":  res.Height,
+		"bytes":   len(res.SVG),
+	})
 }
 
 func (a *app) runInspect(sess *session) error {
@@ -452,6 +572,7 @@ func (a *app) runPatch(sess *session) error {
 	summary := fs.String("summary", "", "事务摘要（显示在 GUI 撤销历史里）")
 	opsJSON := fs.String("ops", "", "事务 JSON 数组")
 	opsFile := fs.String("ops-file", "", "包含事务 JSON 的文件（- 表示 stdin）")
+	withCheck := fs.Bool("check", false, "事务成功后顺带做一次几何体检并附在结果里")
 	if err := parseFlags(fs, a.opts.rest); err != nil {
 		return usagef("patch: %v", err)
 	}
@@ -463,12 +584,20 @@ func (a *app) runPatch(sess *session) error {
 	if err != nil {
 		return err
 	}
-	ops, err := parseOps(data)
+	ops, defaultPage, err := parseOpsWithPage(data)
 	if err != nil {
 		return err
 	}
 	if len(ops) == 0 {
 		return usagef("patch 的操作数组为空")
+	}
+	// 顶层默认 page_id（{"page_id":"p_0001","ops":[…]}）：未写 page_id 的 op 继承它。
+	if defaultPage != "" {
+		for i := range ops {
+			if ops[i].PageID == "" {
+				ops[i].PageID = defaultPage
+			}
+		}
 	}
 
 	var ev command.Event
@@ -484,6 +613,13 @@ func (a *app) runPatch(sess *session) error {
 			return fmt.Errorf("事务已生效但写盘失败: %w", err)
 		}
 		ev.Diff.AfterRevision = saved.Revision
+	}
+	if *withCheck {
+		var report document.CheckReport
+		if err := sess.call(bridge.MethodCheck, bridge.CheckParams{}, &report); err != nil {
+			return fmt.Errorf("事务已生效但体检失败: %w", err)
+		}
+		return a.printJSON(patchWithCheck{Event: ev, Check: &report})
 	}
 	return a.printJSON(ev)
 }
@@ -552,24 +688,38 @@ func (a *app) readOps(inline, file string) ([]byte, error) {
 // "colour""）被覆盖成 "cannot unmarshal array into Go value of type struct"，
 // 智能体拿到的是一条毫无信息量的错误。
 func parseOps(data []byte) ([]command.Op, error) {
+	ops, _, err := parseOpsWithPage(data)
+	return ops, err
+}
+
+// parseOpsWithPage 在 parseOps 之外还会取出包装对象里的默认 page_id。
+// 对象可以同时带 page_id 与 ops：{"page_id":"p_0001","ops":[…]}。
+func parseOpsWithPage(data []byte) ([]command.Op, string, error) {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 {
-		return nil, usagef("事务 JSON 为空")
+		return nil, "", usagef("事务 JSON 为空")
 	}
 	if trimmed[0] == '[' {
 		var ops []command.Op
 		if err := json.Unmarshal(trimmed, &ops); err != nil {
-			return nil, err
+			return nil, "", err
 		}
-		return ops, nil
+		return ops, "", nil
 	}
 	var wrapped struct {
-		Ops []command.Op `json:"ops"`
+		PageID string       `json:"page_id,omitempty"`
+		Ops    []command.Op `json:"ops"`
 	}
 	if err := json.Unmarshal(trimmed, &wrapped); err != nil {
-		return nil, fmt.Errorf("解析事务 JSON: %w", err)
+		return nil, "", fmt.Errorf("解析事务 JSON: %w", err)
 	}
-	return wrapped.Ops, nil
+	return wrapped.Ops, strings.TrimSpace(wrapped.PageID), nil
+}
+
+// patchWithCheck 是 `wf patch --check` 的输出：事务事件 + 体检报告。
+type patchWithCheck struct {
+	command.Event
+	Check *document.CheckReport `json:"check,omitempty"`
 }
 
 // noExtraArgs 拒绝多余的参数，避免"wf summary foo"这种静默忽略。
@@ -601,14 +751,16 @@ func samePath(a, b string) bool {
 
 // ── 打包 / 解包 ────────────────────────────────────────────────────────────
 
-// packResult 是 pack/unpack 的紧凑输出。
+// packResult 是 pack/unpack/new 的紧凑输出。
 type packResult struct {
-	Source   string `json:"source"`
-	Target   string `json:"target"`
-	Format   string `json:"format"`
-	Revision int64  `json:"revision"`
-	Pages    int    `json:"pages"`
-	Bytes    int64  `json:"bytes"`
+	Source     string `json:"source,omitempty"`
+	Target     string `json:"target"`
+	Format     string `json:"format"`
+	Revision   int64  `json:"revision"`
+	Pages      int    `json:"pages"`
+	Bytes      int64  `json:"bytes"`
+	PageID     string `json:"page_id,omitempty"`
+	RootNodeID string `json:"root_node_id,omitempty"`
 }
 
 // runPack 在单文件 JSON 与 ZIP 归档之间无损互转。

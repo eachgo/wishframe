@@ -170,6 +170,9 @@ type TreeNode struct {
 	Kind NodeKind `json:"kind"`
 	// Rect 是声明的几何。
 	Rect Rect `json:"rect"`
+	// AbsRect 是节点在页面坐标系里的绝对矩形（ComputePageLayout 的结果），
+	// 与父相对声明坐标 rect 区分清楚。
+	AbsRect *Rect `json:"abs_rect,omitempty"`
 	// ComputedRect 是布局求解后的实际落点，只在它与声明值不同时出现，
 	// 让智能体一次读取就能确认"写的位置"与"画出来的位置"。
 	ComputedRect *Rect `json:"computed_rect,omitempty"`
@@ -214,11 +217,13 @@ func BuildPageTree(page *Page, anns []Annotation) TreeNode {
 		if n.Layout != nil {
 			mode = n.Layout.Mode
 		}
+		abs := hintRect
 		tn := TreeNode{
 			ID:              n.ID,
 			Name:            n.Name,
 			Kind:            n.Kind,
 			Rect:            n.Rect,
+			AbsRect:         &abs,
 			ComputedRect:    computedRect,
 			LayoutMode:      mode,
 			SpatialHint:     SpatialHint(hintRect, page.Viewport),

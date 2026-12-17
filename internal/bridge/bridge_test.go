@@ -1154,3 +1154,108 @@ func TestRelocateDiscoveryValidations(t *testing.T) {
 		t.Fatal("relocating a closed server must fail")
 	}
 }
+
+// ── 可观测性原语：annotations / check / snapshot ────────────────────────────
+
+func TestAnnotationsOverRPC(t *testing.T) {
+	b := newTestBackend(t)
+	h := NewHandler(b)
+
+	// 不加过滤：夹具里就一条批注。
+	_, raw := rpc(t, h, MethodAnnotations, AnnotationsParams{})
+	var all AnnotationsResult
+	if err := json.Unmarshal(raw, &all); err != nil {
+		t.Fatal(err)
+	}
+	if all.Count != 1 || all.Annotations[0].ID != "a_0001" {
+		t.Fatalf("annotations = %+v", all)
+	}
+
+	// 按页面过滤：夹具的批注在 p_main。
+	_, raw = rpc(t, h, MethodAnnotations, AnnotationsParams{Page: "main_window"})
+	var onMain AnnotationsResult
+	if err := json.Unmarshal(raw, &onMain); err != nil {
+		t.Fatal(err)
+	}
+	if onMain.Count != 1 || onMain.PageID != "p_main" {
+		t.Fatalf("page filter = %+v", onMain)
+	}
+	// 另一页没有批注。
+	_, raw = rpc(t, h, MethodAnnotations, AnnotationsParams{Page: "settings_dialog"})
+	var onDlg AnnotationsResult
+	if err := json.Unmarshal(raw, &onDlg); err != nil {
+		t.Fatal(err)
+	}
+	if onDlg.Count != 0 {
+		t.Fatalf("settings_dialog annotations = %+v", onDlg)
+	}
+
+	// 未知枚举是参数错误。
+	for _, p := range []AnnotationsParams{{Kind: "nope"}, {Status: "maybe"}} {
+		resp := h.Handle(mkRequest(t, MethodAnnotations, p))
+		if resp.Error == nil || resp.Error.Code != CodeInvalidParams {
+			t.Fatalf("%+v: err = %+v, want invalid params", p, resp.Error)
+		}
+	}
+}
+
+func TestCheckOverRPC(t *testing.T) {
+	doc := fixtureDoc(t)
+	// 让工具栏压到分栏上：应当报出 overlaps。
+	body, _ := doc.Pages[0].FindNode("n_body")
+	body.Rect.Y = 20
+	b := &stubBackend{bus: command.NewBus(doc), store: storage.NewJSONFileStore()}
+	h := NewHandler(b)
+
+	_, raw := rpc(t, h, MethodCheck, CheckParams{Page: "main_window"})
+	var report document.CheckReport
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Counts[document.IssueOverlaps] == 0 {
+		t.Fatalf("check missed the overlap: %v", report.Counts)
+	}
+	if report.PageID != "p_main" || report.PageName != "main_window" {
+		t.Fatalf("report header = %+v", report)
+	}
+
+	resp := h.Handle(mkRequest(t, MethodCheck, CheckParams{Page: "nope"}))
+	if resp.Error == nil || resp.Error.Code != CodeNotFound {
+		t.Fatalf("unknown page err = %+v", resp.Error)
+	}
+}
+
+func TestSnapshotOverRPC(t *testing.T) {
+	b := newTestBackend(t)
+	h := NewHandler(b)
+
+	// Inline：带 SVG 文本。
+	_, raw := rpc(t, h, MethodSnapshot, SnapshotParams{Inline: true, Annotations: true})
+	var snap SnapshotResult
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		t.Fatal(err)
+	}
+	if snap.PageID != "p_main" || snap.Width <= 0 || snap.Height <= 0 || snap.Bytes == 0 {
+		t.Fatalf("snapshot meta = %+v", snap)
+	}
+	if !strings.HasPrefix(snap.SVG, "<svg ") || !strings.Contains(snap.SVG, "</svg>") {
+		t.Fatalf("snapshot svg is not SVG: %q", snap.SVG[:min(len(snap.SVG), 60)])
+	}
+	if snap.Bytes != len(snap.SVG) {
+		t.Fatalf("bytes = %d, svg len = %d", snap.Bytes, len(snap.SVG))
+	}
+	// 夹具的工具栏 props.items 是 Open / Save：快照里应当画出来。
+	if !strings.Contains(snap.SVG, "Open") || !strings.Contains(snap.SVG, "Save") {
+		t.Fatalf("snapshot does not render the fixture toolbar: %s", snap.SVG)
+	}
+
+	// 非 Inline：只给元数据。
+	_, raw = rpc(t, h, MethodSnapshot, SnapshotParams{})
+	var meta SnapshotResult
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta.SVG != "" || meta.Bytes == 0 {
+		t.Fatalf("non-inline snapshot = %+v", meta)
+	}
+}

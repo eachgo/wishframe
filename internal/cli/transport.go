@@ -6,6 +6,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/eachgo/wishframe/internal/bridge"
@@ -137,6 +139,45 @@ func (c handlerCaller) Call(_ context.Context, method string, params, result any
 	}
 	if err := json.Unmarshal(raw, result); err != nil {
 		return fmt.Errorf("解码结果: %w", err)
+	}
+	return nil
+}
+
+// writeFileAtomic 把 data 原子写到 path：同目录临时文件 → 写 → Sync → Close → Rename。
+// 与 storage 层的做法一致，失败时目标文件保持原样。
+func writeFileAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("创建目录 %s: %w", dir, err)
+	}
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("创建临时文件: %w", err)
+	}
+	name := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(name)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		cleanup()
+		return fmt.Errorf("写入 %s: %w", name, err)
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return fmt.Errorf("同步 %s: %w", name, err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(name)
+		return fmt.Errorf("关闭 %s: %w", name, err)
+	}
+	if err := os.Chmod(name, 0o644); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	if err := os.Rename(name, path); err != nil {
+		_ = os.Remove(name)
+		return fmt.Errorf("重命名到 %s: %w", path, err)
 	}
 	return nil
 }
