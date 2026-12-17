@@ -13,12 +13,16 @@ import (
 // inspectorPane 是右侧检查器：核心字段（name / kind / rect）置顶，
 // 中段是按 kind 显示的 props，底部是批注列表与新增入口。
 func (a *App) inspectorPane() {
-	ui.Column().Style(s.Of(paneSty, s.Width(paneRightWidth), s.MinWidth(paneRightWidth))).Children(func() {
-		ui.Text("检查器").Style(paneHeadSty)
-		ui.ScrollView().Style(scrollSty).Children(func() {
-			ui.Dynamic(func() { a.inspectorBody(a.snap.Get()) })
+	ui.Column().
+		Style(s.Of(paneSty, s.Width(paneRightWidth), s.MinWidth(paneRightWidth))).
+		Role(ui.RoleRegion).
+		Label(a11yInspector).
+		Children(func() {
+			ui.Text("检查器").Style(paneHeadSty)
+			ui.ScrollView().Style(scrollSty).Children(func() {
+				ui.Dynamic(func() { a.inspectorBody(a.snap.Get()) })
+			})
 		})
-	})
 }
 
 func (a *App) inspectorBody(snap *WorkspaceSnapshot) {

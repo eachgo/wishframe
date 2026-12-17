@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"fmt"
 	"strconv"
 
 	s "github.com/egoist/mygo/style"
@@ -11,21 +12,25 @@ import (
 
 // outlinePane 是左侧栏：上半区语义节点大纲树，下半区 21 种控件托盘。
 func (a *App) outlinePane() {
-	ui.Column().Style(s.Of(paneSty, s.Width(paneLeftWidth), s.MinWidth(paneLeftWidth))).Children(func() {
-		ui.Text("大纲").Style(paneHeadSty)
-		ui.Text("点击选中，双击或 F2 改名，Delete 删除").Style(paneMutedSty)
-		ui.ScrollView().Style(s.Of(s.Width(s.Fill), s.Grow(3), s.MinHeight(80))).Children(func() {
-			ui.Dynamic(func() { a.outlineRows(a.snap.Get()) })
-		})
+	ui.Column().
+		Style(s.Of(paneSty, s.Width(paneLeftWidth), s.MinWidth(paneLeftWidth))).
+		Role(ui.RoleRegion).
+		Label(a11yOutline).
+		Children(func() {
+			ui.Text("大纲").Style(paneHeadSty)
+			ui.Text("点击选中，双击或 F2 改名，Delete 删除").Style(paneMutedSty)
+			ui.ScrollView().Style(s.Of(s.Width(s.Fill), s.Grow(3), s.MinHeight(80))).Children(func() {
+				ui.Dynamic(func() { a.outlineRows(a.snap.Get()) })
+			})
 
-		ui.Divider()
+			ui.Divider()
 
-		ui.Text("控件").Style(paneHeadSty)
-		ui.Text("点击插入到选中容器（或页面根）").Style(paneMutedSty)
-		ui.ScrollView().Style(s.Of(s.Width(s.Fill), s.Grow(2), s.MinHeight(120))).Children(func() {
-			a.widgetTray()
+			ui.Text("控件").Style(paneHeadSty)
+			ui.Text("点击插入到选中容器（或页面根）").Style(paneMutedSty)
+			ui.ScrollView().Style(s.Of(s.Width(s.Fill), s.Grow(2), s.MinHeight(120))).Children(func() {
+				a.widgetTray()
+			})
 		})
-	})
 }
 
 // outlineRows 把当前页面的节点树摊平成带缩进的行，选中态与批注数同步显示。
@@ -61,11 +66,12 @@ func (a *App) outlineRow(n *document.Node, depth int, snap *WorkspaceSnapshot, r
 				input := ui.TextInput(a.renameDraft)
 				focusThen(input, a.renameDraft.Peek, func() { a.commitRename(n.ID) })
 				input.
-					OnSubmit(func() { a.commitRename(n.ID) }).
+					OnSubmit(func() { a.commitRenameFrom(n.ID, true) }).
 					OnKey(func(ev ui.KeyEvent) bool {
 						if ev.Key == ui.KeyEscape {
 							a.renaming.Set("")
 							a.clearFieldError(errRename)
+							a.focusPending = n.ID
 							return true
 						}
 						return false
@@ -87,7 +93,22 @@ func (a *App) outlineRow(n *document.Node, depth int, snap *WorkspaceSnapshot, r
 		Style(style).
 		Role(ui.RoleTreeItem).
 		Label(n.Name).
+		RoleDescription(fmt.Sprintf("第 %d 层", depth+1)).
+		AccessSelected(selected).
+		Focusable().
 		OnClick(func() { a.ctl.Select(n.ID) })
+	// 键盘焦点在行上时，方向键换选中、F2/Enter 改名、Delete 删除。
+	row.OnKey(func(ev ui.KeyEvent) bool { return a.onOutlineKey(ev, n.ID) })
+	// 聚焦即选中：树形控件的方向键导航必须是"焦点与选中一起走"。
+	row.OnFocus(func(focused bool) {
+		if focused {
+			a.ctl.Select(n.ID)
+		}
+	})
+	if a.focusPending == n.ID {
+		a.focusPending = ""
+		row.AutoFocus()
+	}
 	row.OnPointer(func(ev ui.PointerEvent) {
 		if ev.Kind == ui.PointerPress && ev.Button == 0 && ev.Clicks == 2 {
 			a.startRename(n.ID)

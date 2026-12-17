@@ -226,6 +226,9 @@ type App struct {
 	// OnClose，把确认框又弹一遍。
 	closeAllowed bool
 
+	// focusPending 是"重建大纲后要把焦点放到哪一行"（键盘换行时用）。
+	focusPending string
+
 	// fieldErrs 是检查器各字段的内联错误（键见 fieldError* 常量）。
 	// 每个键一个信号，改值即刷新那一行提示，不必重建整个检查器。
 	fieldErrs  map[string]*ui.Signal[string]
@@ -532,6 +535,8 @@ func (a *App) notify(format string, args ...any) {
 func (a *App) View() {
 	// 记下本窗口的视图上下文：Bridge 的 HTTP 协程据此把更新派发回主线程。
 	a.viewCtx.Store(ui.Current())
+	// 安装愿型自己的浅色/深色主题（对比度达标，跟随系统外观）。
+	installTheme()
 
 	ui.Column().Style(rootStyle).Children(func() {
 		a.toolbar()
@@ -561,70 +566,74 @@ func (a *App) View() {
 // 每个图标按钮的无障碍名与悬浮提示都是中文标签，快捷键写在提示里；
 // 图标本身走 icons.go 的 outline 字形，随主题前景色走。
 func (a *App) toolbar() {
-	ui.Row().Style(toolbarSty).Children(func() {
-		a.iconButton("新建", "新建空白 main_window 文档", iconNew, a.newDocument)
-		a.iconButton("打开…", "打开原型文件（*.wishframe.json 或 *.wishframe）", iconOpen,
-			func() { a.guardUnsaved(confirmOpen, func() { a.openPathDialog(pathModeOpen) }) })
-		a.iconButton("保存", "保存当前文档 (Ctrl+S)", iconSave, a.save)
-		a.iconButton("另存为…", "另存为新的路径", iconSaveAs,
-			func() { a.openPathDialog(pathModeSave) })
+	ui.Row().
+		Style(toolbarSty).
+		Role(ui.RoleToolbar).
+		Label(a11yToolbar).
+		Children(func() {
+			a.iconButton("新建", "新建空白 main_window 文档", iconNew, a.newDocument)
+			a.iconButton("打开…", "打开原型文件（*.wishframe.json 或 *.wishframe）", iconOpen,
+				func() { a.guardUnsaved(confirmOpen, func() { a.openPathDialog(pathModeOpen) }) })
+			a.iconButton("保存", "保存当前文档 (Ctrl+S)", iconSave, a.save)
+			a.iconButton("另存为…", "另存为新的路径", iconSaveAs,
+				func() { a.openPathDialog(pathModeSave) })
 
-		ui.Divider()
+			ui.Divider()
 
-		ui.Text("页面").Style(paneMutedSty)
-		ui.Select(a.pageChoice, a.pageNames).OnChange(a.switchPage)
+			ui.Text("页面").Style(paneMutedSty)
+			ui.Select(a.pageChoice, a.pageNames).OnChange(a.switchPage)
 
-		// 页面级动态状态：没有状态时禁用并显示"默认（无状态）"，但不整块消失，
-		// 否则切页时右侧控件会横向跳动（C-105）。
-		ui.Text("状态").Style(paneMutedSty)
-		ui.SelectNamed(a.pageStateChoice, a.pageStateNames, pageStateLabel).
-			Label("页面状态").
-			Disabled(func() bool {
+			// 页面级动态状态：没有状态时禁用并显示"默认（无状态）"，但不整块消失，
+			// 否则切页时右侧控件会横向跳动（C-105）。
+			ui.Text("状态").Style(paneMutedSty)
+			ui.SelectNamed(a.pageStateChoice, a.pageStateNames, pageStateLabel).
+				Label("页面状态").
+				Disabled(func() bool {
+					snap := a.snap.Get()
+					return snap == nil || snap.Page == nil || len(snap.Page.States) == 0
+				}).
+				Style(s.Of(s.Width(118))).
+				OnChange(a.switchPageState)
+
+			ui.Divider()
+
+			undo := a.iconButton("撤销", "撤销 (Ctrl+Z)", iconUndo, a.undo)
+			undo.Disabled(func() bool {
 				snap := a.snap.Get()
-				return snap == nil || snap.Page == nil || len(snap.Page.States) == 0
-			}).
-			Style(s.Of(s.Width(118))).
-			OnChange(a.switchPageState)
-
-		ui.Divider()
-
-		undo := a.iconButton("撤销", "撤销 (Ctrl+Z)", iconUndo, a.undo)
-		undo.Disabled(func() bool {
-			snap := a.snap.Get()
-			return snap == nil || !snap.CanUndo
-		})
-		redo := a.iconButton("重做", "重做 (Ctrl+Y)", iconRedo, a.redo)
-		redo.Disabled(func() bool {
-			snap := a.snap.Get()
-			return snap == nil || !snap.CanRedo
-		})
-
-		ui.Divider()
-
-		a.gridButton()
-		a.iconButton("适应窗口", "把整页缩放居中放进窗口", iconFit, func() {
-			a.fitNow()
-			a.notify("已适应窗口")
-		})
-		a.iconButton("100%", "缩放复位为 100%%", iconZoom, func() {
-			a.ctl.SetViewport(IdentityTransform())
-			a.notify("缩放已复位为 100%%")
-		})
-
-		// 只在画布上确实有智能体变更高亮时才出现，点一下确认已知悉。
-		ui.Show(func() bool {
-			snap := a.snap.Get()
-			return snap != nil && len(snap.Highlighted) > 0
-		}, func() {
-			a.iconButton("清除高亮", "确认智能体改动，清除画布高亮", iconSparkle, func() {
-				a.ctl.ClearHighlighted()
-				a.notify("已清除智能体变更高亮")
+				return snap == nil || !snap.CanUndo
 			})
-		})
+			redo := a.iconButton("重做", "重做 (Ctrl+Y)", iconRedo, a.redo)
+			redo.Disabled(func() bool {
+				snap := a.snap.Get()
+				return snap == nil || !snap.CanRedo
+			})
 
-		ui.Spacer()
-		ui.Text(a.headline).Style(paneMutedSty)
-	})
+			ui.Divider()
+
+			a.gridButton()
+			a.iconButton("适应窗口", "把整页缩放居中放进窗口", iconFit, func() {
+				a.fitNow()
+				a.notify("已适应窗口")
+			})
+			a.iconButton("100%", "缩放复位为 100%%", iconZoom, func() {
+				a.ctl.SetViewport(IdentityTransform())
+				a.notify("缩放已复位为 100%%")
+			})
+
+			// 只在画布上确实有智能体变更高亮时才出现，点一下确认已知悉。
+			ui.Show(func() bool {
+				snap := a.snap.Get()
+				return snap != nil && len(snap.Highlighted) > 0
+			}, func() {
+				a.iconButton("清除高亮", "确认智能体改动，清除画布高亮", iconSparkle, func() {
+					a.ctl.ClearHighlighted()
+					a.notify("已清除智能体变更高亮")
+				})
+			})
+
+			ui.Spacer()
+			ui.Text(a.headline).Style(paneMutedSty)
+		})
 }
 
 // 图标按钮的尺寸与状态外观：正方形点击区、圆角、悬停/按下各有一层底色。
@@ -654,8 +663,14 @@ func (a *App) iconButton(label, hint string, icon *ui.SVG, onClick func()) ui.El
 
 // gridButton 是网格吸附开关：开启时点亮底色，与其它图标按钮同一形态。
 func (a *App) gridButton() {
+	// 双态按钮：用切换按钮语义并暴露按下状态，读屏软件才会说"已按下"。
 	el := ui.ButtonBase().
 		Label("网格").
+		Role(ui.RoleToggleButton).
+		Checked(func() bool {
+			snap := a.snap.Get()
+			return snap != nil && snap.GridOn
+		}).
 		Tooltip("显示网格并启用吸附 (Ctrl+G)").
 		OnClick(func() { a.ctl.ToggleGrid() }).
 		Style(s.Of(iconButtonStyle, s.Dynamic(func() s.Attr {
@@ -705,12 +720,18 @@ func (a *App) pageNames() []string {
 }
 
 func (a *App) statusline() {
-	ui.Row().Style(s.Of(s.Width(s.Fill), s.Padding(8, 4), s.Gap(12), s.Background(s.Palette.Surface))).Children(func() {
-		ui.Text(a.statusText).Style(paneMutedSty)
-		ui.Spacer()
-		ui.Text(a.agentSummary).Style(paneMutedSty)
-		ui.Text(a.message).Style(paneMutedSty)
-	})
+	ui.Row().
+		Style(s.Of(s.Width(s.Fill), s.Padding(8, 4), s.Gap(12), s.Background(s.Palette.Surface))).
+		Role(ui.RoleStatus).
+		Label(a11yStatus).
+		Children(func() {
+			ui.Text(a.statusText).Style(paneMutedSty)
+			ui.Spacer()
+			ui.Text(a.agentSummary).Style(paneMutedSty)
+			// 反馈区自己的名字会随消息变化，读屏软件在 RoleStatus（aria-live）
+			// 下会把它念出来。
+			ui.Text(a.message).Label(a.message).Style(paneMutedSty)
+		})
 }
 
 func (a *App) statusText() string {
@@ -894,6 +915,9 @@ func (a *App) renameSelected() {
 }
 
 func (a *App) startRename(nodeID string) {
+	// 改名要抢占焦点：清掉待办的行聚焦，否则重建时会把它从输入框上抢走，
+	// 输入框随即失焦并提交，改名立刻被取消。
+	a.focusPending = ""
 	snap := a.snap.Peek()
 	if snap == nil {
 		return
@@ -904,12 +928,19 @@ func (a *App) startRename(nodeID string) {
 	}
 }
 
-func (a *App) commitRename(nodeID string) {
+func (a *App) commitRename(nodeID string) { a.commitRenameFrom(nodeID, false) }
+
+// commitRenameFrom 提交内联改名。refocus 为真时（回车 / Esc 结束改名）把键盘
+// 焦点送回那一行，键盘用户不必再用鼠标点一次；失焦提交时不能抢焦点。
+func (a *App) commitRenameFrom(nodeID string, refocus bool) {
 	name := a.renameDraft.Peek()
 	if _, err := a.ctl.RenameNode(nodeID, name); err != nil {
 		if err == ErrNoChange {
 			a.renaming.Set("")
 			a.clearFieldError(errRename)
+			if refocus {
+				a.focusPending = nodeID
+			}
 			return
 		}
 		// 失败时留在改名态，用户能直接改回一个合法名字（U-104）。
@@ -918,6 +949,9 @@ func (a *App) commitRename(nodeID string) {
 	}
 	a.renaming.Set("")
 	a.clearFieldError(errRename)
+	if refocus {
+		a.focusPending = nodeID
+	}
 }
 
 func (a *App) deleteSelected() {
@@ -1307,4 +1341,68 @@ func (a *App) errorLine(key string) {
 	ui.Show(func() bool { return sig.Get() != "" }, func() {
 		ui.Text(func() string { return sig.Get() }).Style(inlineErrorStyle)
 	})
+}
+
+// ── 大纲键盘导航 ────────────────────────────────────────────────────────────
+
+// onOutlineKey 处理大纲行上的键盘操作（V-304）。
+func (a *App) onOutlineKey(ev ui.KeyEvent, nodeID string) bool {
+	switch ev.Key {
+	case ui.KeyUp:
+		a.moveOutlineSelection(nodeID, -1)
+		return true
+	case ui.KeyDown:
+		a.moveOutlineSelection(nodeID, 1)
+		return true
+	case ui.KeyEnter, ui.KeyF2:
+		a.startRename(nodeID)
+		return true
+	case ui.KeyDelete, ui.KeyBackspace:
+		a.ctl.Select(nodeID)
+		a.deleteSelected()
+		a.focusPending = ""
+		return true
+	}
+	return false
+}
+
+// moveOutlineSelection 按文档顺序把选中项上下移动一行，并把键盘焦点带过去。
+func (a *App) moveOutlineSelection(from string, delta int) {
+	snap := a.snap.Peek()
+	if snap == nil || snap.Page == nil || snap.Page.Root == nil {
+		return
+	}
+	order := make([]string, 0, 32)
+	var walk func(n *document.Node)
+	walk = func(n *document.Node) {
+		if n == nil {
+			return
+		}
+		order = append(order, n.ID)
+		for _, c := range document.VisibleChildren(n) {
+			walk(c)
+		}
+	}
+	walk(snap.Page.Root)
+	if len(order) == 0 {
+		return
+	}
+
+	idx := 0
+	for i, id := range order {
+		if id == from {
+			idx = i
+			break
+		}
+	}
+	next := idx + delta
+	if next < 0 {
+		next = 0
+	}
+	if next >= len(order) {
+		next = len(order) - 1
+	}
+	target := order[next]
+	a.ctl.Select(target)
+	a.focusPending = target
 }

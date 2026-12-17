@@ -20,7 +20,10 @@ import (
 func (a *App) canvasPane() {
 	box := ui.Box().
 		Style(s.Of(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0))).
-		Label("画布")
+		Role(ui.RoleRegion).
+		Label(a11yCanvas).
+		RoleDescription("线框画布：方向键微调选中部件（Shift 十像素），空格或中键平移").
+		Focusable()
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
 		// 记下真实画布尺寸：首帧与"适应窗口"都依赖它。
 		a.canvasW, a.canvasH = float64(r.W), float64(r.H)
@@ -34,6 +37,7 @@ func (a *App) canvasPane() {
 	})
 	box.OnPointer(a.onCanvasPointer)
 	box.OnScroll(a.onCanvasScroll)
+	box.OnKey(a.onCanvasKey)
 	box.OnPinch(func(pn ui.Pinch) {
 		if pn.Scale > 0 && pn.Scale != 1 {
 			a.ctl.ZoomAt(float64(pn.X), float64(pn.Y), float64(pn.Scale))
@@ -197,4 +201,53 @@ func (a *App) selectedNodeOrNil() *document.Node {
 		return nil
 	}
 	return snap.SelectedNode
+}
+
+// 画布键盘微调的步长（像素）。
+const (
+	nudgeStep      = 1.0
+	nudgeStepShift = 10.0
+)
+
+// onCanvasKey 处理画布的键盘操作：方向键微调选中部件（Shift 十倍步长）。
+//
+// 走 UpdateSelectedGeometry → 命令总线，因此每一次微调都是一个可撤销事务。
+func (a *App) onCanvasKey(ev ui.KeyEvent) bool {
+	var dx, dy float64
+	switch ev.Key {
+	case ui.KeyLeft:
+		dx = -1
+	case ui.KeyRight:
+		dx = 1
+	case ui.KeyUp:
+		dy = -1
+	case ui.KeyDown:
+		dy = 1
+	default:
+		return false
+	}
+	step := nudgeStep
+	if ev.Mods&ui.Shift != 0 {
+		step = nudgeStepShift
+	}
+	a.nudgeSelected(dx*step, dy*step)
+	return true
+}
+
+// nudgeSelected 把选中部件按像素偏移移动一格。
+func (a *App) nudgeSelected(dx, dy float64) {
+	node := a.selectedNodeOrNil()
+	if node == nil {
+		a.notify("先选中一个部件，再用方向键微调")
+		return
+	}
+	rect := node.Rect
+	rect.X += dx
+	rect.Y += dy
+	if _, err := a.ctl.UpdateSelectedGeometry(rect); err != nil {
+		if err == ErrNoChange {
+			return
+		}
+		a.notify("移动失败：%s", humanError(err))
+	}
 }
