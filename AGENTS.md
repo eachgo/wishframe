@@ -10,8 +10,12 @@
    需要留档的决策写进 `doc/` 下的正式文档，并随代码一起提交。
 2. **换行符一律 LF。** 仓库配置为 `core.autocrlf=false`，由 `.gitattributes` 强制。
    提交前若 `git diff` 出现整文件改写，先检查换行符而不是重写文件。
-3. **不要提交构建产物与运行时状态**：`dist/`、`bin/`、`*.exe`、`.wishframe/`、桥接 socket / 发现文件。
-4. **单一事实来源**：`doc/spec.md`。实现与其冲突时，先改文档再改代码，或明确在提交说明中标注偏离原因。
+3. **不要提交构建产物与运行时状态**：`dist/`、`build/`、`bin/`、`*.exe`、`.mygo/`、`.wishframe/`、
+   桥接 socket / 发现文件，以及本地压缩包（`*.7z`/`*.zip`/`*.tar*`）。
+4. **临时试验产物放 `scratch/`**：那里只有 `scratch/README.md` 进版本库，其余内容被 `.gitignore` 忽略，
+   因此在仓库里随手 `wf new scratch/xxx.wfp`、导出 JSON、存截图都不会污染 `git status`。
+   需要长期保存并参与测试的示例放 `testdata/`。
+5. **单一事实来源**：`doc/spec.md`。实现与其冲突时，先改文档再改代码，或明确在提交说明中标注偏离原因。
 
 ## 提交规范
 

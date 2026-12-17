@@ -217,6 +217,7 @@ Wishframe/
 │   ├── mcp/                  stdio MCP Server（七个工具）
 │   ├── cli/                  wf 命令：模式路由、Live / Headless 传输、JSON 输出
 │   └── gui/                  画布几何与吸附、视图状态机、线框渲染、三栏工作区
+├── scratch/                  本地试验产物（只有 README 进版本库，其余忽略）
 ├── testdata/
 │   └── sample.wishframe.json 完整合法的桌面端原型样例
 ├── go.mod
