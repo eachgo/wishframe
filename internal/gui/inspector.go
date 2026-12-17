@@ -100,19 +100,8 @@ func (a *App) propField(n *document.Node, field string) {
 		ui.Checkbox(a.propChecked, "checked").
 			OnChange(func() { a.commitPropBool(propChecked, a.propChecked.Peek()) })
 		return
-	case propRatio:
-		a.field("ratio (0–1)", func() {
-			ui.TextInput(a.propDrafts[propRatio]).OnSubmit(func() {
-				v, err := ParseNumber(a.propDrafts[propRatio].Peek())
-				if err != nil {
-					a.notify("%v", err)
-					return
-				}
-				if _, err := a.ctl.SetSelectedPropNumber(propRatio, v); err != nil {
-					a.notify("属性未更新：%v", err)
-				}
-			}).Style(s.Of(s.Width(s.Fill)))
-		})
+	case propRatio, propMin, propMax, propValue:
+		a.numericPropField(field)
 		return
 	}
 
@@ -129,6 +118,30 @@ func (a *App) propField(n *document.Node, field string) {
 	}
 	a.field(label, func() {
 		ui.TextInput(sig).OnSubmit(func() { a.commitProp(field) }).Style(s.Of(s.Width(s.Fill)))
+	})
+}
+
+// numericPropField 渲染一个数值 prop（ratio / min / max / value），回车提交。
+func (a *App) numericPropField(field string) {
+	sig := a.propDrafts[field]
+	if sig == nil {
+		return
+	}
+	label := field
+	if field == propRatio {
+		label = "ratio (0–1)"
+	}
+	a.field(label, func() {
+		ui.TextInput(sig).OnSubmit(func() {
+			v, err := ParseNumber(sig.Peek())
+			if err != nil {
+				a.notify("%v", err)
+				return
+			}
+			if _, err := a.ctl.SetSelectedPropNumber(field, v); err != nil {
+				a.notify("属性未更新：%v", err)
+			}
+		}).Style(s.Of(s.Width(s.Fill)))
 	})
 }
 

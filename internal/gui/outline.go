@@ -131,6 +131,8 @@ func kindGlyph(k document.NodeKind) string {
 		return "▤"
 	case document.KindModal:
 		return "▣"
+	case document.KindCard:
+		return "❏"
 	case document.KindButton:
 		return "▭"
 	case document.KindInput:
@@ -143,6 +145,10 @@ func kindGlyph(k document.NodeKind) string {
 		return "◑"
 	case document.KindSelect:
 		return "▾"
+	case document.KindSegmented:
+		return "❚❚"
+	case document.KindSlider:
+		return "━"
 	case document.KindText:
 		return "T"
 	case document.KindToolbar:

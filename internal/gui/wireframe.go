@@ -288,6 +288,12 @@ func drawKind(p *ui.Painter, n *document.Node, r ui.Rect, zoom float32, override
 		knob := ui.Rect{X: knobX, Y: track.Y + 2*zoom, W: knobD, H: knobD}
 		p.Fill(knob, wirePaper, knobD/2)
 		p.Border(knob, wireInkStrong, 1, knobD/2)
+		// 与勾选框一致：标签画在轨道右侧（V-302）。
+		if label := firstNonEmpty(override, props.Label, name); label != "" {
+			paintText(p, label, ui.Rect{X: track.X + track.W + 8*zoom, Y: r.Y,
+				W: maxf(0, r.W-track.W-8*zoom), H: r.H},
+				12, zoom, s.Regular, wireText, false, false)
+		}
 
 	case document.KindSelect:
 		p.Fill(r, wirePaper, 0)
@@ -490,18 +496,20 @@ func drawBreadcrumb(p *ui.Painter, props *document.NodeProps, r ui.Rect, zoom fl
 			paintText(p, "›", ui.Rect{X: x, Y: r.Y, W: 14 * zoom, H: r.H}, 11, zoom, s.Regular, wireMuted, true, false)
 			x += 14 * zoom
 		}
-		w := textWidth(item, 12, zoom)
+		// 每级前后各留 4px：0 padding 会把中文标签贴边硬切（V-301）。
+		w := textWidth(item, 12, zoom) + 8*zoom
 		if x+w > r.X+r.W {
 			w = maxf(0, r.X+r.W-x)
 		}
-		if w <= 0 {
+		if w <= 4*zoom {
 			return
 		}
 		c := wireMuted
 		if i == len(items)-1 {
 			c = wireText
 		}
-		paintText(p, item, ui.Rect{X: x, Y: r.Y, W: w, H: r.H}, 12, zoom, weightOf(i == len(items)-1), c, false, false)
+		paintText(p, item, ui.Rect{X: x + 4*zoom, Y: r.Y, W: maxf(0, w-8*zoom), H: r.H},
+			12, zoom, weightOf(i == len(items)-1), c, false, false)
 		x += w + 4*zoom
 	}
 }
@@ -552,8 +560,19 @@ func drawTable(p *ui.Painter, props *document.NodeProps, r ui.Rect, zoom float32
 		p.Line(x, header.Y, x, header.Y+headerH, 1, wireFillFirm)
 	}
 
+	// 数据行：props.Items 的每一项占一行，第一列显示文字，其余列留空。
 	rowH := maxf(10, float32(wireRowHeight)*zoom)
 	y := r.Y + headerH
+	for _, item := range props.Items {
+		if y+rowH > r.Y+r.H {
+			break
+		}
+		p.Line(r.X, y, r.X+r.W, y, 1, wireFill)
+		cell := ui.Rect{X: r.X, Y: y, W: colW, H: rowH}
+		paintText(p, item, inset(cell, 6*zoom, 0), 11, zoom, s.Regular, wireText, false, false)
+		y += rowH
+	}
+	// 没有数据时只画网格线，保持"空表"的读法。
 	for y+rowH <= r.Y+r.H {
 		p.Line(r.X, y, r.X+r.W, y, 1, wireFill)
 		y += rowH
@@ -706,10 +725,32 @@ func paintText(p *ui.Painter, text string, r ui.Rect, size, zoom float32, weight
 	})
 }
 
-// textWidth 估算文字排版宽度。线框只用于排版控件内部元素，
-// 不必走完整整形：按字号 0.57 倍估一个字符足够且稳定。
+// textWidth 估算文字排版宽度。
+//
+// 必须按 rune 分类：中文/全角字符的宽度约等于字号本身，拉丁字母约 0.55 倍。
+// 早先统一按 0.57 倍估算，导致中文标签被硬切成半截（V-301）。
 func textWidth(text string, size, zoom float32) float32 {
-	return float32(len([]rune(text))) * size * 0.57 * zoom
+	var ems float32
+	for _, r := range text {
+		ems += runeEmWidth(r)
+	}
+	return ems * size * zoom
+}
+
+// runeEmWidth 是单个字符相对字号的宽度（em）。
+func runeEmWidth(r rune) float32 {
+	switch {
+	case r == ' ':
+		return 0.28
+	case r == '\t':
+		return 1.12
+	case r < 0x1100: // ASCII、拉丁扩展、希腊、西里尔 → 半角
+		return 0.55
+	case r < 0x2e80: // 谚文字母/Jamo、组合符号等 → 介于两者之间
+		return 0.75
+	default: // CJK 统一表意文字、假名、全角标点 → 全角
+		return 1.0
+	}
 }
 
 func weightOf(bold bool) s.Weight {

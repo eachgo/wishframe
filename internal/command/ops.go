@@ -281,7 +281,9 @@ func applySetState(doc *document.Document, op Op) error {
 		return errors.New("set_state requires state")
 	}
 	name := strings.TrimSpace(op.State.Name)
-	if name == "" {
+	// 空名字 + Activate 表示"回到无状态"：这是切回"默认"的唯一写法，
+	// 不会新增或改写任何状态定义。
+	if name == "" && !op.Remove && !op.Activate {
 		return errors.New("set_state requires state.name")
 	}
 	state := op.State.Clone()
@@ -304,6 +306,12 @@ func applySetState(doc *document.Document, op Op) error {
 		states, active = &page.States, &page.ActiveState
 	default:
 		return errors.New("set_state requires node_id or page_id")
+	}
+
+	if name == "" {
+		// 清空激活态。
+		*active = ""
+		return nil
 	}
 
 	idx := -1

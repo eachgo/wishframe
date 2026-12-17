@@ -23,6 +23,9 @@ const (
 	propActiveTab   = "active_tab"
 	propDirection   = "direction"
 	propRatio       = "ratio"
+	propMin         = "min"
+	propMax         = "max"
+	propValue       = "value"
 	propDisabled    = "disabled"
 	propChecked     = "checked"
 )
@@ -115,8 +118,17 @@ func (c *Controller) SetSelectedPropNumber(field string, v float64) (command.Eve
 				return errors.New("gui: ratio must be between 0 and 1")
 			}
 			p.Ratio = v
+		case propValue:
+			p.Value = v
+		case propMin:
+			p.Min = v
+		case propMax:
+			p.Max = v
 		default:
 			return fmt.Errorf("gui: %q is not a numeric prop", field)
+		}
+		if p.Max != 0 && p.Min > p.Max {
+			return fmt.Errorf("gui: min %g is above max %g", p.Min, p.Max)
 		}
 		return nil
 	}, "set "+field)
@@ -173,6 +185,12 @@ func PropTextValue(n *document.Node, field string) string {
 		return strings.Join(p.Columns, ", ")
 	case propRatio:
 		return strconv.FormatFloat(p.Ratio, 'f', 2, 64)
+	case propMin:
+		return strconv.FormatFloat(p.Min, 'f', -1, 64)
+	case propMax:
+		return strconv.FormatFloat(p.Max, 'f', -1, 64)
+	case propValue:
+		return strconv.FormatFloat(p.Value, 'f', -1, 64)
 	case propDisabled:
 		return strconv.FormatBool(p.Disabled)
 	case propChecked:

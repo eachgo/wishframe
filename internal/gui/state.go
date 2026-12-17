@@ -117,6 +117,9 @@ type Controller struct {
 	// 绑定新订阅），并发互换会漏掉解绑。
 	replaceMu sync.Mutex
 
+	// pageSelection 记住每页最后一次选中的节点，切页时恢复（N-105）。
+	pageSelection map[string]string
+
 	busSubs  map[int]func(command.Event)
 	busUnsub map[int]func()
 	nextSub  int
@@ -437,9 +440,21 @@ func (c *Controller) SetPage(pageID string) error {
 		return fmt.Errorf("gui: unknown page %q", pageID)
 	}
 	c.mu.Lock()
+	// 记住离开这一页时选中的是谁，切回来时恢复（N-105）。
+	if c.selected != "" {
+		if c.pageSelection == nil {
+			c.pageSelection = make(map[string]string)
+		}
+		c.pageSelection[c.pageID] = c.selected
+	}
 	c.pageID = page.ID
 	c.selected = ""
-	if page.Root != nil {
+	if prev := c.pageSelection[page.ID]; prev != "" {
+		if _, ok := page.FindNode(prev); ok {
+			c.selected = prev
+		}
+	}
+	if c.selected == "" && page.Root != nil {
 		c.selected = page.Root.ID
 	}
 	c.drag = DragDraft{}
@@ -1112,13 +1127,28 @@ func samePtr(a, b *float64) bool {
 // 只是"激活"，不会改写状态定义本身（会原样带回去，避免丢 Visible / Text）。
 func (c *Controller) SetActiveState(pageID, nodeID, stateName string) (command.Event, error) {
 	stateName = strings.TrimSpace(stateName)
-	if stateName == "" {
-		return command.Event{}, errors.New("gui: state name is required")
-	}
 	doc := c.Document()
 	page, ok := doc.FindPage(pageID)
 	if !ok {
 		return command.Event{}, ErrNoDocument
+	}
+	if stateName == "" {
+		// 切回"默认（无状态）"。
+		summary := "clear active state"
+		if nodeID != "" {
+			summary = "clear active state of " + nodeID
+		}
+		return c.apply(command.Transaction{
+			Author:  document.AuthorHuman,
+			Summary: summary,
+			Ops: []command.Op{{
+				Type:     command.OpSetState,
+				PageID:   pageID,
+				NodeID:   nodeID,
+				State:    &document.NodeState{},
+				Activate: true,
+			}},
+		})
 	}
 	var states []document.NodeState
 	summary := "activate state " + stateName
@@ -1188,9 +1218,6 @@ func (c *Controller) UpsertState(pageID, nodeID string, state document.NodeState
 // DeleteState 删除一个动态状态定义；激活中的状态被删掉时激活值一并清空。
 func (c *Controller) DeleteState(pageID, nodeID, stateName string) (command.Event, error) {
 	stateName = strings.TrimSpace(stateName)
-	if stateName == "" {
-		return command.Event{}, errors.New("gui: state name is required")
-	}
 	doc := c.Document()
 	page, ok := doc.FindPage(pageID)
 	if !ok {
@@ -1327,6 +1354,7 @@ func (c *Controller) replaceDocument(bus *command.Bus, path string) {
 	c.drag = DragDraft{}
 	c.guides = nil
 	c.highlighted = nil
+	c.pageSelection = nil
 	subs := make(map[int]func(command.Event), len(c.busSubs))
 	for id, fn := range c.busSubs {
 		subs[id] = fn

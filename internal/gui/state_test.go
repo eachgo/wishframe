@@ -684,8 +684,9 @@ func TestStateEditing(t *testing.T) {
 	if _, err := c.SetActiveState(pageID, panel, "nope"); err == nil {
 		t.Fatal("activating an unknown state must fail")
 	}
-	if _, err := c.SetActiveState(pageID, panel, "  "); err == nil {
-		t.Fatal("blank state name must fail")
+	// 空名字不再报错：它是"回到无状态（默认）"的写法（U-202）。
+	if _, err := c.SetActiveState(pageID, panel, "  "); err != nil {
+		t.Fatalf("clearing the active state: %v", err)
 	}
 
 	// 新状态：只让 a 可见，并激活。

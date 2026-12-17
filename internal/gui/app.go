@@ -364,6 +364,7 @@ func NewAppWithController(c *Controller) *App {
 	for _, f := range []string{
 		propLabel, propText, propPlaceholder, propItems, propColumns,
 		propRef, propActiveTab, propDirection, propRatio,
+		propMin, propMax, propValue,
 	} {
 		a.propDrafts[f] = ui.NewSignal("")
 	}
@@ -464,9 +465,10 @@ func (a *App) refresh() {
 	// 页面动态状态：只有定义了状态才让下拉框有意义。
 	pageState := ""
 	if snap.Page != nil && len(snap.Page.States) > 0 {
+		// 真实态：没有激活状态时显示"默认（无状态）"，不拿 States[0] 顶替（U-202）。
 		pageState = snap.Page.ActiveState
 		if pageState == "" {
-			pageState = snap.Page.States[0].Name
+			pageState = stateNoneValue
 		}
 	}
 	a.pageStateChoice.Set(pageState)
@@ -557,7 +559,9 @@ func (a *App) toolbar() {
 			return snap != nil && snap.Page != nil && len(snap.Page.States) > 0
 		}, func() {
 			ui.Text("状态").Style(paneMutedSty)
-			ui.Select(a.pageStateChoice, a.pageStateNames).Label("页面状态").OnChange(a.switchPageState)
+			ui.SelectNamed(a.pageStateChoice, a.pageStateNames, pageStateLabel).
+				Label("页面状态").
+				OnChange(a.switchPageState)
 		})
 
 		ui.Divider()
@@ -731,13 +735,25 @@ func (a *App) fitNow() {
 	a.needFit = true
 }
 
-// pageStateNames 返回当前页面的状态名列表（下拉打开时读取）。
+// stateNoneValue 是"默认（无状态）"在下拉里的取值：空串没法作为选项值显示。
+const stateNoneValue = "__none__"
+
+// pageStateLabel 把下拉取值渲染成人类可读的选项名。
+func pageStateLabel(v string) string {
+	if v == stateNoneValue {
+		return "默认（无状态）"
+	}
+	return v
+}
+
+// pageStateNames 返回当前页面的状态名列表，首项是"默认（无状态）"。
 func (a *App) pageStateNames() []string {
 	snap := a.snap.Get()
 	if snap == nil || snap.Page == nil {
-		return nil
+		return []string{stateNoneValue}
 	}
-	names := make([]string, 0, len(snap.Page.States))
+	names := make([]string, 0, len(snap.Page.States)+1)
+	names = append(names, stateNoneValue)
 	for _, st := range snap.Page.States {
 		names = append(names, st.Name)
 	}
@@ -747,8 +763,8 @@ func (a *App) pageStateNames() []string {
 // switchPageState 切换页面级动态状态。
 func (a *App) switchPageState() {
 	name := a.pageStateChoice.Peek()
-	if name == "" {
-		return
+	if name == stateNoneValue {
+		name = "" // 回到默认：清空激活态
 	}
 	if _, err := a.ctl.SetActiveState(a.ctl.PageID(), "", name); err != nil && err != ErrNoChange {
 		a.notify("切换状态失败：%v", err)
@@ -765,7 +781,10 @@ func (a *App) switchPage() {
 		if snap.Doc.Pages[i].Name == name || snap.Doc.Pages[i].ID == name {
 			if err := a.ctl.SetPage(snap.Doc.Pages[i].ID); err != nil {
 				a.notify("%v", err)
+				return
 			}
+			// 新页的视口/尺寸完全不同：适应窗口，避免内容落在视口外（N-101）。
+			a.fitNow()
 			return
 		}
 	}
