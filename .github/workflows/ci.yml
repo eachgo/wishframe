@@ -38,3 +38,6 @@ jobs:
 
       - name: go test -race
         run: go test -race -count=1 ./...
+
+      - name: mygo vet
+        run: go tool mygo vet ./...

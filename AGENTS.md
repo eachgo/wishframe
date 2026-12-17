@@ -24,7 +24,14 @@
 ## 代码约定
 
 - 纯 Go，**零 cgo**，只依赖标准库与 `mygo`；新增第三方依赖需在提交说明中说明理由。
-- `go build ./...`、`go vet ./...`、`go test -race ./...` 必须干净通过（M0 起生效）。
+- `go build ./...`、`go vet ./...`、`go tool mygo vet ./...`、`go test ./...` 必须干净通过。
+  带 `-race` 的测试需要 cgo/GCC：CI（ubuntu）强制跑 `go test -race ./...`，
+  Windows 上无 gcc 时退化为 `go test -count=1 ./...`（C-303）。
+- `go.mod` 里的 `tool github.com/egoist/mygo/cmd/mygo` 只用于打包，它的 indirect 依赖
+  **不得进入应用二进制**；改依赖后跑一次
+  `go list -deps ./cmd/wishframe | grep -cE 'digitalxero|klauspost|ulikunitz|ProtonMail'` 确认是 0。
+- 打包入口是仓库根部的 `mygo.json`（`out: build`、`main: ./cmd/wishframe`）与
+  `resources/icon.png`；`build/`、`/.mygo/`、`mygo_windows_*.syso` 都是产物，不提交。
 - 数据模型用显式结构体 + JSON tag，不使用 `map[string]any` 作为文档模型。
 - 所有文档修改必须经命令总线，GUI 与 Agent 共用同一入口；不要在 GUI 里直接改 AST。
 - 事务要么全部生效要么全部回滚；新增命令必须附带回滚测试。

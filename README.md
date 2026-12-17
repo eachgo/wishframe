@@ -214,12 +214,40 @@ M4 会继续复用 `internal/bridge` 的同一套方法与错误码：MCP 已经
 
 ## 开发前提
 
-- Go 1.27+
+- Go 1.27+（`go test -race` 需要 cgo，即本机有 C 工具链）
 - [mygo](https://github.com/egoist/mygo) `v1.0.0-beta.13`（纯 Go 原生 GUI，Windows / macOS / Linux）
 - Windows 与 macOS 为一线目标平台
 
-新增依赖只允许 `mygo`；CI 的 `go test -race ./...` 会真跑 `ui.Tester` 的无头渲染测试，
-因此画布与工作区的行为改动必须同时更新像素级或交互级断言。
+### 依赖边界
+
+**应用运行时除 `mygo` 外没有第三方依赖。** `go.mod` 里另外几条 `// indirect` 来自
+`tool github.com/egoist/mygo/cmd/mygo`（打包 CLI）自己的依赖链，例如
+`go.digitalxero.dev/rpm`、`github.com/klauspost/compress`、`github.com/ulikunitz/xz`：
+
+```bash
+# 它们不会进入任何一个应用的二进制依赖树
+go list -deps ./cmd/wishframe | grep -cE 'digitalxero|klauspost|ulikunitz|ProtonMail'   # → 0
+go list -deps ./cmd/wf | grep -c mygo                                                  # → 0
+```
+
+### 测试与工具链
+
+- `go test -race ./...` 依赖 cgo：**CI 在 ubuntu-latest 上强制执行**（GCC 现成）。
+- Windows 上无 gcc 的环境改用 `go test -count=1 ./...`（C-303）；本仓库的 Windows 开发机
+  装了 C 工具链，两种都能跑通。
+- CI 还会跑 `go tool mygo vet ./...`（框架自带的原生 UI 检查），本地同样建议跑一遍。
+
+### 打包
+
+仓库根部的 `mygo.json` + `resources/icon.png` 是官方构建工具链的入口：
+
+```bash
+go tool mygo vet ./...              # Go vet + 原生 UI 规则
+go tool mygo build -skip-installer  # 产物在 build/（已 gitignore），不打安装器
+```
+
+`build/` 与 `/.mygo/` 都是构建缓存，不提交。`mygo build` 打包出来的
+`build/windows-amd64/Wishframe.exe` 与 `go build ./cmd/wishframe` 的产物行为一致。
 
 ## 版本控制约定
 

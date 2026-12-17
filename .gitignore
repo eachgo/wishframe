@@ -28,6 +28,9 @@ docs/JOURNAL*.md
 /dist/
 /build/
 /bin/
+# mygo 构建缓存与 Windows 资源对象（由 go tool mygo build 生成）
+/.mygo/
+mygo_windows_*.syso
 /out/
 /wishframe
 /wishframe.exe
