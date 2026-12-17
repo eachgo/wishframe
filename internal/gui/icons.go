@@ -1,54 +1,133 @@
 package gui
 
 import (
-	"fmt"
-
 	"github.com/egoist/mygo/ui"
+
+	"github.com/eachgo/wishframe/internal/document"
 )
 
-// 工具栏图标。
+// 工具栏与 21 种语义控件的统一矢量图标。
 //
-// 全部是 24×24、1.75px 描边、圆头圆角的 outline 字形（iconmcp.com 的
-// `editor` 图标集就是这个语言）。图标以内联 SVG 的形式放在这里，因此：
-//   - GUI 不引入任何图标依赖，`wf` 侧更是完全看不到它们；
-//   - 想换成图标集里的某一枚，只要替换下面一行 path 数据即可。
+// 图标源自 IconMCP（https://iconmcp.com/，MIT 协议），统一 16×16 网格、
+// 0.833 描边、圆头圆角 outline 风格，通过 currentColor 自动适配浅/深色主题。
+// 内联在 GUI 包中，零外部运行期依赖，wf CLI 侧完全不引入。
 var (
-	// 新建：纸张 + 加号。
-	iconNew = mustIcon("M13 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9z" +
-		"M13 3v6h6M12 12.5v5M9.5 15h5")
-	// 打开：翻开的文件夹。
-	iconOpen = mustIcon("M3 8V6a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v2" +
-		"M3 8h18l-2.2 9.2A2 2 0 0 1 16.9 19H6.1a2 2 0 0 1-2-1.6z")
-	// 保存：软盘。
-	iconSave = mustIcon("M5 3h11l3 3v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" +
-		"M8 3v5h7V3M7 21v-7h10v7")
-	// 另存为：纸张 + 铅笔。
-	iconSaveAs = mustIcon("M8 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-2" +
-		"M10 3v4h8M18 8l3 3-7 7h-3v-3z")
-	// 撤销：左折箭头。
-	iconUndo = mustIcon("M4 9h11a5 5 0 0 1 0 10H9M4 9l4-4M4 9l4 4")
-	// 重做：右折箭头。
-	iconRedo = mustIcon("M20 9H9a5 5 0 0 0 0 10h6M20 9l-4-4M20 9l-4 4")
-	// 网格：3×3。
-	iconGrid = mustIcon("M4 4h16v16H4zM4 9.3h16M4 14.7h16M9.3 4v16M14.7 4v16")
-	// 适应窗口：四角取景框。
-	iconFit = mustIcon("M9 3H5a2 2 0 0 0-2 2v4M15 3h4a2 2 0 0 1 2 2v4" +
-		"M9 21H5a2 2 0 0 1-2-2v-4M15 21h4a2 2 0 0 0 2-2v-4")
-	// 100%：放大镜。
-	iconZoom = mustIcon("M10.5 3.5a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM15.6 15.6L21 21")
-	// 清除高亮：AI 变更的闪光。
-	iconSparkle = mustIcon("M11 3.5l1.6 4.1 4.1 1.6-4.1 1.6L11 15l-1.6-4.2L5.3 9.2l4.1-1.6z" +
-		"M17.8 14.4l.9 2.3 2.3.9-2.3.9-.9 2.3-.9-2.3-2.3-.9 2.3-.9z")
+	// 新建（iconmcp: file-plus）
+	iconNew = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><path d="M5.25 2 L9 2 L12.75 5.75 L12.75 12 C12.75 13.105 11.855 14 10.75 14 L5.25 14 C4.145 14 3.25 13.105 3.25 12 L3.25 4 C3.25 2.895 4.145 2 5.25 2 Z"/><path d="M9 2 L9 4.75 C9 5.302 9.448 5.75 10 5.75 L12.75 5.75"/><line x1="8" y1="7.75" x2="8" y2="11.75"/><line x1="6" y1="9.75" x2="10" y2="9.75"/></g></svg>`)
+	// 打开（iconmcp: folder-open）
+	iconOpen = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><path d="M1.609 13.188 L2.129 5.121 C2.197 4.069 3.071 3.25 4.125 3.25 L5.33 3.25 C5.914 3.25 6.469 3.505 6.849 3.948 L7.151 4.302 C7.531 4.745 8.086 5 8.67 5 L11.25 5 C11.802 5 12.25 5.448 12.25 6 L12.25 7"/><path d="M5.183 7 L12.785 7 C13.489 7 13.973 7.709 13.716 8.364 L12.249 12.114 C12.099 12.498 11.729 12.75 11.317 12.75 L3.715 12.75 C3.011 12.75 2.527 12.041 2.784 11.386 L4.251 7.636 C4.401 7.252 4.771 7 5.183 7 Z"/></g></svg>`)
+	// 保存（iconmcp: save）
+	iconSave = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><path d="M4.25 2.25 L10.75 2.25 L13.75 5.25 L13.75 11.75 C13.75 12.855 12.855 13.75 11.75 13.75 L4.25 13.75 C3.145 13.75 2.25 12.855 2.25 11.75 L2.25 4.25 C2.25 3.145 3.145 2.25 4.25 2.25 Z"/><path d="M4.75 13.75 L4.75 10.3 C4.75 9.858 5.108 9.5 5.55 9.5 L10.45 9.5 C10.892 9.5 11.25 9.858 11.25 10.3 L11.25 13.75"/><path d="M5 2.25 L5 4.45 C5 4.892 5.358 5.25 5.8 5.25 L8.95 5.25 C9.392 5.25 9.75 4.892 9.75 4.45 L9.75 2.25"/></g></svg>`)
+	// 另存为（iconmcp: save-as）
+	iconSaveAs = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><path d="M6.5 13.75 L4.25 13.75 C3.145 13.75 2.25 12.855 2.25 11.75 L2.25 4.25 C2.25 3.145 3.145 2.25 4.25 2.25 L10.75 2.25 L13.75 5.25 L13.75 6.5"/><path d="M5 2.25 L5 4.45 C5 4.892 5.358 5.25 5.8 5.25 L8.95 5.25 C9.392 5.25 9.75 4.892 9.75 4.45 L9.75 2.25"/><path d="M13.582 9.832 L13.668 9.918 C14.058 10.308 14.058 10.942 13.668 11.332 L10.918 14.082 C10.73 14.27 10.476 14.375 10.211 14.375 L9.125 14.375 L9.125 13.289 C9.125 13.024 9.23 12.77 9.418 12.582 L12.168 9.832 C12.558 9.442 13.192 9.442 13.582 9.832 Z"/></g></svg>`)
+	// 撤销（iconmcp: undo）
+	iconUndo = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><path d="M2.75 6.5 H9.75 A3.5 3.5 0 0 1 9.75 13.5 H6.25"/><path d="M6 3.25 L2.75 6.5 L6 9.75"/></g></svg>`)
+	// 重做（iconmcp: redo）
+	iconRedo = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><path d="M13.25 6.5 H6.25 A3.5 3.5 0 0 0 6.25 13.5 H9.75"/><path d="M10 3.25 L13.25 6.5 L10 9.75"/></g></svg>`)
+	// 网格（iconmcp: table-cells）
+	iconGrid = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2"/><line x1="6" y1="2.25" x2="6" y2="13.75"/><line x1="10" y1="2.25" x2="10" y2="13.75"/><line x1="2.25" y1="6" x2="13.75" y2="6"/><line x1="2.25" y1="10" x2="13.75" y2="10"/></g></svg>`)
+	// 适应窗口（iconmcp: zoom-fit）
+	iconFit = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><path d="M2.25 5.25 L2.25 3.75 C2.25 2.922 2.922 2.25 3.75 2.25 L5.25 2.25"/><path d="M10.75 2.25 L12.25 2.25 C13.078 2.25 13.75 2.922 13.75 3.75 L13.75 5.25"/><path d="M13.75 10.75 L13.75 12.25 C13.75 13.078 13.078 13.75 12.25 13.75 L10.75 13.75"/><path d="M5.25 13.75 L3.75 13.75 C2.922 13.75 2.25 13.078 2.25 12.25 L2.25 10.75"/><circle cx="7.5" cy="7.5" r="2.25"/><line x1="9.125" y1="9.125" x2="10.75" y2="10.75"/></g></svg>`)
+	// 100% 复位（1:1，与 iconmcp 16×16 网格同口径）
+	iconZoom = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2"/><path d="M5.1 6.5 L6.1 5.5 V10.5"/><path d="M8 7 V7.2"/><path d="M8 9 V9.2"/><path d="M9.9 6.5 L10.9 5.5 V10.5"/></g></svg>`)
+	// 确认并清除 AI 高亮（iconmcp: delivery-ticks）
+	iconSparkle = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><path d="M1.5 8.5 L3.75 10.75 L7.5 5.5"/><path d="M8 8.5 L10.25 10.75 L14 5.5"/></g></svg>`)
+
+	// 21 种语义控件图标（用于左侧控件托盘与大纲树行首）。
+	// 容器（iconmcp: frame）
+	iconKindContainer = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><line x1="4.5" y1="1.75" x2="4.5" y2="14.25"/><line x1="11.5" y1="1.75" x2="11.5" y2="14.25"/><line x1="1.75" y1="4.5" x2="14.25" y2="4.5"/><line x1="1.75" y1="11.5" x2="14.25" y2="11.5"/></g></svg>`)
+	// 分栏（iconmcp: layout-columns）
+	iconKindSplitPane = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2"/><line x1="8" y1="2.75" x2="8" y2="13.25"/></g></svg>`)
+	// 标签页（iconmcp: tabs）
+	iconKindTabs = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2"/><path d="M7.25 2.75 L7.25 5 C7.25 5.552 7.698 6 8.25 6 L13.75 6"/><line x1="10.5" y1="2.75" x2="10.5" y2="6"/></g></svg>`)
+	// 弹窗（iconmcp: modal）
+	iconKindModal = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2"/><rect x="4.75" y="5.5" width="6.5" height="5" rx="1"/></g></svg>`)
+	// 卡片（iconmcp: product-card）
+	iconKindCard = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><rect x="2.75" y="1.75" width="10.5" height="12.5" rx="2"/><rect x="4.75" y="4" width="6.5" height="3.5" rx="1"/><line x1="4.75" y1="10.5" x2="8.5" y2="10.5"/></g></svg>`)
+	// 按钮（iconmcp: button）
+	iconKindButton = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><rect x="2.25" y="4.5" width="11.5" height="7" rx="2"/><line x1="5" y1="8" x2="11" y2="8"/></g></svg>`)
+	// 输入框（iconmcp: text-input）
+	iconKindInput = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><rect x="1.75" y="3.75" width="12.5" height="8.5" rx="2"/><line x1="5" y1="6.25" x2="5" y2="9.75"/></g></svg>`)
+	// 文本域（iconmcp: textarea）
+	iconKindTextarea = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2"/><line x1="4.75" y1="5.75" x2="11.25" y2="5.75"/><line x1="4.75" y1="8.25" x2="9.25" y2="8.25"/><line x1="11.75" y1="8.75" x2="8.75" y2="11.75"/><line x1="11.75" y1="11" x2="11" y2="11.75"/></g></svg>`)
+	// 勾选框（iconmcp: checkbox-checked）
+	iconKindCheckbox = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><rect x="3.25" y="3.25" width="9.5" height="9.5" rx="1"/><path d="M5.5 8.25 L7.25 10 L10.5 6.5"/></g></svg>`)
+	// 开关（iconmcp: toggle-on）
+	iconKindToggle = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><rect x="1.75" y="3.75" width="12.5" height="8.5" rx="4.25"/><circle cx="10" cy="8" r="1.75"/></g></svg>`)
+	// 下拉框（iconmcp: dropdown）
+	iconKindSelect = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><rect x="2.25" y="1.75" width="11.5" height="6.5" rx="2"/><path d="M8.25 4.25 L9.75 5.75 L11.25 4.25"/><line x1="2.75" y1="11" x2="13.25" y2="11"/><line x1="2.75" y1="13.75" x2="10.25" y2="13.75"/></g></svg>`)
+	// 分段（iconmcp: segmented-control）
+	iconKindSegmented = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><rect x="1.75" y="3.75" width="12.5" height="8.5" rx="2"/><rect x="4" y="6.25" width="4.25" height="3.5" rx="1"/><circle cx="11" cy="8" r="0.55" fill="currentColor" stroke="none"/></g></svg>`)
+	// 滑杆（iconmcp: slider-horizontal）
+	iconKindSlider = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><line x1="2.25" y1="8" x2="4" y2="8"/><circle cx="6.25" cy="8" r="2.25"/><line x1="8.5" y1="8" x2="13.75" y2="8"/></g></svg>`)
+	// 文本（iconmcp: type）
+	iconKindText = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><path d="M2.75 4.25 L2.75 3.35 C2.75 3.019 3.019 2.75 3.35 2.75 L12.65 2.75 C12.981 2.75 13.25 3.019 13.25 3.35 L13.25 4.25"/><line x1="8" y1="2.75" x2="8" y2="13.25"/><line x1="6" y1="13.25" x2="10" y2="13.25"/></g></svg>`)
+	// 工具栏（iconmcp: layout-header）
+	iconKindToolbar = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><rect x="2.25" y="2.25" width="11.5" height="4" rx="1"/><path d="M2.25 8.5 L2.25 11.75 C2.25 12.855 3.145 13.75 4.25 13.75 L11.75 13.75 C12.855 13.75 13.75 12.855 13.75 11.75 L13.75 8.5"/></g></svg>`)
+	// 状态栏（iconmcp: status-bar）
+	iconKindStatusbar = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><path d="M2.25 10 L2.25 4.75 C2.25 3.645 3.145 2.75 4.25 2.75 L11.75 2.75 C12.855 2.75 13.75 3.645 13.75 4.75 L13.75 10"/><path d="M2.25 10 L2.25 11.625 C2.25 12.522 2.978 13.25 3.875 13.25 L12.125 13.25 C13.022 13.25 13.75 12.522 13.75 11.625 L13.75 10 L2.25 10 Z"/><circle cx="4.625" cy="11.625" r="0.55" fill="currentColor" stroke="none"/><line x1="6.75" y1="11.625" x2="10.25" y2="11.625"/></g></svg>`)
+	// 面包屑（iconmcp: breadcrumb）
+	iconKindBreadcrumb = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><path d="M2.75 4.75 L6.25 4.75 L8.5 8 L6.25 11.25 L2.75 11.25 C2.198 11.25 1.75 10.802 1.75 10.25 L1.75 5.75 C1.75 5.198 2.198 4.75 2.75 4.75 Z"/><path d="M8.75 4.75 L12 4.75 L14.25 8 L12 11.25 L8.75 11.25 L11 8 L8.75 4.75 Z"/></g></svg>`)
+	// 列表（iconmcp: list-bullet）
+	iconKindList = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><circle cx="2.75" cy="3.25" r="0.55" fill="currentColor" stroke="none"/><circle cx="2.75" cy="9.625" r="0.55" fill="currentColor" stroke="none"/><line x1="5.5" y1="3.25" x2="13.75" y2="3.25"/><line x1="5.5" y1="6.375" x2="11" y2="6.375"/><line x1="5.5" y1="9.625" x2="13.75" y2="9.625"/><line x1="5.5" y1="12.75" x2="10" y2="12.75"/></g></svg>`)
+	// 表格（iconmcp: table）
+	iconKindTable = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2"/><line x1="2.25" y1="6.25" x2="13.75" y2="6.25"/><line x1="2.25" y1="9.75" x2="13.75" y2="9.75"/><line x1="6.75" y1="2.75" x2="6.75" y2="13.25"/></g></svg>`)
+	// 树形（iconmcp: tree-view）
+	iconKindTree = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><rect x="2.25" y="2.25" width="3.5" height="3.5" rx="1"/><line x1="7.75" y1="4" x2="13.75" y2="4"/><path d="M4 5.75 V11.75 H6.5"/><line x1="4" y1="8" x2="6.5" y2="8"/><line x1="8.75" y1="8" x2="13.75" y2="8"/><line x1="8.75" y1="11.75" x2="13.75" y2="11.75"/></g></svg>`)
+	// 占位符（iconmcp: image-placeholder）
+	iconKindPlaceholder = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><path d="M2 4.5 L2 2.75 L4 2.75"/><path d="M12 2.75 L14 2.75 L14 4.5"/><path d="M14 11.5 L14 13.25 L12 13.25"/><path d="M4 13.25 L2 13.25 L2 11.5"/><line x1="6.75" y1="2.75" x2="9.25" y2="2.75"/><line x1="6.75" y1="13.25" x2="9.25" y2="13.25"/><line x1="2" y1="7" x2="2" y2="9"/><line x1="14" y1="7" x2="14" y2="9"/><circle cx="10.25" cy="6.25" r="0.55" fill="currentColor" stroke="none"/><path d="M4.75 10.5 L6.125 9.125 C6.884 8.366 8.116 8.366 8.875 9.125 L10.25 10.5"/></g></svg>`)
 )
 
-// mustIcon 把若干段 path 数据包成 24×24 描边 SVG。
-//
-// 用描边而不是填充：outline 图标在浅色/深色主题下都能靠 currentColor 走
-// 主题的前景色，线框工具自己也不该出现第二位强调色。
-func mustIcon(paths string) *ui.SVG {
-	doc := fmt.Sprintf(
-		`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"`+
-			` fill="none" stroke="currentColor" stroke-width="1.75"`+
-			` stroke-linecap="round" stroke-linejoin="round"><path d="%s"/></svg>`, paths)
-	return ui.MustParseSVG([]byte(doc))
+// KindIcon 返回指定语义控件对应的矢量图标。
+func KindIcon(k document.NodeKind) *ui.SVG {
+	switch k {
+	case document.KindContainer:
+		return iconKindContainer
+	case document.KindSplitPane:
+		return iconKindSplitPane
+	case document.KindTabs:
+		return iconKindTabs
+	case document.KindModal:
+		return iconKindModal
+	case document.KindCard:
+		return iconKindCard
+	case document.KindButton:
+		return iconKindButton
+	case document.KindInput:
+		return iconKindInput
+	case document.KindTextarea:
+		return iconKindTextarea
+	case document.KindCheckbox:
+		return iconKindCheckbox
+	case document.KindToggle:
+		return iconKindToggle
+	case document.KindSelect:
+		return iconKindSelect
+	case document.KindSegmented:
+		return iconKindSegmented
+	case document.KindSlider:
+		return iconKindSlider
+	case document.KindText:
+		return iconKindText
+	case document.KindToolbar:
+		return iconKindToolbar
+	case document.KindStatusbar:
+		return iconKindStatusbar
+	case document.KindBreadcrumb:
+		return iconKindBreadcrumb
+	case document.KindList:
+		return iconKindList
+	case document.KindTable:
+		return iconKindTable
+	case document.KindTree:
+		return iconKindTree
+	case document.KindPlaceholder:
+		return iconKindPlaceholder
+	}
+	return iconKindPlaceholder
+}
+
+// mustSVG 解析内联 SVG 字符串为 mygo 图标。
+func mustSVG(raw string) *ui.SVG {
+	return ui.MustParseSVG([]byte(raw))
 }

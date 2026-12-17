@@ -452,23 +452,6 @@ func TestGuardSliderPropsRendered(t *testing.T) {
 	}
 }
 
-func TestGuardOutlineGlyphsDistinct(t *testing.T) {
-	seen := make(map[string]document.NodeKind, len(document.AllNodeKinds))
-	for _, k := range document.AllNodeKinds {
-		g := kindGlyph(k)
-		if g == "" || g == "•" {
-			t.Fatalf("kind %q falls back to the default glyph", k)
-		}
-		if prev, dup := seen[g]; dup {
-			t.Fatalf("kinds %q and %q share the glyph %q", prev, k, g)
-		}
-		seen[g] = k
-	}
-	if len(seen) != 21 {
-		t.Fatalf("distinct glyphs = %d, want 21", len(seen))
-	}
-}
-
 func TestGuardPageSwitchFitsAndRestoresSelection(t *testing.T) {
 	a := newTestApp(t)
 	// 加第二个页面，并在两页上各放一个部件。

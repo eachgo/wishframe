@@ -114,8 +114,14 @@ func (a *App) outlineRow(n *document.Node, depth int, snap *WorkspaceSnapshot, r
 			a.startRename(n.ID)
 		}
 	})
+	// 行首图标：未选中用次要前景色，选中随行文字一起提亮。
+	iconTint := s.Palette.TextMuted
+	if selected {
+		iconTint = s.Palette.Text
+	}
 	row.Children(func() {
-		ui.Text(kindGlyph(n.Kind)).Style(s.Of(s.FontSize(10), s.TextColor(s.Palette.TextMuted)))
+		ui.Icon(KindIcon(n.Kind)).
+			Style(s.Of(s.Width(14), s.Height(14), s.TextColor(iconTint)))
 		ui.Text(n.Name).Style(s.Of(s.FontSize(12), s.FontWeight(weightOf(n.Kind == document.KindContainer))))
 		if count := snap.OpenCounts[n.ID]; count > 0 {
 			ui.Badge(strconv.Itoa(count))
@@ -130,13 +136,34 @@ func (a *App) widgetTray() {
 		for i := 0; i < len(kinds); i += 3 {
 			ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Gap(4))).Children(func() {
 				for j := i; j < i+3 && j < len(kinds); j++ {
-					kind := kinds[j]
-					ui.Button(KindLabel(kind)).
-						Style(s.Of(s.Grow(1), s.Padding(4, 4), s.FontSize(11))).
-						OnClick(func() { a.addWidget(kind) })
+					a.trayButton(kinds[j])
 				}
 			})
 		}
+	})
+}
+
+// trayButton 是控件托盘里的一格：矢量图标 + 中文名，点击插入。
+//
+// 三列排布下每格等宽（Grow + MinWidth(0)），图标固定 15px，文字用 11px；
+// 中文名最多三个字，实测不会换行截断。无障碍名仍是 KindLabel，按名查找不受影响。
+func (a *App) trayButton(kind document.NodeKind) {
+	label := KindLabel(kind)
+	el := ui.ButtonBase().
+		Label(label).
+		Tooltip("插入 " + label).
+		Style(s.Of(
+			s.Grow(1), s.MinWidth(0),
+			s.Padding(3, 4), s.Radius(5), s.Gap(4),
+			s.Background(s.Palette.Surface),
+			s.Hover(s.Background(s.Palette.SurfaceHover)),
+			s.Pressed(s.Background(s.Palette.SurfacePressed)),
+			s.Cursor(s.CursorPointer),
+		)).
+		OnClick(func() { a.addWidget(kind) })
+	el.Children(func() {
+		ui.Icon(KindIcon(kind)).Style(s.Of(s.Width(15), s.Height(15)))
+		ui.Text(label).Style(s.Of(s.FontSize(11)))
 	})
 }
 
@@ -146,53 +173,4 @@ func (a *App) addWidget(kind document.NodeKind) {
 		return
 	}
 	a.notify("已插入 %s", kind.String())
-}
-
-// kindGlyph 返回控件在大纲行首的简短标识，让树一眼可扫描。
-func kindGlyph(k document.NodeKind) string {
-	switch k {
-	case document.KindContainer:
-		return "▢"
-	case document.KindSplitPane:
-		return "◫"
-	case document.KindTabs:
-		return "▤"
-	case document.KindModal:
-		return "▣"
-	case document.KindCard:
-		return "❏"
-	case document.KindButton:
-		return "▭"
-	case document.KindInput:
-		return "▬"
-	case document.KindTextarea:
-		return "▥"
-	case document.KindCheckbox:
-		return "☑"
-	case document.KindToggle:
-		return "◑"
-	case document.KindSelect:
-		return "▾"
-	case document.KindSegmented:
-		return "❚❚"
-	case document.KindSlider:
-		return "━"
-	case document.KindText:
-		return "T"
-	case document.KindToolbar:
-		return "≡"
-	case document.KindStatusbar:
-		return "▁"
-	case document.KindBreadcrumb:
-		return "›"
-	case document.KindList:
-		return "≣"
-	case document.KindTable:
-		return "▦"
-	case document.KindTree:
-		return "⋮"
-	case document.KindPlaceholder:
-		return "◇"
-	}
-	return "•"
 }

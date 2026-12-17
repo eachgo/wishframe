@@ -48,6 +48,12 @@ mygo_windows_*.syso
 *.out
 coverage.*
 *.coverprofile
+# 本地打包/发行归档（7z / zip / tar），源码不进版本库
+*.7z
+*.zip
+*.tar
+*.tar.gz
+*.tgz
 
 # ─────────────────────────────────────────────────────────────
 # 运行时状态（DevTools Bridge / 自动保存 / 临时快照）

@@ -267,4 +267,10 @@ go tool mygo build -skip-installer  # 产物在 build/（已 gitignore），不�
 
 ## 许可证
 
-尚未选定（见本地 `TODO.md` 待决项）。
+项目自身尚未选定（见本地 `TODO.md` 待决项）。
+
+第三方素材：
+
+- 工具栏与 21 种控件的矢量图标来自 [IconMCP](https://iconmcp.com/)（MIT 协议），
+  统一 16×16 outline 风格，内联在 [`internal/gui/icons.go`](internal/gui/icons.go)，
+  运行期不联网、不引入额外依赖。
