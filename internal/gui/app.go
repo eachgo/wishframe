@@ -977,7 +977,7 @@ func (a *App) dialogs() {
 			OnChange(func() { a.overwriteOK.Set(false) }).
 			OnSubmit(a.commitPathDialog).
 			Label("文件路径")
-		ui.Show(func() bool { return a.overwriteOK.Peek() }, func() {
+		ui.Show(func() bool { return a.overwriteOK.Get() }, func() {
 			ui.Text("目标文件已存在，继续会覆盖它。").Style(s.Of(s.FontSize(11), s.TextColor(s.Palette.Warning)))
 		})
 		ui.Row().Style(rowSty).Children(func() {
@@ -1023,7 +1023,8 @@ func (a *App) dialogs() {
 
 // pathPrimaryLabel 让主按钮在"目标已存在"时变成明确的覆盖动作。
 func (a *App) pathPrimaryLabel() string {
-	if a.overwriteOK.Peek() {
+	// 作为按钮文案的绑定使用，必须用 Get 订阅；Peek 会让按钮永远停在"确定"。
+	if a.overwriteOK.Get() {
 		return "覆盖已有文件"
 	}
 	return "确定"

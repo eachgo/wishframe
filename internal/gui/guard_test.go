@@ -1,0 +1,549 @@
+package gui
+
+import (
+	"image"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/eachgo/wishframe/internal/command"
+	"github.com/eachgo/wishframe/internal/document"
+	"github.com/eachgo/wishframe/internal/storage"
+)
+
+// M4.1 回归护栏：把 P0 数据安全与 M4 渲染的修复钉死。
+
+// ── P-301 / P-302：数值入口 ────────────────────────────────────────────────
+
+func TestGuardNonFiniteGeometryRejected(t *testing.T) {
+	bad := []string{"NaN", "nan", "Inf", "+Inf", "-Inf", "Infinity", "-Infinity"}
+	for _, in := range bad {
+		if _, err := ParseNumber(in); err == nil {
+			t.Fatalf("ParseNumber(%q) accepted a non-finite value", in)
+		}
+	}
+	// 有限值照常通过。
+	for _, in := range []string{"0", "-12.5", "1e3", " 24 "} {
+		if _, err := ParseNumber(in); err != nil {
+			t.Fatalf("ParseNumber(%q): %v", in, err)
+		}
+	}
+
+	// 走完整链路：输入框里塞 NaN 不会改文档，而且文档仍然可保存。
+	a := newTestApp(t)
+	if _, err := a.ctl.AddWidget(document.KindButton); err != nil {
+		t.Fatal(err)
+	}
+	id := a.ctl.SelectedNodeID()
+	before := mustNodeIn(t, a.ctl, id).Rect
+
+	a.geoDrafts[0].Set("NaN")
+	a.geoDrafts[2].Set("Inf")
+	a.commitGeometry()
+	if got := mustNodeIn(t, a.ctl, id).Rect; !got.Equal(before) {
+		t.Fatalf("geometry changed to %+v after a non-finite input", got)
+	}
+
+	path := filepath.Join(t.TempDir(), "after-nan.wishframe.json")
+	if err := a.ctl.SaveAs(path); err != nil {
+		t.Fatalf("document must stay saveable: %v", err)
+	}
+	if _, err := storage.NewJSONFileStore().Load(path); err != nil {
+		t.Fatalf("saved file is not readable: %v", err)
+	}
+}
+
+func TestGuardGeometryMinSize(t *testing.T) {
+	a := newTestApp(t)
+	if _, err := a.ctl.AddWidget(document.KindButton); err != nil {
+		t.Fatal(err)
+	}
+	id := a.ctl.SelectedNodeID()
+	node := mustNodeIn(t, a.ctl, id)
+
+	a.geoDrafts[0].Set(FormatNumber(node.Rect.X))
+	a.geoDrafts[1].Set(FormatNumber(node.Rect.Y))
+	a.geoDrafts[2].Set("1")
+	a.geoDrafts[3].Set("2")
+	a.commitGeometry()
+
+	got := mustNodeIn(t, a.ctl, id).Rect
+	if got.W < MinNodeWidth || got.H < MinNodeHeight {
+		t.Fatalf("geometry = %+v, want at least %gx%g", got, MinNodeWidth, MinNodeHeight)
+	}
+	if !nearly(got.W, MinNodeWidth) || !nearly(got.H, MinNodeHeight) {
+		t.Fatalf("geometry = %+v, want it clamped to exactly the minimum", got)
+	}
+}
+
+// ── P-304：保存期间的并发事务 ──────────────────────────────────────────────
+
+// racyStore 在"写盘"过程中触发一次回调，用来模拟保存窗口内落下的新事务。
+type racyStore struct {
+	doc    *document.Document
+	onSave func()
+	saves  int
+}
+
+func (s *racyStore) Load(string) (*document.Document, error) { return s.doc.Clone(), nil }
+
+func (s *racyStore) Save(_ string, _ *document.Document) error {
+	s.saves++
+	if s.onSave != nil {
+		s.onSave()
+	}
+	return nil
+}
+
+func TestGuardSaveKeepsDirtyOnConcurrentEdit(t *testing.T) {
+	store := &racyStore{doc: NewDefaultDocument()}
+	c := NewController(NewDefaultDocument(), store)
+	if _, err := c.AddWidget(document.KindButton); err != nil {
+		t.Fatal(err)
+	}
+	if !c.Dirty() {
+		t.Fatal("editing should mark the document dirty")
+	}
+	id := c.SelectedNodeID()
+
+	// 保存进行中，Bridge/智能体又落了一条事务。
+	store.onSave = func() {
+		_, _ = c.Bus().Apply(command.Transaction{
+			Author:  document.AuthorAgent,
+			Summary: "agent edits during the save",
+			Ops: []command.Op{{
+				Type: command.OpRename, PageID: c.PageID(), NodeID: id, Name: "renamed_mid_save",
+			}},
+		})
+	}
+	path := filepath.Join(t.TempDir(), "racy.wishframe.json")
+	if err := c.SaveAs(path); err != nil {
+		t.Fatalf("SaveAs: %v", err)
+	}
+	if !c.Dirty() {
+		t.Fatal("a transaction that landed during the save must keep the document dirty")
+	}
+	if got := mustNode(t, c, id).Name; got != "renamed_mid_save" {
+		t.Fatalf("name = %q", got)
+	}
+
+	// 没有并发编辑时，保存照常清脏。
+	store.onSave = nil
+	if err := c.SaveAs(path); err != nil {
+		t.Fatalf("second SaveAs: %v", err)
+	}
+	if c.Dirty() {
+		t.Fatal("a quiet save must clear the dirty flag")
+	}
+}
+
+// ── U-101 / U-201 / U-110：未保存确认与另存为 ──────────────────────────────
+
+// dirtyApp 返回一个"有一个未保存部件"的工作区与它的无头窗口。
+func dirtyApp(t *testing.T) (*App, *ui.Tester) {
+	t.Helper()
+	a := newTestApp(t)
+	if _, err := a.ctl.AddWidget(document.KindButton); err != nil {
+		t.Fatal(err)
+	}
+	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
+	tt.Frame()
+	if !a.ctl.Dirty() {
+		t.Fatal("fixture should be dirty")
+	}
+	return a, tt
+}
+
+func TestGuardUnsavedConfirmOnNewAndOpen(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		click string
+		want  string
+	}{
+		{"new", "新建", "新建空白文档后这些改动会丢失"},
+		{"open", "打开…", "打开另一份文件后这些改动会丢失"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := dirtyApp(t)
+			id := a.ctl.SelectedNodeID()
+			rev := a.ctl.Revision()
+
+			if err := tt.Click(tc.click); err != nil {
+				t.Fatalf("click %s: %v", tc.click, err)
+			}
+			tt.Frame()
+			if !tt.HasText("有未保存的改动") || !tt.HasText(tc.want) {
+				t.Fatalf("confirm dialog missing: %v", tt.Texts())
+			}
+			// 取消：文档与撤销栈都不动。
+			if err := tt.Click("取消"); err != nil {
+				t.Fatalf("cancel: %v", err)
+			}
+			tt.Frame()
+			if a.ctl.Revision() != rev {
+				t.Fatalf("cancel changed the revision %d → %d", rev, a.ctl.Revision())
+			}
+			if _, ok := mustPage(t, a.ctl).FindNode(id); !ok {
+				t.Fatal("cancel lost the node")
+			}
+			if a.pathOpen.Peek() {
+				t.Fatal("cancel opened the path dialog")
+			}
+
+			// 再点一次，这次放弃改动：新建会换文档，打开会进入路径对话框。
+			if err := tt.Click(tc.click); err != nil {
+				t.Fatalf("click %s again: %v", tc.click, err)
+			}
+			tt.Frame()
+			if err := tt.Click("放弃改动"); err != nil {
+				t.Fatalf("discard: %v", err)
+			}
+			tt.Frame()
+			if tc.name == "new" {
+				if len(mustPage(t, a.ctl).Root.Children) != 0 {
+					t.Fatal("discard then new did not reset the document")
+				}
+			} else if !a.pathOpen.Peek() {
+				t.Fatal("discard then open did not ask for a path")
+			}
+		})
+	}
+}
+
+func TestGuardSaveAsOverwriteConfirm(t *testing.T) {
+	dir := t.TempDir()
+	// 目标已存在，且名字带默认后缀：输入时省略后缀，验证自动补全 + 覆盖确认。
+	existing := filepath.Join(dir, "taken.wishframe.json")
+	if err := os.WriteFile(existing, []byte(`{"schema_version":"0.1","revision":0}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	a, tt := dirtyApp(t)
+	if err := tt.Click("另存为…"); err != nil {
+		t.Fatalf("open save dialog: %v", err)
+	}
+	tt.Frame()
+
+	// 输入一个没有后缀的名字：先验证自动补全，再验证覆盖确认。
+	if err := tt.Focus("文件路径"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type(strings.TrimSuffix(existing, ".wishframe.json"))
+	tt.Frame()
+	if err := tt.Click("确定"); err != nil {
+		t.Fatalf("confirm path: %v", err)
+	}
+	tt.Frame()
+
+	if !a.overwriteOK.Peek() {
+		t.Fatal("an existing target must ask before overwriting")
+	}
+	if !tt.HasText("目标文件已存在") {
+		t.Fatalf("no overwrite warning: %v", tt.Texts())
+	}
+	// 还没写：原文件内容不变。
+	raw, err := os.ReadFile(existing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "button") {
+		t.Fatal("the file was written before the overwrite was confirmed")
+	}
+
+	// 第二次点击才写入，并且补上了 .json 后缀。
+	if err := tt.Click("覆盖已有文件"); err != nil {
+		t.Fatalf("click overwrite: %v", err)
+	}
+	tt.Frame()
+	if a.ctl.Path() != existing {
+		t.Fatalf("path = %q, want the missing suffix appended to %q", a.ctl.Path(), existing)
+	}
+	if a.ctl.Dirty() {
+		t.Fatal("the confirmed save should clear the dirty flag")
+	}
+	if _, err := storage.NewJSONFileStore().Load(a.ctl.Path()); err != nil {
+		t.Fatalf("saved file is not readable: %v", err)
+	}
+}
+
+// ── P-103 / C-116：失败与过时提示 ──────────────────────────────────────────
+
+func TestGuardOpenFailureKeepsViewport(t *testing.T) {
+	a := newTestApp(t)
+	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
+	tt.Frame()
+
+	custom := ViewportTransform{Zoom: 2.5, PanX: -40, PanY: 25}
+	a.ctl.SetViewport(custom)
+	tt.Frame()
+	before := a.ctl.Viewport()
+
+	a.openPathDialog(pathModeOpen)
+	tt.Frame()
+	if err := tt.Focus("文件路径"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type(filepath.Join(t.TempDir(), "missing.wishframe.json"))
+	if err := tt.Click("确定"); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	tt.Frame()
+
+	after := a.ctl.Viewport()
+	if !nearly(after.Zoom, before.Zoom) || !nearly(after.PanX, before.PanX) || !nearly(after.PanY, before.PanY) {
+		t.Fatalf("failed open moved the viewport: %+v → %+v", before, after)
+	}
+	if !tt.HasText("打开失败") {
+		t.Fatalf("no error message: %v", tt.Texts())
+	}
+}
+
+func TestGuardSaveMessageClearsOnEdit(t *testing.T) {
+	a, tt := dirtyApp(t)
+	path := filepath.Join(t.TempDir(), "saved.wishframe.json")
+	a.ctl.SetViewport(IdentityTransform())
+	if err := a.ctl.SaveAs(path); err != nil {
+		t.Fatalf("SaveAs: %v", err)
+	}
+	a.notify("%s %s", savedPrefix, path)
+	tt.Frame()
+	if !tt.HasText(savedPrefix) {
+		t.Fatalf("save message missing: %v", tt.Texts())
+	}
+
+	// 再编辑一次：过时的"已保存到 …"必须消失（C-116）。
+	if _, err := a.ctl.AddWidget(document.KindText); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if tt.HasText(savedPrefix) {
+		t.Fatalf("stale save message survived an edit: %v", tt.Texts())
+	}
+	if a.msg.Peek() != "" {
+		t.Fatalf("message = %q, want it cleared", a.msg.Peek())
+	}
+}
+
+// ── V-301 / V-302 / N-210 / V-303 / N-101 ──────────────────────────────────
+
+func TestGuardCJKTextWidth(t *testing.T) {
+	// 全角：一个字宽约等于字号。
+	cjk := textWidth("温控面板", 10, 1) / 4
+	if ratio := float64(cjk) / 10; ratio < 0.90 || ratio > 1.10 {
+		t.Fatalf("CJK rune width ratio = %.2f, want 0.90–1.10", ratio)
+	}
+	// 半角：拉丁字母明显更窄，且两种估算不能相同。
+	latin := textWidth("abcd", 10, 1) / 4
+	if !(latin > 0 && latin < cjk) {
+		t.Fatalf("latin width %g should be narrower than CJK %g", latin, cjk)
+	}
+	// 缩放与宽度成正比。
+	if !nearly(float64(textWidth("温控面板", 10, 2)), float64(cjk)*8) {
+		t.Fatalf("zoom scaling is not linear: %g", textWidth("温控面板", 10, 2))
+	}
+	// 中英混排："温控"（2 个全角）+ "abcd"（4 个半角）。
+	mixed := float64(textWidth("温控abcd", 10, 1))
+	if !nearly(mixed, 2*10+4*0.55*10) {
+		t.Fatalf("mixed width = %g", mixed)
+	}
+}
+
+// renderWith 用给定页面渲染一张位图，便于比较"画了/没画"。
+func renderWith(t *testing.T, page *document.Page) *image.RGBA {
+	t.Helper()
+	img, _ := renderCanvas(t, RenderState{
+		Page:          page,
+		Viewport:      IdentityTransform(),
+		ComputedRects: document.ComputePageLayout(page),
+	})
+	return img
+}
+
+func pageWith(node *document.Node) *document.Page {
+	return &document.Page{
+		ID: "p", Name: "p", Viewport: document.Viewport{W: 800, H: 600},
+		Root: &document.Node{
+			ID: "n_root", Name: "root", Kind: document.KindContainer,
+			Rect:     document.Rect{W: 800, H: 600},
+			Children: []*document.Node{node},
+		},
+	}
+}
+
+func TestGuardTableItemsAndToggleLabelDrawn(t *testing.T) {
+	// 表格：有数据行与没有数据行必须画得不一样。
+	table := func(items []string) *document.Node {
+		return &document.Node{
+			ID: "t", Name: "t", Kind: document.KindTable,
+			Rect:  document.Rect{X: 20, Y: 20, W: 400, H: 200},
+			Props: &document.NodeProps{Columns: []string{"Name", "Status"}, Items: items},
+		}
+	}
+	empty := renderWith(t, pageWith(table(nil)))
+	filled := renderWith(t, pageWith(table([]string{"Pump A", "Pump B"})))
+	if sameImage(empty, filled) {
+		t.Fatal("table items are not drawn")
+	}
+
+	// 开关：带标签与不带标签也必须不同（标签画在轨道右侧）。
+	toggle := func(label string) *document.Node {
+		return &document.Node{
+			ID: "sw", Name: "sw", Kind: document.KindToggle,
+			Rect:  document.Rect{X: 20, Y: 20, W: 200, H: 28},
+			Props: &document.NodeProps{Label: label, Checked: true},
+		}
+	}
+	bare := renderWith(t, pageWith(toggle("")))
+	labelled := renderWith(t, pageWith(toggle("Cooling")))
+	if sameImage(bare, labelled) {
+		t.Fatal("toggle label is not drawn")
+	}
+}
+
+func TestGuardSliderPropsRendered(t *testing.T) {
+	want := []string{propLabel, propMin, propMax, propValue, propDirection}
+	got := PropsFields(document.KindSlider)
+	if len(got) != len(want) {
+		t.Fatalf("slider props = %v, want %d fields", got, len(want))
+	}
+	for _, f := range want {
+		found := false
+		for _, g := range got {
+			if g == f {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("slider props missing %q: %v", f, got)
+		}
+		if a := newTestApp(t); a.propDrafts[f] == nil {
+			t.Fatalf("no draft signal for %q", f)
+		}
+	}
+
+	// 检查器里 5 个字段都出现，并且能真的改值。
+	a := newTestApp(t)
+	if _, err := a.ctl.AddWidget(document.KindSlider); err != nil {
+		t.Fatal(err)
+	}
+	id := a.ctl.SelectedNodeID()
+	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
+	tt.Frame()
+	for _, f := range want {
+		if !tt.HasText(f) {
+			t.Fatalf("inspector does not show %q: %v", f, tt.Texts())
+		}
+	}
+
+	if err := tt.Focus("value 数值"); err != nil {
+		t.Fatalf("focus value: %v", err)
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("25")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if got := mustNodeIn(t, a.ctl, id).Props.Value; !nearly(got, 25) {
+		t.Fatalf("props.value = %g, want 25", got)
+	}
+}
+
+func TestGuardOutlineGlyphsDistinct(t *testing.T) {
+	seen := make(map[string]document.NodeKind, len(document.AllNodeKinds))
+	for _, k := range document.AllNodeKinds {
+		g := kindGlyph(k)
+		if g == "" || g == "•" {
+			t.Fatalf("kind %q falls back to the default glyph", k)
+		}
+		if prev, dup := seen[g]; dup {
+			t.Fatalf("kinds %q and %q share the glyph %q", prev, k, g)
+		}
+		seen[g] = k
+	}
+	if len(seen) != 21 {
+		t.Fatalf("distinct glyphs = %d, want 21", len(seen))
+	}
+}
+
+func TestGuardPageSwitchFitsAndRestoresSelection(t *testing.T) {
+	a := newTestApp(t)
+	// 加第二个页面，并在两页上各放一个部件。
+	doc := a.ctl.Document()
+	doc.Pages = append(doc.Pages, document.Page{
+		ID: "p_second", Name: "second_page",
+		Viewport: document.Viewport{W: 2000, H: 1500},
+		Root: &document.Node{
+			ID: "n_s_root", Name: "second_root", Kind: document.KindContainer,
+			Rect:      document.Rect{W: 2000, H: 1500},
+			Children:  []*document.Node{{ID: "n_s_card", Name: "second_card", Kind: document.KindCard, Rect: document.Rect{W: 200, H: 120}}},
+			Placement: nil,
+		},
+	})
+	a.ctl.Reset(doc)
+
+	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
+	tt.Frame()
+
+	// 在第二页选中卡片。
+	if err := a.ctl.SetPage("p_second"); err != nil {
+		t.Fatal(err)
+	}
+	a.ctl.Select("n_s_card")
+	tt.Frame()
+	if a.ctl.SelectedNodeID() != "n_s_card" {
+		t.Fatal("selection did not stick")
+	}
+
+	// 切回第一页，再切回来：选区恢复（N-105）。
+	if err := a.ctl.SetPage("p_main"); err != nil {
+		t.Fatal(err)
+	}
+	if a.ctl.SelectedNodeID() == "n_s_card" {
+		t.Fatal("selection leaked across pages")
+	}
+
+	// 用 UI 的页面下拉切回第二页：既恢复选区，也重新适应窗口（N-101）。
+	a.ctl.SetViewport(IdentityTransform())
+	tt.Frame()
+	a.pageChoice.Set("second_page")
+	a.switchPage()
+	tt.Frame()
+
+	if a.ctl.PageID() != "p_second" {
+		t.Fatalf("page = %q", a.ctl.PageID())
+	}
+	if a.ctl.SelectedNodeID() != "n_s_card" {
+		t.Fatalf("selection = %q, want the remembered node", a.ctl.SelectedNodeID())
+	}
+	if zoom := a.ctl.Viewport().Zoom; math.Abs(zoom-1) < 1e-9 {
+		t.Fatalf("page switch did not refit the viewport (zoom %g)", zoom)
+	}
+
+	// 记忆里的节点被删掉后，切回来落到页面根，而不是空选区。
+	if err := a.ctl.SetPage("p_main"); err != nil {
+		t.Fatal(err)
+	}
+	second, _ := mustPage(t, a.ctl).FindNode("x")
+	_ = second
+	a2 := a
+	if err := a2.ctl.SetPage("p_second"); err != nil {
+		t.Fatal(err)
+	}
+	a2.ctl.Select("n_s_card")
+	if _, err := a2.ctl.DeleteSelected(); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if err := a2.ctl.SetPage("p_main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a2.ctl.SetPage("p_second"); err != nil {
+		t.Fatal(err)
+	}
+	if got := a2.ctl.SelectedNodeID(); got != "n_s_root" {
+		t.Fatalf("selection after deleting the remembered node = %q, want the page root", got)
+	}
+}

@@ -141,7 +141,7 @@ func (a *App) numericPropField(field string) {
 			if _, err := a.ctl.SetSelectedPropNumber(field, v); err != nil {
 				a.notify("属性未更新：%v", err)
 			}
-		}).Style(s.Of(s.Width(s.Fill)))
+		}).Label(label + " 数值").Style(s.Of(s.Width(s.Fill)))
 	})
 }
 
