@@ -35,12 +35,13 @@ const (
 	MethodAnnotations = "doc.annotations"
 	MethodCheck       = "doc.check"
 	MethodSnapshot    = "page.snapshot"
+	MethodPreview     = "tx.preview"
 )
 
 // AllMethods 按文档顺序列出全部方法，供网关自检、CLI 帮助与测试遍历。
 var AllMethods = []string{
 	MethodPing, MethodSummary, MethodTree, MethodInspect, MethodDiff, MethodApply, MethodSave,
-	MethodAnnotations, MethodCheck, MethodSnapshot,
+	MethodAnnotations, MethodCheck, MethodSnapshot, MethodPreview,
 }
 
 // JSON-RPC 2.0 标准错误码。
@@ -163,9 +164,35 @@ type AnnotationsParams struct {
 	Status string `json:"status,omitempty"`
 }
 
-// CheckParams 是 doc.check 的参数：Page 省略时检查首页。
+// CheckParams 是 doc.check 的参数。
+//
+//   - Page：只检查这一页，返回单页报告（与旧版一致）；
+//   - Pages：检查列举的多页，返回按页分组的结果；
+//   - All：检查全部页面；
+//   - 都不给且文档有多页时，也按"全部页面"返回分组结果（单页文档则返回单页报告）。
 type CheckParams struct {
-	Page string `json:"page,omitempty"`
+	Page  string   `json:"page,omitempty"`
+	Pages []string `json:"pages,omitempty"`
+	All   bool     `json:"all,omitempty"`
+}
+
+// PreviewParams 是 tx.preview 的参数：在文档副本上试跑一批事务。
+// 不写盘、不推送 GUI、不进历史栈；Check 为真时顺带对受影响页面做体检。
+type PreviewParams struct {
+	Summary string       `json:"summary"`
+	Ops     []command.Op `json:"ops"`
+	Check   bool         `json:"check,omitempty"`
+}
+
+// PreviewResult 是 tx.preview 的返回体：与真实执行同构的事件 + 可选体检。
+type PreviewResult struct {
+	// Valid 为假表示这批事务会被拒绝（整批回滚），Error 里是原因；
+	// 此时 Event 为空，Revision 仍是当前修订号。
+	Valid    bool               `json:"valid"`
+	Error    string             `json:"error,omitempty"`
+	Event    command.Event      `json:"event,omitempty"`
+	Revision int64              `json:"revision"`
+	Check    *document.CheckSet `json:"check,omitempty"`
 }
 
 // SnapshotParams 是 page.snapshot 的参数。Inline 为真（或 CLI 需要）时
@@ -195,6 +222,9 @@ type InspectResult struct {
 	ParentName  string         `json:"parent_name,omitempty"`
 	SpatialHint string         `json:"spatial_hint"`
 	Node        *document.Node `json:"node"`
+	// AbsRect 是节点在页面坐标系里的绝对矩形（ComputePageLayout 的结果），
+	// 与 page.tree 的 abs_rect 同义。
+	AbsRect *document.Rect `json:"abs_rect,omitempty"`
 	// ComputedRect 是自动布局（row / column / grid 与百分比/锚点定位）算出来的
 	// 实际矩形。只在它与 node.rect 不同时出现：智能体据此判断"声明的位置"
 	// 与"最终落点"的差异。

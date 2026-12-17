@@ -517,18 +517,35 @@ func TestCheckReportsFourKinds(t *testing.T) {
 	if code != ExitOK {
 		t.Fatalf("check: code = %d err = %q", code, errOut)
 	}
-	var report document.CheckReport
-	if err := json.Unmarshal([]byte(out), &report); err != nil {
+	// 没传 --page：返回按页分组的 CheckSet。
+	var set document.CheckSet
+	if err := json.Unmarshal([]byte(out), &set); err != nil {
 		t.Fatal(err)
 	}
+	if len(set.Pages) != 1 {
+		t.Fatalf("pages = %d, want 1", len(set.Pages))
+	}
+	counts := set.Pages[0].Counts
 	for _, kind := range []string{document.IssueOverlaps, document.IssueOutOfParent,
 		document.IssueOutOfViewport, document.IssueTextOverflow} {
-		if report.Counts[kind] == 0 {
-			t.Errorf("check did not report %q: %v", kind, report.Counts)
+		if counts[kind] == 0 {
+			t.Errorf("check did not report %q: %v", kind, counts)
 		}
 	}
-	if report.Errors+report.Warnings == 0 {
+	if set.Errors+set.Warnings == 0 {
 		t.Fatal("report has no severities")
+	}
+	// 指定 --page 时仍是单页结构。
+	code, out, _ = run(t, "", "--file", path, "--headless", "check", "--page", "main_window")
+	if code != ExitOK {
+		t.Fatalf("check --page: code = %d", code)
+	}
+	var single document.CheckReport
+	if err := json.Unmarshal([]byte(out), &single); err != nil {
+		t.Fatalf("single-page shape broke: %v", err)
+	}
+	if single.PageID != "p_main" {
+		t.Fatalf("single report = %+v", single)
 	}
 }
 
@@ -561,8 +578,8 @@ func TestPatchWithCheck(t *testing.T) {
 		t.Fatalf("code = %d err = %q", code, errOut)
 	}
 	var res struct {
-		Revision int64                 `json:"revision"`
-		Check    *document.CheckReport `json:"check"`
+		Revision int64              `json:"revision"`
+		Check    *document.CheckSet `json:"check"`
 	}
 	if err := json.Unmarshal([]byte(out), &res); err != nil {
 		t.Fatal(err)
@@ -570,8 +587,12 @@ func TestPatchWithCheck(t *testing.T) {
 	if res.Check == nil {
 		t.Fatal("--check did not attach a report")
 	}
-	if res.Check.Counts[document.IssueOutOfViewport] == 0 {
-		t.Fatalf("report = %v, want an out_of_viewport issue", res.Check.Counts)
+	// 受影响页面（p_main）应被检查到，并报出越界。
+	if len(res.Check.Pages) != 1 || res.Check.Pages[0].PageID != "p_main" {
+		t.Fatalf("check pages = %+v", res.Check.Pages)
+	}
+	if res.Check.Pages[0].Counts[document.IssueOutOfViewport] == 0 {
+		t.Fatalf("report = %v, want an out_of_viewport issue", res.Check.Pages[0].Counts)
 	}
 }
 
@@ -664,5 +685,157 @@ func TestTreeFilters(t *testing.T) {
 	}
 	if code, _, _ := run(t, "", "--file", path, "--headless", "tree", "--kind", "nope"); code != ExitUsage {
 		t.Fatalf("bad kind: code = %d, want usage", code)
+	}
+}
+
+// TestCheckAllPages check --all / --pages 返回按页分组的结果，--page 仍是单页结构。
+func TestCheckAllPages(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFixture(t, dir)
+
+	code, out, errOut := run(t, "", "--file", path, "--headless", "check", "--all")
+	if code != ExitOK {
+		t.Fatalf("check --all: code = %d err = %q", code, errOut)
+	}
+	var set document.CheckSet
+	if err := json.Unmarshal([]byte(out), &set); err != nil {
+		t.Fatal(err)
+	}
+	if len(set.Pages) != 2 {
+		t.Fatalf("pages = %d, want 2", len(set.Pages))
+	}
+	ids := []string{set.Pages[0].PageID, set.Pages[1].PageID}
+	if ids[0] != "p_main" || ids[1] != "p_dlg" {
+		t.Fatalf("page order = %v", ids)
+	}
+
+	// --pages 只查列举的页面。
+	code, out, _ = run(t, "", "--file", path, "--headless", "check", "--pages", "settings_dialog")
+	if code != ExitOK {
+		t.Fatalf("check --pages: code = %d", code)
+	}
+	var one document.CheckSet
+	if err := json.Unmarshal([]byte(out), &one); err != nil {
+		t.Fatal(err)
+	}
+	if len(one.Pages) != 1 || one.Pages[0].PageID != "p_dlg" {
+		t.Fatalf("pages = %+v", one.Pages)
+	}
+
+	// --page 仍是单页结构。
+	code, out, _ = run(t, "", "--file", path, "--headless", "check", "--page", "main_window")
+	if code != ExitOK {
+		t.Fatalf("check --page: code = %d", code)
+	}
+	var single document.CheckReport
+	if err := json.Unmarshal([]byte(out), &single); err != nil {
+		t.Fatalf("single-page shape: %v", err)
+	}
+	if single.PageID != "p_main" {
+		t.Fatalf("single = %+v", single)
+	}
+
+	// --all 与 --page 互斥。
+	if code, _, _ := run(t, "", "--file", path, "--headless", "check", "--all", "--page", "p_main"); code != ExitUsage {
+		t.Fatalf("--all + --page: code = %d, want usage", code)
+	}
+}
+
+// TestPatchCheckCoversAllAffectedPages patch --check 覆盖 ops 涉及的所有页面。
+func TestPatchCheckCoversAllAffectedPages(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFixture(t, dir)
+
+	// 一次事务同时改两页，并新建第三页。
+	body := `{"ops":[` +
+		`{"type":"rename","page_id":"p_main","node_id":"n_tree","name":"tree_a"},` +
+		`{"type":"rename","page_id":"p_dlg","node_id":"n_dlg","name":"dialog_b"},` +
+		`{"type":"add_page","page":{"name":"third_page"}}]}`
+	code, out, errOut := run(t, body, "--file", path, "--headless", "patch", "--summary", "multi", "--check")
+	if code != ExitOK {
+		t.Fatalf("code = %d err = %q", code, errOut)
+	}
+	var res struct {
+		Check *document.CheckSet `json:"check"`
+	}
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Check == nil {
+		t.Fatal("no check report")
+	}
+	got := map[string]bool{}
+	for _, p := range res.Check.Pages {
+		got[p.PageID] = true
+	}
+	for _, want := range []string{"p_main", "p_dlg"} {
+		if !got[want] {
+			t.Fatalf("check did not cover %s (pages %v)", want, got)
+		}
+	}
+	// 新建的页面也必须被检查到（它此时已经是合法页面）。
+	if len(res.Check.Pages) < 3 {
+		t.Fatalf("pages checked = %d, want at least 3: %v", len(res.Check.Pages), got)
+	}
+}
+
+// TestPatchDryRun 预检：不写盘、不进历史栈，结果与真实执行同构。
+func TestPatchDryRun(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFixture(t, dir)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ops := `[{"type":"rename","page_id":"p_main","node_id":"n_tree","name":"dry_tree"}]`
+	code, out, errOut := run(t, ops, "--file", path, "--headless", "patch",
+		"--summary", "dry", "--dry-run", "--check")
+	if code != ExitOK {
+		t.Fatalf("dry-run: code = %d err = %q", code, errOut)
+	}
+	var res struct {
+		Valid    bool               `json:"valid"`
+		Event    command.Event      `json:"event"`
+		Revision int64              `json:"revision"`
+		Check    *document.CheckSet `json:"check"`
+	}
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatal(err)
+	}
+	if !res.Valid || res.Event.Summary != "dry" || res.Revision != 4 {
+		t.Fatalf("preview = %+v", res)
+	}
+	if res.Check == nil || len(res.Check.Pages) == 0 {
+		t.Fatal("dry-run --check produced no report")
+	}
+	// 磁盘一个字节都没变。
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatal("dry-run wrote to the file")
+	}
+
+	// 预检判定失败：valid=false + error，退出码非零，文件仍不变。
+	bad := `[{"type":"rename","page_id":"p_main","node_id":"n_tree","name":"top_toolbar"}]`
+	code, out, _ = run(t, bad, "--file", path, "--headless", "patch", "--summary", "bad", "--dry-run")
+	if code != ExitError {
+		t.Fatalf("rejected dry-run: code = %d, want %d", code, ExitError)
+	}
+	var rejected struct {
+		Valid bool   `json:"valid"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(out), &rejected); err != nil {
+		t.Fatalf("rejected output is not JSON: %v (%q)", err, out)
+	}
+	if rejected.Valid || !strings.Contains(rejected.Error, "duplicate node name") {
+		t.Fatalf("rejected = %+v", rejected)
+	}
+	after2, _ := os.ReadFile(path)
+	if string(before) != string(after2) {
+		t.Fatal("rejected dry-run changed the file")
 	}
 }

@@ -21,10 +21,13 @@ var commandUsage = map[string]string{
 `,
 	"tree": `wf tree — 页面语义树
 
-用法: wf tree [--page <id|name>]
+用法: wf tree [--page <id|name>] [--depth N] [--kind <k>]
 
-每个节点带 id/name/kind/rect/computed_rect（与声明不同时）/layout.mode/
-spatial_hint（派生方位）/annotation_count。
+每个节点带 id/name/kind/rect（页面绝对坐标）/abs_rect（求解后的页面绝对矩形）/
+computed_rect（与声明不同时）/layout.mode/spatial_hint（派生方位）/annotation_count。
+
+  --depth N   最多展开 N 层（0 只给根，省略则不限）
+  --kind k    只保留该 kind 的节点（其祖先仍保留，便于看出位置）
 `,
 	"inspect": `wf inspect — 单个部件详情
 
@@ -40,11 +43,17 @@ spatial_hint（派生方位）/annotation_count。
 `,
 	"patch": `wf patch — 提交一批原子事务
 
-用法: wf patch --summary "<说明>" [--ops '<json>' | --ops-file <path|->]
+用法: wf patch --summary "<说明>" [--ops '<json>' | --ops-file <path|->] [--check] [--dry-run]
 
---ops-file 接受顶层数组 [ ... ] 或对象 {"ops":[...]}；"-" 表示从 stdin 读。
+--ops-file 接受顶层数组 [ ... ] 或对象 {"ops":[...], "page_id":"p_xxx"}；"-" 从 stdin 读。
 原语清单见 wf schema（add_node / move_resize / update_props / update_layout /
 add_page / set_viewport / update_document …）。整批要么全部生效要么回滚。
+
+  --check    事务成功后对受影响页面做几何体检，结果附在 "check" 里
+  --dry-run  只在文档副本上试跑：不写盘、不推送 GUI、不进历史栈；
+             结果里 valid=false 表示这批事务会被拒绝（整批回滚）
+
+推荐闭环：wf schema → wf patch --dry-run --check → wf patch --check → wf snapshot
 `,
 	"save": `wf save — 保存当前文档
 
@@ -88,13 +97,25 @@ layout 语义、批注分类、placement 字段、全部事务原语与字段形
 `,
 	"check": `wf check — 页面几何与文本体检
 
-用法: wf check [--page <id|name>]
+用法: wf check [--page <id|name>] [--all] [--pages a,b]
 
 输出四类诊断（每条带 node_id、severity、说明）：
   overlaps          同级兄弟重叠（排除 overlay/百分比锚点定位的浮动节点）
   out_of_parent     子节点超出父容器
   out_of_viewport   节点超出页面视口
   text_overflow     按中英文字宽估算的文本裁剪 / 行数或高度不足
+
+  --page p    只查这一页，返回单页报告
+  --pages a,b 查列举的页面，返回按页分组的结果
+  --all       查全部页面
+  省略 --page 时等价于 --all（多页文档按页分组返回）
+
+推荐闭环（盲测智能体照此走即可自检）：
+  wf new scratch/app.wfp --page p_main
+  wf schema
+  wf --file scratch/app.wfp --headless patch --dry-run --check --summary "…" --ops-file ops.json
+  wf --file scratch/app.wfp --headless patch --check --summary "…" --ops-file ops.json
+  wf --file scratch/app.wfp --headless snapshot --out template/preview.svg
 `,
 	"snapshot": `wf snapshot — 输出 SVG 线框快照（纯 Go，离线可用）
 
@@ -103,6 +124,10 @@ layout 语义、批注分类、placement 字段、全部事务原语与字段形
 传 --out 时原子写入 SVG 文件，stdout 输出紧凑 JSON 元信息
 （path、page_id、width、height、bytes）；省略 --out 时直接把 SVG 文本打到 stdout。
 --annotations 额外画未解决批注角标。
+
+推荐闭环（肉眼验收排版）：
+  wf --file app.wfp --headless check --all              # 先找几何/文本问题
+  wf --file app.wfp --headless snapshot --out preview.svg  # 再出图核对
 `,
 	"mcp": `wf mcp — 以 stdio MCP 服务器运行
 

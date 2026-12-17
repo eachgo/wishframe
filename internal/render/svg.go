@@ -778,8 +778,7 @@ func textIn(b *strings.Builder, text string, x, y, w, h, size float64, c string,
 		tx = x + w/2
 	}
 	fmt.Fprintf(b, `<text x="%s" y="%s" font-size="%s" font-weight="%d" fill="%s" text-anchor="%s">%s</text>`+"\n",
-		num(tx), num(baseline), num(size), weight, c, anchor, esc(text))
-	_ = fitted
+		num(tx), num(baseline), num(size), weight, c, anchor, esc(fitted))
 }
 
 // wrapTextIn 在矩形内折行绘制多行文字（超出高度就裁掉多余行）。

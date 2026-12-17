@@ -80,6 +80,8 @@ func (h *Handler) dispatch(req Request) (any, *RPCError) {
 		return h.check(req.Params)
 	case MethodSnapshot:
 		return h.snapshot(req.Params)
+	case MethodPreview:
+		return h.preview(req.Params)
 	default:
 		return nil, newError(CodeMethodNotFound, &ErrorData{Method: req.Method},
 			"unknown method %q", req.Method)
@@ -145,10 +147,12 @@ func (h *Handler) inspect(raw json.RawMessage) (any, *RPCError) {
 	// 自动布局容器下的部件"声明位置"与"最终落点"可以不同，把计算结果一并给出；
 	// 方位标签同样基于实际落点，否则百分比/锚点定位的部件会被描述错。
 	computed, ok := document.ComputePageLayout(page)[node.ID]
-	if ok && !computed.Equal(node.Rect) {
-		out.ComputedRect = &computed
-	}
 	if ok {
+		abs := computed
+		out.AbsRect = &abs
+		if !computed.Equal(node.Rect) {
+			out.ComputedRect = &computed
+		}
 		out.SpatialHint = document.SpatialHint(computed, page.Viewport)
 	}
 	if parent, ok := page.FindParent(node.ID); ok && parent != nil {
@@ -270,13 +274,37 @@ func (h *Handler) annotations(raw json.RawMessage) (any, *RPCError) {
 	return out, nil
 }
 
-// check 对一页做几何与文本体检（纯 Go，与 GUI/CLI 同一套逻辑）。
+// check 做几何与文本体检（纯 Go，与 GUI/CLI 同一套逻辑）。
+//
+// 指定单页时返回单页报告；要求多页（Pages / All / 省略 Page 且文档多页）时
+// 返回按页分组的 CheckSet。
 func (h *Handler) check(raw json.RawMessage) (any, *RPCError) {
 	var p CheckParams
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
 	doc := h.backend.Bus().Document()
+
+	// 指定了单页（且没要求 --all/--pages）时保持旧结构：返回单页 CheckReport。
+	// 其余情况（--all / --pages / 省略 --page）一律返回按页分组的 CheckSet，
+	// 即使文档只有一页，调用方也不必猜返回的是哪种形状。
+	multi := p.All || len(p.Pages) > 0 || p.Page == ""
+	if multi {
+		ids := p.Pages
+		if p.Page != "" {
+			page, rerr := resolvePage(doc, p.Page)
+			if rerr != nil {
+				return nil, rerr
+			}
+			ids = append([]string{page.ID}, ids...)
+		}
+		set, err := document.CheckPages(doc, ids)
+		if err != nil {
+			return nil, notFound("%s", err.Error())
+		}
+		return set, nil
+	}
+
 	page, rerr := resolvePage(doc, p.Page)
 	if rerr != nil {
 		return nil, rerr
@@ -284,6 +312,70 @@ func (h *Handler) check(raw json.RawMessage) (any, *RPCError) {
 	report := document.CheckPage(page)
 	report.Revision = doc.Revision
 	return report, nil
+}
+
+// preview 在文档副本上试跑事务：不写盘、不推送、不进历史栈。
+func (h *Handler) preview(raw json.RawMessage) (any, *RPCError) {
+	var p PreviewParams
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	if len(p.Ops) == 0 {
+		return nil, invalidParams("tx.preview requires at least one op")
+	}
+	if strings.TrimSpace(p.Summary) == "" {
+		return nil, invalidParams("tx.preview requires a summary")
+	}
+	doc := h.backend.Bus().Document()
+	// 在副本上跑：NewBus 拿到的就是克隆后的文档，真实总线完全不受影响。
+	tmp := command.NewBus(doc.Clone())
+	ev, err := tmp.Apply(command.Transaction{
+		Author:  document.AuthorAgent,
+		Summary: p.Summary,
+		Ops:     p.Ops,
+	})
+	if err != nil {
+		// 预检的"失败"本身就是要报告的结果：用 Valid=false 说清楚，
+		// 而不是抛 RPC 错误，这样调用方仍能拿到当前修订号。
+		return PreviewResult{
+			Valid:    false,
+			Error:    applyError(err).Error(),
+			Revision: doc.Revision,
+		}, nil
+	}
+	out := PreviewResult{Event: ev, Revision: ev.Revision, Valid: true}
+	if p.Check {
+		set := document.CheckPagesUnknown(tmp.Document(), affectedPages(ev))
+		out.Check = &set
+	}
+	return out, nil
+}
+
+// affectedPages 返回本次事务涉及的页面 ID（去重，按出现顺序）：
+// 每个 op 的 PageID，加上 add_page 新建页面的名称（它此时已是合法 page_id）。
+func affectedPages(ev command.Event) []string {
+	ids := make([]string, 0, 4)
+	seen := make(map[string]struct{}, 4)
+	add := func(id string) {
+		if id == "" {
+			return
+		}
+		if _, dup := seen[id]; dup {
+			return
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	for _, n := range ev.Diff.AddedNodes {
+		add(n.PageID)
+	}
+	for _, n := range ev.Diff.ChangedNodes {
+		add(n.PageID)
+	}
+	for _, n := range ev.Diff.RemovedNodes {
+		add(n.PageID)
+	}
+	return ids
 }
 
 // snapshot 把一页渲染成自包含 SVG 线框快照（纯 Go，零 GUI 依赖）。

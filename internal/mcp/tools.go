@@ -22,7 +22,7 @@ type Tool struct {
 	Call        func(ctx context.Context, args json.RawMessage) (any, error) `json:"-"`
 }
 
-// 七个工具名。与 bridge 的方法一一对应，方便人机对照。
+// 工具名。与 bridge 的方法一一对应，方便人机对照。
 const (
 	ToolPing        = "wishframe_ping"
 	ToolSummary     = "wishframe_summary"
@@ -127,7 +127,8 @@ func (s *Server) defineTools() []Tool {
 				"delete_node), dynamic states (set_state), annotations, and document lifecycle " +
 				"(update_document, add_page, rename_page, delete_page, set_viewport, " +
 				"update_layout). The whole batch either lands or rolls back. Run wf schema (or " +
-				"read the schema below) for every field.",
+				"read the schema below) for every field; add_node ids may be omitted and are " +
+				"generated as n_XXXX.",
 			InputSchema: json.RawMessage(`{
 				"type": "object",
 				"properties": {
@@ -143,14 +144,19 @@ func (s *Server) defineTools() []Tool {
 							"properties": {
 								"type": {
 									"type": "string",
-									"enum": ["add_node", "move_resize", "rename", "update_props", "reparent", "delete_node", "set_state", "add_annotation", "resolve_annotation"]
+									"enum": [
+										"add_node", "move_resize", "rename", "update_props", "reparent",
+										"delete_node", "set_state", "add_annotation", "resolve_annotation",
+										"update_document", "add_page", "rename_page", "delete_page",
+										"set_viewport", "update_layout"
+									]
 								},
 								"page_id": {"type": "string"},
 								"node_id": {"type": "string"},
 								"parent_id": {"type": "string"},
 								"index": {"type": "integer"},
 								"node": {"type": "object", "description": "The node to add (add_node)."},
-								"rect": {"type": "object", "description": "Declarative geometry {x,y,w,h} (move_resize, add_node)."},
+								"rect": {"type": "object", "description": "Declarative geometry {x,y,w,h} in page-absolute coordinates (move_resize, add_node). Under row/column/grid it is only a layout input; the final rect is abs_rect."},
 								"name": {"type": "string", "description": "New semantic name (rename)."},
 								"props": {"type": "object", "description": "NodeProps: label, text, placeholder, items, columns, direction, ratio, active_tab, ref, disabled, checked, shape, icon, arrange, active_index, value, min, max."},
 								"layout": {"type": "object", "description": "Container layout: mode, gap, padding, align (start/center/end/stretch), justify (start/center/end/space-between/space-evenly), clip."},
@@ -161,7 +167,10 @@ func (s *Server) defineTools() []Tool {
 								"remove": {"type": "boolean"},
 								"annotation": {"type": "object", "description": "Annotation {target, author, kind, body, status} (add_annotation)."},
 								"annotation_id": {"type": "string"},
-								"status": {"type": "string", "enum": ["open", "resolved"]}
+								"status": {"type": "string", "enum": ["open", "resolved"]},
+								"meta": {"type": "object", "description": "Document meta {title (required), description, design_refs[]} (update_document)."},
+								"page": {"type": "object", "description": "Page spec {id? (auto), name (required), viewport? {w,h}, root_kind?, root_layout?} (add_page)."},
+								"viewport": {"type": "object", "description": "Page viewport {w, h}, both positive (set_viewport)."}
 							},
 							"required": ["type"]
 						}
@@ -205,13 +214,16 @@ func (s *Server) defineTools() []Tool {
 		},
 		{
 			Name: ToolCheck,
-			Description: "Geometric and text health check for a page: sibling overlaps, children " +
-				"outside their parent, nodes outside the viewport, and text that would clip or " +
-				"not fit. Pure Go, no GUI needed.",
+			Description: "Geometric and text health check: sibling overlaps, children outside " +
+				"their parent, nodes outside the viewport, and text that would clip or not fit. " +
+				"Pass page for one page (single report) or all/pages for a per-page grouped result. " +
+				"Pure Go, no GUI needed.",
 			InputSchema: json.RawMessage(`{
 				"type": "object",
 				"properties": {
-					"page": {"type": "string", "description": "Page id or name. Defaults to the first page."}
+					"page": {"type": "string", "description": "Check this page only (single report)."},
+					"pages": {"type": "array", "items": {"type": "string"}, "description": "Check these pages (grouped result)."},
+					"all": {"type": "boolean", "description": "Check every page (grouped result)."}
 				},
 				"additionalProperties": false
 			}`),
@@ -367,16 +379,26 @@ func (s *Server) toolAnnotations(ctx context.Context, raw json.RawMessage) (any,
 
 func (s *Server) toolCheck(ctx context.Context, raw json.RawMessage) (any, error) {
 	var args struct {
-		Page string `json:"page"`
+		Page  string   `json:"page"`
+		Pages []string `json:"pages"`
+		All   bool     `json:"all"`
 	}
 	if err := decodeArgs(raw, &args); err != nil {
 		return nil, err
 	}
-	var out document.CheckReport
-	if err := s.caller.Call(ctx, bridge.MethodCheck, bridge.CheckParams{Page: args.Page}, &out); err != nil {
+	params := bridge.CheckParams{Page: args.Page, Pages: args.Pages, All: args.All}
+	if args.Page != "" && !args.All && len(args.Pages) == 0 {
+		var single document.CheckReport
+		if err := s.caller.Call(ctx, bridge.MethodCheck, params, &single); err != nil {
+			return nil, err
+		}
+		return single, nil
+	}
+	var set document.CheckSet
+	if err := s.caller.Call(ctx, bridge.MethodCheck, params, &set); err != nil {
 		return nil, err
 	}
-	return out, nil
+	return set, nil
 }
 
 func (s *Server) toolSnapshot(ctx context.Context, raw json.RawMessage) (any, error) {

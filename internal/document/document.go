@@ -384,6 +384,27 @@ func (d *Document) NextNodeID() string {
 	return formatID(NodeIDPrefix, max+1)
 }
 
+// NextNodeSeq 返回当前文档里下一个可用的节点序号（如 7 表示可以生成 n_0007）。
+//
+// 与 NextNodeID 同源，供需要批量分配 ID 的调用方复用一次扫描结果。
+func NextNodeSeq(d *Document) int64 {
+	max := int64(0)
+	if d != nil {
+		for i := range d.Pages {
+			WalkNodes(d.Pages[i].Root, func(n *Node) bool {
+				if seq, ok := idSeq(n.ID, NodeIDPrefix); ok && seq > max {
+					max = seq
+				}
+				return true
+			})
+		}
+	}
+	return max + 1
+}
+
+// FormatNodeID 把序号格式化成节点 ID（形如 n_0007）。
+func FormatNodeID(seq int64) string { return formatID(NodeIDPrefix, seq) }
+
 // NextAnnotationID 生成下一个未被占用的批注 ID，形如 a_0003。
 func (d *Document) NextAnnotationID() string {
 	max := int64(0)

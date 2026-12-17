@@ -489,3 +489,97 @@ func firstNonEmptyStr(values ...string) string {
 	}
 	return ""
 }
+
+// CheckSet 是多页体检的结果：逐页报告 + 汇总计数。
+type CheckSet struct {
+	Revision int64         `json:"revision"`
+	Pages    []CheckReport `json:"pages"`
+	Errors   int           `json:"errors"`
+	Warnings int           `json:"warnings"`
+}
+
+// IsClean 报告所有页面都没有问题。
+func (s CheckSet) IsClean() bool { return s.Errors == 0 && s.Warnings == 0 }
+
+// CheckPages 对若干页面做体检。ids 为空时检查全部页面（按文档顺序）。
+// 未知页面名会返回错误，便于调用方区分"没检查"和"检查干净"。
+func CheckPages(doc *Document, ids []string) (CheckSet, error) {
+	out := CheckSet{Pages: []CheckReport{}}
+	if doc == nil {
+		return out, ErrNilDocument
+	}
+	out.Revision = doc.Revision
+
+	pages := make([]*Page, 0, len(doc.Pages))
+	if len(ids) == 0 {
+		for i := range doc.Pages {
+			pages = append(pages, &doc.Pages[i])
+		}
+	} else {
+		seen := make(map[string]struct{}, len(ids))
+		for _, id := range ids {
+			page, ok := doc.FindPage(id)
+			if !ok {
+				return out, errUnknownPage(id)
+			}
+			if _, dup := seen[page.ID]; dup {
+				continue
+			}
+			seen[page.ID] = struct{}{}
+			pages = append(pages, page)
+		}
+	}
+
+	for _, page := range pages {
+		report := CheckPage(page)
+		report.Revision = doc.Revision
+		out.Pages = append(out.Pages, report)
+		out.Errors += report.Errors
+		out.Warnings += report.Warnings
+	}
+	return out, nil
+}
+
+// CheckPagesUnknown 与 CheckPages 相同，但会跳过不存在的页面 ID。
+//
+// 预检（tx.preview）里事务刚创建/删除页面，调用方给的页面清单可能与最终文档
+// 不完全一致；这时"跳过"比"报错"更有用，报告里剩下的页面仍然准确。
+func CheckPagesUnknown(doc *Document, ids []string) CheckSet {
+	out := CheckSet{Pages: []CheckReport{}}
+	if doc == nil {
+		return out
+	}
+	out.Revision = doc.Revision
+	pages := make([]*Page, 0, len(doc.Pages))
+	if len(ids) == 0 {
+		for i := range doc.Pages {
+			pages = append(pages, &doc.Pages[i])
+		}
+	} else {
+		seen := make(map[string]struct{}, len(ids))
+		for _, id := range ids {
+			page, ok := doc.FindPage(id)
+			if !ok {
+				continue
+			}
+			if _, dup := seen[page.ID]; dup {
+				continue
+			}
+			seen[page.ID] = struct{}{}
+			pages = append(pages, page)
+		}
+	}
+	for _, page := range pages {
+		report := CheckPage(page)
+		report.Revision = doc.Revision
+		out.Pages = append(out.Pages, report)
+		out.Errors += report.Errors
+		out.Warnings += report.Warnings
+	}
+	return out
+}
+
+// errUnknownPage 用与命令层一致的说法报未知页面。
+func errUnknownPage(id string) error {
+	return fmt.Errorf("unknown page %q", id)
+}

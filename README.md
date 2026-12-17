@@ -90,7 +90,7 @@ GUI 与 CLI 共用一套 JSON-RPC 2.0 方法与同一份命令总线：智能体
 | :--- | :--- | :--- |
 | `wf ping` | 探活在线 GUI | `pid`、`revision`、`file_path` |
 | `wf summary` | 文档概览 | 页面清单、视口、`design_refs`、未解决批注数 |
-| `wf tree [--page <p>]` | 页面语义树 | 节点层级 + 简略 `rect` + 派生方位标签（`top-bar`、`left-sidebar`…） |
+| `wf tree [--page <p>] [--depth N] [--kind k]` | 页面语义树 | 节点层级 + `rect`（页面绝对坐标）+ `abs_rect` + 派生方位标签（`top-bar`、`left-sidebar`…）；`--depth` 限制层数，`--kind` 只留该控件 |
 | `wf inspect <name-or-id>` | 单个部件详情 | 完整 `rect`、父子关系、`props`、`states`、关联批注 |
 | `wf diff --since <rev>` | 增量变更 | 人类自 `rev` 以来的移动/缩放/改名/增删/批注变化 |
 | `wf patch --summary "<msg>"` | 提交事务 | `--ops '<json>'`、`--ops-file <path>` 或 stdin；`--ops-file -` 读 stdin；可加 `--check` 顺带体检 |
@@ -162,9 +162,25 @@ Claude Desktop、Cursor 等客户端（stdio 传输，stdout 只有协议帧，�
 }
 ```
 
-七个工具：`wishframe_ping`、`wishframe_summary`、`wishframe_tree`、`wishframe_inspect`、
-`wishframe_diff`、`wishframe_patch`、`wishframe_save`，参数与下表一一对应。
+十个工具：`wishframe_ping`、`wishframe_summary`、`wishframe_tree`、`wishframe_inspect`、
+`wishframe_diff`、`wishframe_patch`、`wishframe_save`、`wishframe_annotations`、
+`wishframe_check`、`wishframe_snapshot`，参数与下表一一对应。
 事务被回滚时工具返回 `isError: true` 与原因，会话不会中断。
+
+### 推荐闭环（盲测智能体照此走即可自检）
+
+```bash
+wf new scratch/app.wfp --page p_main                                    # 1 创建干净原型
+wf schema                                                               # 2 读协议与坐标约定
+wf --file scratch/app.wfp --headless patch --dry-run --check \
+   --summary "…" --ops-file ops.json                                    # 3 预检：不落盘
+wf --file scratch/app.wfp --headless patch --check \
+   --summary "…" --ops-file ops.json                                    # 4 提交 + 按页体检
+wf --file scratch/app.wfp --headless snapshot --out preview.svg         # 5 出图肉眼验收
+```
+
+`--dry-run` 在文档副本上跑完整校验与体检，`valid:false` 就是"这批会被整批回滚"；
+`--check` 会覆盖本次 ops 涉及的所有页面（含 `add_page` 新建的页）。
 
 ### 连接与安全
 
@@ -232,7 +248,7 @@ Wishframe/
 │   ├── command/              统一命令总线、原子事务、共享撤销栈
 │   ├── storage/              Store 抽象、原子 JSON 单文件与 ZIP 多层级归档
 │   ├── bridge/               JSON-RPC 2.0 协议、分发、本地服务、发现文件、客户端
-│   ├── mcp/                  stdio MCP Server（七个工具）
+│   ├── mcp/                  stdio MCP Server（十个工具）
 │   ├── cli/                  wf 命令：模式路由、Live / Headless 传输、JSON 输出
 │   └── gui/                  画布几何与吸附、视图状态机、线框渲染、三栏工作区
 ├── scratch/                  本地试验产物（只有 README 进版本库，其余忽略）

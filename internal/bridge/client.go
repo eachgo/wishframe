@@ -165,10 +165,24 @@ func (c *Client) Annotations(ctx context.Context, page, kind, status string) (An
 	return out, err
 }
 
-// Check 对一页做几何与文本体检。
-func (c *Client) Check(ctx context.Context, page string) (document.CheckReport, error) {
+// CheckPage 对单页做几何与文本体检。
+func (c *Client) CheckPage(ctx context.Context, page string) (document.CheckReport, error) {
 	var out document.CheckReport
 	err := c.Call(ctx, MethodCheck, CheckParams{Page: page}, &out)
+	return out, err
+}
+
+// CheckPages 对多页做体检（all 为真或 pages 为空时检查全部页面）。
+func (c *Client) CheckPages(ctx context.Context, all bool, pages []string) (document.CheckSet, error) {
+	var out document.CheckSet
+	err := c.Call(ctx, MethodCheck, CheckParams{Pages: pages, All: all}, &out)
+	return out, err
+}
+
+// Preview 在文档副本上试跑一批事务（不写盘、不推送、不进历史栈）。
+func (c *Client) Preview(ctx context.Context, summary string, ops []command.Op, check bool) (PreviewResult, error) {
+	var out PreviewResult
+	err := c.Call(ctx, MethodPreview, PreviewParams{Summary: summary, Ops: ops, Check: check}, &out)
 	return out, err
 }
 

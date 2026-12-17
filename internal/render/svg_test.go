@@ -264,3 +264,37 @@ func TestPageSVGEmpty(t *testing.T) {
 		t.Fatalf("empty svg = %q", svg)
 	}
 }
+
+// TestPageSVGTruncatesLongSingleLine 单行文字放不下时必须截断并加省略号，
+// 而不是画出一长串溢出容器的文字。
+func TestPageSVGTruncatesLongSingleLine(t *testing.T) {
+	long := "ThisIsAnExtremelyLongButtonLabelThatCannotPossiblyFitIn120PixelsWide"
+	page := &document.Page{ID: "p", Name: "p", Viewport: document.Viewport{W: 400, H: 200},
+		Root: &document.Node{ID: "r", Name: "r", Kind: document.KindContainer,
+			Rect: document.Rect{W: 400, H: 200},
+			Children: []*document.Node{{ID: "b", Name: "b", Kind: document.KindButton,
+				Rect:  document.Rect{X: 10, Y: 10, W: 120, H: 32},
+				Props: &document.NodeProps{Label: long}}}}}
+	svg := PageSVG(page, nil, Options{Margin: 0})
+	assertValidSVG(t, svg)
+
+	if strings.Contains(svg, "<text"+" x=") && strings.Contains(svg, esc(long)) {
+		t.Fatal("the full label was drawn without truncation")
+	}
+	if !strings.Contains(svg, "…") {
+		t.Fatalf("truncated label lacks an ellipsis:\n%s", svg)
+	}
+	// 截断后的文字必须明显短于原文。
+	var drawn string
+	for _, part := range strings.Split(svg, ">") {
+		if strings.HasPrefix(part, "ThisIsAn") {
+			drawn = part
+		}
+	}
+	if drawn == "" {
+		t.Fatalf("no truncated label found:\n%s", svg)
+	}
+	if len([]rune(drawn)) >= len([]rune(long)) {
+		t.Fatalf("truncated label = %q, want shorter than the original", drawn)
+	}
+}

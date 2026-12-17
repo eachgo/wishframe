@@ -73,11 +73,22 @@ const usage = `wf — 愿型（Wishframe）命令行工具
   pack <src.json> <dst.wfp>            把单文件 JSON 打成 ZIP 归档（.wfp / .wishframe）
   unpack <src.wishframe> <dst.json>    把 ZIP 归档拆回单文件 JSON
 
+推荐闭环（盲测智能体照此走即可自检）:
+  wf new scratch/app.wfp --page p_main    创建干净原型
+  wf schema                               读协议（kind / props / 坐标空间 / 原语）
+  wf --file scratch/app.wfp --headless patch --dry-run --check --summary "…" --ops-file ops.json
+                                          预检：不落盘，校验 + 几何体检
+  wf --file scratch/app.wfp --headless patch --check --summary "…" --ops-file ops.json
+                                          真正提交，并按受影响页面体检
+  wf --file scratch/app.wfp --headless snapshot --out preview.svg
+                                          出 SVG 快照，肉眼验收排版
+
 示例:
   wf summary
-  wf tree --page main_window
+  wf tree --page main_window --depth 2
   wf inspect sidebar_tree
   echo '[{"type":"rename","node_id":"n_0003","name":"cta"}]' | wf patch --summary "rename the CTA"
+  wf --file testdata/sample.wishframe.json --headless check --all
   wf --file testdata/sample.wishframe.json --headless summary
 `
 
@@ -492,14 +503,29 @@ func (a *app) runAnnotations(sess *session) error {
 func (a *app) runCheck(sess *session) error {
 	fs := a.flagSet("check")
 	page := fs.String("page", "", "页面 ID 或语义名")
+	all := fs.Bool("all", false, "检查全部页面（按页分组返回）")
+	pages := fs.String("pages", "", "逗号分隔的页面清单（与 --all 二选一）")
 	if err := parseFlags(fs, a.opts.rest); err != nil {
 		return usagef("check: %v", err)
 	}
-	var out document.CheckReport
-	if err := sess.call(bridge.MethodCheck, bridge.CheckParams{Page: *page}, &out); err != nil {
+	if *all && *page != "" {
+		return usagef("check: --all 与 --page 不能同时使用")
+	}
+	ids := splitList(*pages)
+	params := bridge.CheckParams{Page: *page, All: *all, Pages: ids}
+	if *page != "" && !*all && len(ids) == 0 {
+		// 只查一页：保持旧的单页结构。
+		var out document.CheckReport
+		if err := sess.call(bridge.MethodCheck, params, &out); err != nil {
+			return err
+		}
+		return a.printJSON(out)
+	}
+	var set document.CheckSet
+	if err := sess.call(bridge.MethodCheck, params, &set); err != nil {
 		return err
 	}
-	return a.printJSON(out)
+	return a.printJSON(set)
 }
 
 // runSnapshot 渲染 SVG 快照：传 --out 写文件并输出元信息，否则把 SVG 打到 stdout。
@@ -572,7 +598,8 @@ func (a *app) runPatch(sess *session) error {
 	summary := fs.String("summary", "", "事务摘要（显示在 GUI 撤销历史里）")
 	opsJSON := fs.String("ops", "", "事务 JSON 数组")
 	opsFile := fs.String("ops-file", "", "包含事务 JSON 的文件（- 表示 stdin）")
-	withCheck := fs.Bool("check", false, "事务成功后顺带做一次几何体检并附在结果里")
+	withCheck := fs.Bool("check", false, "事务成功后对受影响页面做几何体检并附在结果里")
+	dryRun := fs.Bool("dry-run", false, "只在文档副本上试跑：不写盘、不推送 GUI、不进历史栈")
 	if err := parseFlags(fs, a.opts.rest); err != nil {
 		return usagef("patch: %v", err)
 	}
@@ -600,6 +627,23 @@ func (a *app) runPatch(sess *session) error {
 		}
 	}
 
+	if *dryRun {
+		// 预检：服务器在文档副本上跑完事务与校验，返回同构事件（可能 Valid=false）。
+		var preview bridge.PreviewResult
+		if err := sess.call(bridge.MethodPreview, bridge.PreviewParams{
+			Summary: *summary, Ops: ops, Check: *withCheck,
+		}, &preview); err != nil {
+			return err
+		}
+		if err := a.printJSON(preview); err != nil {
+			return err
+		}
+		if !preview.Valid {
+			return errDryRunRejected
+		}
+		return nil
+	}
+
 	var ev command.Event
 	if err := sess.call(bridge.MethodApply,
 		bridge.ApplyParams{Summary: *summary, Ops: ops}, &ev); err != nil {
@@ -615,11 +659,12 @@ func (a *app) runPatch(sess *session) error {
 		ev.Diff.AfterRevision = saved.Revision
 	}
 	if *withCheck {
-		var report document.CheckReport
-		if err := sess.call(bridge.MethodCheck, bridge.CheckParams{}, &report); err != nil {
+		ids := affectedPages(ops, defaultPage)
+		var set document.CheckSet
+		if err := sess.call(bridge.MethodCheck, bridge.CheckParams{Pages: ids, All: len(ids) == 0}, &set); err != nil {
 			return fmt.Errorf("事务已生效但体检失败: %w", err)
 		}
-		return a.printJSON(patchWithCheck{Event: ev, Check: &report})
+		return a.printJSON(patchWithCheck{Event: ev, Check: &set})
 	}
 	return a.printJSON(ev)
 }
@@ -716,10 +761,40 @@ func parseOpsWithPage(data []byte) ([]command.Op, string, error) {
 	return wrapped.Ops, strings.TrimSpace(wrapped.PageID), nil
 }
 
-// patchWithCheck 是 `wf patch --check` 的输出：事务事件 + 体检报告。
+// patchWithCheck 是 `wf patch --check` 的输出：事务事件 + 按页分组的体检报告。
 type patchWithCheck struct {
 	command.Event
-	Check *document.CheckReport `json:"check,omitempty"`
+	Check *document.CheckSet `json:"check,omitempty"`
+}
+
+// errDryRunRejected 表示预检判定这批事务会被拒绝（已经打印过结构化结果）。
+var errDryRunRejected = errors.New("dry run rejected the transaction")
+
+// affectedPages 从 op 清单推出本次事务影响的页面：
+// 每个 op 的 page_id，以及 add_page 新建页面用的名字（后续才成为合法 page_id）。
+func affectedPages(ops []command.Op, defaultPage string) []string {
+	ids := make([]string, 0, 4)
+	seen := make(map[string]struct{}, 4)
+	add := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return
+		}
+		if _, dup := seen[id]; dup {
+			return
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	add(defaultPage)
+	for _, op := range ops {
+		add(op.PageID)
+		if op.Type == command.OpAddPage && op.Page != nil {
+			add(op.Page.Name)
+			add(op.Page.ID)
+		}
+	}
+	return ids
 }
 
 // noExtraArgs 拒绝多余的参数，避免"wf summary foo"这种静默忽略。

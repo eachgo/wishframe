@@ -278,3 +278,69 @@ func TestUpdatePropsUnknownFieldForKind(t *testing.T) {
 		t.Fatalf("rejected transaction moved the revision to %d", bus.Revision())
 	}
 }
+
+// TestAddNodeGeneratesIDsForNestedChildren 省略 id（含嵌套 children）时自动生成，
+// 显式 id 保持原值且仍做唯一性校验。
+func TestAddNodeGeneratesIDsForNestedChildren(t *testing.T) {
+	bus := newTestBus(t)
+
+	root := &document.Node{
+		Name: "shell", Kind: document.KindSplitPane,
+		Rect: document.Rect{X: 0, Y: 0, W: 1200, H: 800},
+		Children: []*document.Node{
+			{Kind: document.KindContainer, Rect: document.Rect{X: 0, Y: 0, W: 300, H: 800},
+				Children: []*document.Node{{Kind: document.KindText, Rect: document.Rect{X: 8, Y: 8, W: 280, H: 24}}}},
+			{ID: "n_explicit", Name: "explicit_child", Kind: document.KindText,
+				Rect: document.Rect{X: 320, Y: 8, W: 400, H: 24}},
+		},
+	}
+	ev := applyOK(t, bus, "auto ids", Op{Type: OpAddNode, PageID: "p_main", Node: root})
+	if len(ev.ChangedNodeIDs) != 4 {
+		t.Fatalf("changed = %v, want 4 new nodes", ev.ChangedNodeIDs)
+	}
+
+	page, _ := bus.Document().FindPage("p_main")
+	shell, ok := page.FindNodeByName("shell")
+	if !ok {
+		t.Fatal("shell missing")
+	}
+	seen := map[string]string{}
+	var walk func(n *document.Node, depth int)
+	walk = func(n *document.Node, depth int) {
+		if n.ID == "" {
+			t.Fatalf("node %q has no id", n.Name)
+		}
+		if prev, dup := seen[n.ID]; dup {
+			t.Fatalf("duplicate id %q for %q and %q", n.ID, prev, n.Name)
+		}
+		seen[n.ID] = n.Name
+		if n.Name == "" {
+			t.Fatalf("node %q has no name", n.ID)
+		}
+		for _, c := range n.Children {
+			walk(c, depth+1)
+		}
+	}
+	walk(shell, 0)
+
+	// 显式 id 保留。
+	if _, ok := page.FindNode("n_explicit"); !ok {
+		t.Fatal("explicit child id was rewritten")
+	}
+	// 自动 id 形如 n_XXXX。
+	if !strings.HasPrefix(shell.ID, document.NodeIDPrefix) {
+		t.Fatalf("generated id = %q, want the n_ prefix", shell.ID)
+	}
+}
+
+func TestAddNodeExplicitDuplicateIDStillRejected(t *testing.T) {
+	bus := newTestBus(t)
+	_, err := bus.Apply(Transaction{Author: document.AuthorHuman, Summary: "dup id", Ops: []Op{{
+		Type: OpAddNode, PageID: "p_main",
+		Node: &document.Node{ID: "n_tree", Name: "clash", Kind: document.KindText,
+			Rect: document.Rect{X: 1, Y: 1, W: 10, H: 10}},
+	}}})
+	if err == nil || !strings.Contains(err.Error(), "duplicate node id") {
+		t.Fatalf("err = %v, want a duplicate id error", err)
+	}
+}

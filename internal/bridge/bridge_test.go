@@ -1259,3 +1259,156 @@ func TestSnapshotOverRPC(t *testing.T) {
 		t.Fatalf("non-inline snapshot = %+v", meta)
 	}
 }
+
+// ── 多页体检、预检与 abs_rect ───────────────────────────────────────────────
+
+func TestCheckAllPagesOverRPC(t *testing.T) {
+	b := newTestBackend(t)
+	h := NewHandler(b)
+
+	// 单页：旧结构。
+	_, raw := rpc(t, h, MethodCheck, CheckParams{Page: "main_window"})
+	var single document.CheckReport
+	if err := json.Unmarshal(raw, &single); err != nil {
+		t.Fatal(err)
+	}
+	if single.PageID != "p_main" || single.PageName != "main_window" {
+		t.Fatalf("single report = %+v", single)
+	}
+
+	// --all：按页分组。
+	_, raw = rpc(t, h, MethodCheck, CheckParams{All: true})
+	var all document.CheckSet
+	if err := json.Unmarshal(raw, &all); err != nil {
+		t.Fatal(err)
+	}
+	if len(all.Pages) != 2 {
+		t.Fatalf("pages = %d, want 2", len(all.Pages))
+	}
+	if all.Revision != b.Bus().Revision() {
+		t.Fatalf("revision = %d", all.Revision)
+	}
+
+	// --pages：只查列举的页面。
+	_, raw = rpc(t, h, MethodCheck, CheckParams{Pages: []string{"settings_dialog"}})
+	var one document.CheckSet
+	if err := json.Unmarshal(raw, &one); err != nil {
+		t.Fatal(err)
+	}
+	if len(one.Pages) != 1 || one.Pages[0].PageID != "p_dlg" {
+		t.Fatalf("pages = %+v", one.Pages)
+	}
+
+	// 未知页面是 not found。
+	resp := h.Handle(mkRequest(t, MethodCheck, CheckParams{All: true, Pages: []string{"ghost"}}))
+	if resp.Error == nil || resp.Error.Code != CodeNotFound {
+		t.Fatalf("unknown page err = %+v", resp.Error)
+	}
+}
+
+// TestPreviewDoesNotTouchDocument 预检不推进修订号、不入历史栈、不广播事件。
+func TestPreviewDoesNotTouchDocument(t *testing.T) {
+	b := newTestBackend(t)
+	h := NewHandler(b)
+
+	var events int
+	unsub := b.Bus().Subscribe(func(command.Event) { events++ })
+	defer unsub()
+
+	rev := b.Bus().Revision()
+	_, raw := rpc(t, h, MethodPreview, PreviewParams{
+		Summary: "dry rename",
+		Ops: []command.Op{{
+			Type: command.OpRename, PageID: "p_main", NodeID: "n_tree", Name: "dry_tree",
+		}},
+		Check: true,
+	})
+	var res PreviewResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		t.Fatal(err)
+	}
+	if !res.Valid || res.Event.Summary != "dry rename" {
+		t.Fatalf("preview = %+v", res)
+	}
+	if res.Event.Revision != rev+1 {
+		t.Fatalf("preview revision = %d, want %d (the next one)", res.Event.Revision, rev+1)
+	}
+	if res.Check == nil || len(res.Check.Pages) != 1 || res.Check.Pages[0].PageID != "p_main" {
+		t.Fatalf("preview check = %+v", res.Check)
+	}
+
+	if b.Bus().Revision() != rev {
+		t.Fatalf("preview bumped the revision to %d", b.Bus().Revision())
+	}
+	if events != 0 {
+		t.Fatalf("preview dispatched %d events", events)
+	}
+	if b.Bus().CanUndo() {
+		t.Fatal("preview pushed an undo entry")
+	}
+	node, _ := b.Bus().Document().Pages[0].FindNode("n_tree")
+	if node.Name != "sidebar_tree" {
+		t.Fatalf("preview mutated the document: %q", node.Name)
+	}
+
+	// 会被拒绝的事务：valid=false + 错误原因，仍然不改文档。
+	_, raw = rpc(t, h, MethodPreview, PreviewParams{
+		Summary: "bad",
+		Ops: []command.Op{{
+			Type: command.OpRename, PageID: "p_main", NodeID: "n_tree", Name: "top_toolbar",
+		}},
+	})
+	var rejected PreviewResult
+	if err := json.Unmarshal(raw, &rejected); err != nil {
+		t.Fatal(err)
+	}
+	if rejected.Valid || !strings.Contains(rejected.Error, "duplicate node name") {
+		t.Fatalf("rejected = %+v", rejected)
+	}
+	if b.Bus().Revision() != rev {
+		t.Fatalf("rejected preview bumped the revision")
+	}
+}
+
+// TestInspectReportsAbsRect inspect 与 tree 的 abs_rect 一致。
+func TestInspectReportsAbsRect(t *testing.T) {
+	doc := fixtureDoc(t)
+	body, _ := doc.Pages[0].FindNode("n_body")
+	body.Layout = &document.Layout{Mode: document.LayoutRow, Padding: 10, Gap: 6}
+	b := &stubBackend{bus: command.NewBus(doc), store: storage.NewJSONFileStore()}
+	h := NewHandler(b)
+
+	_, raw := rpc(t, h, MethodInspect, InspectParams{Target: "sidebar_tree"})
+	var got InspectResult
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.AbsRect == nil {
+		t.Fatal("inspect lacks abs_rect")
+	}
+	// 与 tree 的 abs_rect 必须一致。
+	_, raw = rpc(t, h, MethodTree, TreeParams{Page: "main_window"})
+	var tree document.TreeNode
+	if err := json.Unmarshal(raw, &tree); err != nil {
+		t.Fatal(err)
+	}
+	var find func(n document.TreeNode) *document.TreeNode
+	find = func(n document.TreeNode) *document.TreeNode {
+		if n.ID == "n_tree" {
+			return &n
+		}
+		for _, c := range n.Children {
+			if found := find(c); found != nil {
+				return found
+			}
+		}
+		return nil
+	}
+	node := find(tree)
+	if node == nil || node.AbsRect == nil {
+		t.Fatal("tree lacks abs_rect for n_tree")
+	}
+	if !node.AbsRect.Equal(*got.AbsRect) {
+		t.Fatalf("tree abs_rect = %+v, inspect abs_rect = %+v", *node.AbsRect, *got.AbsRect)
+	}
+}

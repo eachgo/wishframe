@@ -192,14 +192,20 @@ const (
 // ── 坐标空间约定 ────────────────────────────────────────────────────────────
 
 // CoordinateSpace 用一句话说明 rect 的参照系，`wf schema` 原样输出。
-const CoordinateSpace = "rect 一律是父容器坐标系里的绝对像素（页面根则以页面左上角为原点）：" +
-	"free 容器里它就是最终位置；row/column/grid 容器里它是尺寸基数与兜底坐标，最终位置由布局求解器算出" +
-	"（见 page.tree / node.inspect 返回的 abs_rect / computed_rect）；placement 里的 w_pct/x_pct 等百分比相对父容器矩形的宽/高，" +
-	"允许大于 100 以实现出血。"
+//
+// 契约很关键：rect 永远是**页面绝对坐标**（原点 = 页面左上角），即使节点嵌套在
+// 父容器里也一样，不是相对父容器的偏移。free 模式下它就是最终位置；父容器是
+// row/column/grid 时，rect.w/rect.h 与 placement 只作为排版输入，最终位置以
+// abs_rect / computed_rect 为准。
+const CoordinateSpace = "rect 一律是页面绝对坐标（原点 = 页面左上角），即使节点嵌套在父容器内也是页面坐标，不是相对父容器的偏移。" +
+	"父容器为 free（或没有 layout）时它就是最终位置；父容器为 row/column/grid 时，rect.w / rect.h 与 placement 只作为排版输入，" +
+	"最终位置以 page.tree / node.inspect 返回的 abs_rect（页面绝对矩形）与 computed_rect（与声明不同时的实际落点）为准。" +
+	"placement 里的 w_pct / x_pct 等百分比相对父容器矩形的宽/高计算，允许大于 100 以实现出血。"
 
-// NodeIDRule 说明节点 id 的必填性与命名建议，`wf schema` 原样输出。
-const NodeIDRule = "add_node 的 node.id 必填，且必须全局唯一：建议用语义化前缀 n_xxx（例如 n_filter_bar、n_result_table），" +
-	"便于后续按 id 或 name 寻址。name 也是必填项（同页唯一）。"
+// NodeIDRule 说明节点 id 的生成规则，`wf schema` 原样输出。
+const NodeIDRule = "add_node 的 node.id 可选：省略时（含 node.children 里任意嵌套节点）自动生成文档内唯一的 n_XXXX。" +
+	"若需要在同一批后续 op 里引用某个节点，请显式给出语义化 id（例如 n_filter_bar、n_result_table），" +
+	"既便于按名指代，也让 diff 与撤销历史更好读。显式给出的 id 仍必须全局唯一。name 必填（同页唯一）。"
 
 // AddNodeExample 是一个"整页一条 op 建完"的示例，`wf schema` 原样输出。
 // 用 children 嵌套可以直接建出树，不必分多条 op。
@@ -214,7 +220,7 @@ const AddNodeExample = `{"summary":"build the main window","ops":[` +
 	`"props":{"items":["Home","Settings"]}}]},` +
 	`{"id":"n_main","name":"content","kind":"card","rect":{"x":307,"y":0,"w":973,"h":800},` +
 	`"props":{"label":"Detail"},` +
-	`"children":[{"id":"n_cta","name":"primary_cta","kind":"button","rect":{"x":32,"y":32,"w":120,"h":36},` +
+	`"children":[{"id":"n_cta","name":"primary_cta","kind":"button","rect":{"x":339,"y":32,"w":120,"h":36},` +
 	`"props":{"label":"Save","icon":"check","arrange":"icon_left"}}]}]}}]}`
 
 // LayoutSemantics 说明每种排布模式如何决定子节点位置。

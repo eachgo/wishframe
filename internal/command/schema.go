@@ -35,7 +35,7 @@ func OpShapes() []OpShape {
 		},
 		{
 			Type: OpMoveResize,
-			Desc: "调整部件几何（rect 是父容器坐标系里的绝对像素）",
+			Desc: "调整部件几何（rect 是页面绝对坐标；父容器为 row/column/grid 时只作为排版输入，最终位置见 abs_rect）",
 			Fields: []FieldShape{
 				{Name: "page_id", Type: "string"},
 				{Name: "node_id", Type: "string"},

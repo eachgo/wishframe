@@ -189,12 +189,9 @@ func applyAddNode(doc *document.Document, op Op) error {
 	if op.Placement != nil {
 		node.Placement = op.Placement.Clone()
 	}
-	if node.ID == "" {
-		node.ID = doc.NextNodeID()
-	}
-	if node.Name == "" {
-		node.Name = doc.NextUniqueName(page, node.Kind.String())
-	}
+	// 省略 id 的节点（包括 children 里任意嵌套节点）自动分配唯一 ID；
+	// 显式给出的 id 保持原值，交给 Document.Validate 做唯一性校验。
+	assignNodeIDs(doc, page, node)
 	parent := page.Root
 	if op.ParentID != "" {
 		found, ok := page.FindNode(op.ParentID)
@@ -455,6 +452,62 @@ func validateOpProps(kind document.NodeKind, props *document.NodeProps) error {
 			key, kind, strings.Join(document.PropKeys(kind), ", "))
 	}
 	return nil
+}
+
+// assignNodeIDs 为子树里所有缺 id 的节点分配文档内唯一的 n_XXXX，
+// 缺 name 的节点也补一个同页唯一的语义名（与托盘插入的行为一致）。
+//
+// 显式给出的 id 原样保留：调用方可能要在同一批后续 op 里按 id 引用它，
+// 那正是需要显式写 id 的场景。
+func assignNodeIDs(doc *document.Document, page *document.Page, node *document.Node) {
+	if doc == nil || node == nil {
+		return
+	}
+	// 一次性算出当前最大序号，避免每分配一个就全文档重扫。
+	next := document.NextNodeSeq(doc)
+	// 名称去重：先收齐本页已有名字，再把新分配的名字也记进去，
+	// 这样同一批里的多个匿名节点不会撞名。
+	taken := make(map[string]struct{})
+	if page != nil {
+		document.WalkNodes(page.Root, func(n *document.Node) bool {
+			taken[n.Name] = struct{}{}
+			return true
+		})
+	}
+	uniqueName := func(base string) string {
+		if base == "" {
+			base = "node"
+		}
+		if _, clash := taken[base]; !clash {
+			taken[base] = struct{}{}
+			return base
+		}
+		for i := 2; ; i++ {
+			cand := fmt.Sprintf("%s_%d", base, i)
+			if _, clash := taken[cand]; !clash {
+				taken[cand] = struct{}{}
+				return cand
+			}
+		}
+	}
+
+	var assign func(n *document.Node)
+	assign = func(n *document.Node) {
+		if n == nil {
+			return
+		}
+		if n.ID == "" {
+			n.ID = document.FormatNodeID(next)
+			next++
+		}
+		if n.Name == "" {
+			n.Name = uniqueName(n.Kind.String())
+		}
+		for _, c := range n.Children {
+			assign(c)
+		}
+	}
+	assign(node)
 }
 
 // resolveNode 定位部件并同时返回其所属页面。

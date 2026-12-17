@@ -60,7 +60,8 @@ func parseFlags(fs *flag.FlagSet, args []string) error {
 func takesValue(arg string) bool {
 	switch strings.TrimLeft(arg, "-") {
 	case "page", "file", "bridge", "ops", "ops-file", "summary", "since", "path",
-		"title", "viewport", "layout", "name":
+		"title", "viewport", "layout", "name",
+		"depth", "kind", "status", "out":
 		return true
 	}
 	return false
@@ -180,4 +181,19 @@ func writeFileAtomic(path string, data []byte) error {
 		return fmt.Errorf("重命名到 %s: %w", path, err)
 	}
 	return nil
+}
+
+// splitList 把逗号分隔的清单拆成去空的切片（--pages 等参数共用）。
+func splitList(s string) []string {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }

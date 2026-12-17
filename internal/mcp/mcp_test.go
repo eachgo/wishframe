@@ -243,7 +243,7 @@ func TestInitializeToolsListAndPing(t *testing.T) {
 		t.Fatalf("ping = %+v result=%s", resp.Error, resp.Result)
 	}
 
-	// tools/list → 七个工具，每个都有 name/description/inputSchema。
+	// tools/list → 每个工具都有 name/description/inputSchema。
 	h.send(3, "tools/list", nil)
 	resp = h.recv()
 	var list listToolsResult
@@ -807,5 +807,34 @@ func TestToolsAnnotationsCheckSnapshot(t *testing.T) {
 	}
 	if res := h.callTool(7, ToolPing, nil); res.IsError {
 		t.Fatalf("session broke after the error: %s", res.text(t))
+	}
+}
+
+// TestCheckToolGroupedShape wishframe_check 的多页形态。
+func TestCheckToolGroupedShape(t *testing.T) {
+	backend := newTestBackend(t, t.TempDir())
+	h := newHarness(t, Config{Caller: handlerCaller{h: bridge.NewHandler(backend)}})
+
+	// all=true → 按页分组的 CheckSet。
+	res := h.callTool(1, ToolCheck, map[string]any{"all": true})
+	if res.IsError {
+		t.Fatalf("check all = %s", res.text(t))
+	}
+	var set document.CheckSet
+	if err := json.Unmarshal([]byte(res.text(t)), &set); err != nil {
+		t.Fatalf("grouped shape: %v", err)
+	}
+	if len(set.Pages) != 1 || set.Pages[0].PageID != "p_main" {
+		t.Fatalf("pages = %+v", set.Pages)
+	}
+
+	// page=… → 单页 CheckReport（旧结构）。
+	res = h.callTool(2, ToolCheck, map[string]any{"page": "main_window"})
+	var single document.CheckReport
+	if err := json.Unmarshal([]byte(res.text(t)), &single); err != nil {
+		t.Fatalf("single shape: %v", err)
+	}
+	if single.PageID != "p_main" {
+		t.Fatalf("single = %+v", single)
 	}
 }

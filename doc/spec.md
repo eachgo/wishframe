@@ -242,7 +242,7 @@ annotations.json      {annotations[]}
 
 - **联机模式（Live Bridge）**：`mygo` GUI 启动时自动在本地监听回环端口（`127.0.0.1` 或 Unix Socket / Windows Named Pipe），并在工作目录或用户运行时目录写入连接发现信息，智能体可实时读取并驱动当前打开的画布。
 - **无头模式（Headless CLI）**：当 GUI 未启动时，CLI 可直接对磁盘上的原型文件执行 `tree`、`inspect`、`patch` 等操作，适合纯终端自动化工作流。
-- **双入口适配**：底层统一为 JSON-RPC 2.0 协议，向上薄封装出 **CLI 命令（`wf` / `wishframe`）** 与 **MCP Server**（`wf mcp`，stdio 传输，七个工具与 §6.2/§6.3 方法一一对应），
+- **双入口适配**：底层统一为 JSON-RPC 2.0 协议，向上薄封装出 **CLI 命令（`wf` / `wishframe`）** 与 **MCP Server**（`wf mcp`，stdio 传输，十个工具与 §6.2/§6.3 方法一一对应：ping / summary / tree / inspect / diff / patch / save / annotations / check / snapshot），
   兼容任意终端 Coding Agent 与 MCP 客户端。两个入口共用同一份 `bridge.Handler`，语义不会漂移。
 
 ### 6.2 核心读取原语（Context-Efficient Read）
@@ -252,7 +252,7 @@ annotations.json      {annotations[]}
 | 指令 / 方法 | 作用 | 返回要点 |
 | :--- | :--- | :--- |
 | `doc.summary` | 获取文档全局概览 | `revision`、页面清单、视口大小、外部 `design_refs`、未解决批注数 |
-| `page.tree` | 导出页面精简语义树 | 节点 `id`、`name`、`kind`、层级嵌套、简略位置与**自动派生的相对方位标签**（如 `top-left`、`center-left`、`bottom-bar`）、批注计数 |
+| `page.tree` | 导出页面精简语义树 | 节点 `id`、`name`、`kind`、层级嵌套、`rect`（页面绝对坐标）与 `abs_rect`（求解后）、**自动派生的相对方位标签**（如 `top-left`、`center-left`、`bottom-bar`）、批注计数；CLI 侧支持 `--depth` / `--kind` 过滤 |
 | `node.inspect` | 检查单个部件详情 | 支持按 `name` 或 `id` 查询；返回完整 `rect`、计算后布局盒、父子关系、`props`、`states` 与全部关联批注 |
 | `doc.diff` | 读取增量变更（高频） | 传入 `since_revision`，返回自上次读取以来人类的移动、缩放、重命名、增删节点与批注更新 |
 | `page.snapshot` | 按需导出线框快照 | 纯 Go 渲染的自包含 SVG（`wf snapshot` 与 MCP `wishframe_snapshot` 共用），返回 SVG 文本与宽高元数据 |
@@ -282,9 +282,10 @@ annotations.json      {annotations[]}
 
 - **属性强类型且严格**：`props` 里出现 schema 之外的键时整批拒绝（不再静默丢弃），
   错误信息列出该 `kind` 的合法字段；权威清单由 `wf schema` 输出。
-- **坐标空间**：`rect` 一律是父容器坐标系里的绝对像素（页面根以页面左上角为原点）。
-  `free` 容器里它就是最终位置；`row`/`column`/`grid` 里它是尺寸基数与兜底坐标，
-  最终位置由布局求解器算出，见 `page.tree` / `node.inspect` 的 `computed_rect`。
+- **坐标空间**：`rect` 一律是**页面绝对坐标**（原点 = 页面左上角），即使节点嵌套在父容器内
+  也是页面坐标，不是相对父容器的偏移。父容器为 `free`（或未声明 layout）时它就是最终位置；
+  父容器为 `row`/`column`/`grid` 时，`rect.w`/`rect.h` 与 `placement` 只作为排版输入，
+  最终位置见 `page.tree` / `node.inspect` 的 `abs_rect`（页面绝对矩形）与 `computed_rect`。
 - `page.tree` 的每个节点同时给出 `computed_rect`（与声明不同时）与 `layout_mode`，
   智能体一次读取即可确认实际落位。
 
