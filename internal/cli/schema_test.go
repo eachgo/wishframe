@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -80,8 +81,8 @@ func TestSchemaIsOfflineAndComplete(t *testing.T) {
 	if len(schema.Annotations) != len(document.AnnotationKinds) {
 		t.Fatalf("annotations = %d", len(schema.Annotations))
 	}
-	if len(schema.Plotments) < 10 {
-		t.Fatalf("placement fields = %d, want the whole spec", len(schema.Plotments))
+	if len(schema.Placements) < 10 {
+		t.Fatalf("placement fields = %d, want the whole spec", len(schema.Placements))
 	}
 	if len(schema.Ops) != len(command.AllOpTypes) {
 		t.Fatalf("ops = %d, want %d", len(schema.Ops), len(command.AllOpTypes))
@@ -280,5 +281,69 @@ func TestTreeCarriesComputedRectAndLayoutMode(t *testing.T) {
 	}
 	if !strings.Contains(out, `"computed_rect"`) {
 		t.Fatalf("tree lacks computed_rect: %q", out)
+	}
+}
+
+// TestParseOpsArrayKeepsUnknownPropError 数组格式里的未知属性必须原样报出来，
+// 不能被"再试一次对象解析"覆盖成 cannot unmarshal array into Go value of type struct。
+func TestParseOpsArrayKeepsUnknownPropError(t *testing.T) {
+	body := `[{"type":"update_props","page_id":"p_main","node_id":"n_tree",
+		"props":{"label":"ok","colour":"red"}}]`
+	_, err := parseOps([]byte(body))
+	if err == nil {
+		t.Fatal("an unknown prop in an array op must fail")
+	}
+	var unknown *document.UnknownPropError
+	if !errors.As(err, &unknown) {
+		t.Fatalf("error = %v (%T), want *document.UnknownPropError", err, err)
+	}
+	if unknown.Key != "colour" {
+		t.Fatalf("key = %q, want colour", unknown.Key)
+	}
+	if strings.Contains(err.Error(), "cannot unmarshal") {
+		t.Fatalf("the array error was swallowed: %v", err)
+	}
+
+	// 对象包装走同样的严格解码。
+	wrapped := `{"ops":[{"type":"update_props","page_id":"p_main","node_id":"n_tree",
+		"props":{"colour":"red"}}]}`
+	if _, err := parseOps([]byte(wrapped)); !errors.As(err, &unknown) {
+		t.Fatalf("wrapped form error = %v, want UnknownPropError", err)
+	}
+
+	// 合法数组仍然可用，且允许前后空白。
+	ok := "  [{\"type\":\"rename\",\"page_id\":\"p_main\",\"node_id\":\"n_tree\",\"name\":\"x\"}]  "
+	ops, err := parseOps([]byte(ok))
+	if err != nil || len(ops) != 1 || ops[0].Name != "x" {
+		t.Fatalf("valid array = %v, %v", ops, err)
+	}
+}
+
+// TestPatchArrayUnknownPropSurfaces 端到端：wf patch 的数组格式把未知属性报出来。
+func TestPatchArrayUnknownPropSurfaces(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFixture(t, dir)
+	ops := `[{"type":"update_props","page_id":"p_main","node_id":"n_tree","props":{"colour":"red"}}]`
+	code, out, errOut := run(t, ops, "--file", path, "--headless", "patch", "--summary", "bad prop")
+	if code != ExitError {
+		t.Fatalf("code = %d, want %d", code, ExitError)
+	}
+	if out != "" {
+		t.Fatalf("stdout = %q, want empty on failure", out)
+	}
+	if !strings.Contains(errOut, "colour") || !strings.Contains(errOut, "unknown property") {
+		t.Fatalf("stderr = %q, want it to name the unknown property", errOut)
+	}
+	if strings.Contains(errOut, "cannot unmarshal") {
+		t.Fatalf("stderr fell back to the useless array error: %q", errOut)
+	}
+	// 文档没有被改动。
+	doc, err := storage.NewJSONFileStore().Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, _ := doc.FindNodeByID("p_main", "n_tree")
+	if node.Name != "sidebar_tree" {
+		t.Fatalf("document changed: %q", node.Name)
 	}
 }

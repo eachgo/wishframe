@@ -9,6 +9,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -545,18 +546,27 @@ func (a *app) readOps(inline, file string) ([]byte, error) {
 }
 
 // parseOps 接受裸数组或 {"ops": [...]} 包装，两种写法都能被 Agent 顺手写出来。
+//
+// 按首字节分流：以 `[` 开头就只按数组解析并**原样返回**它的错误。早先的写法
+// 在数组解析失败后会再试一次对象解析，于是 `UnknownPropError`（"unknown property
+// "colour""）被覆盖成 "cannot unmarshal array into Go value of type struct"，
+// 智能体拿到的是一条毫无信息量的错误。
 func parseOps(data []byte) ([]command.Op, error) {
-	if len(strings.TrimSpace(string(data))) == 0 {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
 		return nil, usagef("事务 JSON 为空")
 	}
-	var ops []command.Op
-	if err := json.Unmarshal(data, &ops); err == nil {
+	if trimmed[0] == '[' {
+		var ops []command.Op
+		if err := json.Unmarshal(trimmed, &ops); err != nil {
+			return nil, err
+		}
 		return ops, nil
 	}
 	var wrapped struct {
 		Ops []command.Op `json:"ops"`
 	}
-	if err := json.Unmarshal(data, &wrapped); err != nil {
+	if err := json.Unmarshal(trimmed, &wrapped); err != nil {
 		return nil, fmt.Errorf("解析事务 JSON: %w", err)
 	}
 	return wrapped.Ops, nil

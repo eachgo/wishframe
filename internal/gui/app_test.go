@@ -232,6 +232,10 @@ func TestCanvasRightClickPinsAnnotation(t *testing.T) {
 	if !tt.HasText("钉一条批注") {
 		t.Fatalf("pin dialog did not open, texts: %v", tt.Texts())
 	}
+	// 弹窗里的类型下拉与正文都要有可访问名（与右侧检查器一致）。
+	if _, ok := tt.Find("批注类型"); !ok {
+		t.Fatalf("pin dialog lacks a labelled kind select: %v", tt.Texts())
+	}
 	if err := tt.Focus("批注正文"); err != nil {
 		t.Fatalf("focus annotation body: %v", err)
 	}

@@ -39,12 +39,20 @@ type recentStore struct {
 // newRecentStore 以给定文件路径创建存储；path 为空表示"只存内存"。
 func newRecentStore(path string) *recentStore { return &recentStore{path: path} }
 
+// recentDirOverride 让测试把"用户配置目录"指到临时目录；生产环境恒为空，
+// 因此正常运行时仍然写 os.UserConfigDir()。
+var recentDirOverride string
+
 // defaultRecentPath 返回 os.UserConfigDir()/wishframe/recent.json。
 // 取不到配置目录时返回空串（退化为内存列表）。
 func defaultRecentPath() string {
-	dir, err := os.UserConfigDir()
-	if err != nil || dir == "" {
-		return ""
+	dir := recentDirOverride
+	if dir == "" {
+		found, err := os.UserConfigDir()
+		if err != nil || found == "" {
+			return ""
+		}
+		dir = found
 	}
 	return filepath.Join(dir, "wishframe", recentFileName)
 }

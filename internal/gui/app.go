@@ -369,7 +369,10 @@ func NewAppWithLoad(file string) *App {
 	if err := a.ctl.Open(file); err != nil {
 		// Open 失败不改动任何状态，所以这里仍然是一份干净的空白文档。
 		a.notifyErr("打开 %s 失败，已从空白文档启动：%s", file, humanError(err))
+		return a
 	}
+	// 与 NewApp 一致：命令行带路径启动也算"最近打开"。
+	a.rememberRecent(file)
 	return a
 }
 
@@ -1432,13 +1435,13 @@ func (a *App) dialogs() {
 		panel.Style(s.Of(s.Padding(16), s.Gap(10), s.Direction(s.Vertical), s.Width(480)))
 		ui.Text("钉一条批注").Style(paneHeadSty)
 		ui.Row().Style(rowSty).Children(func() {
-			ui.Text("类型").Style(paneMutedSty)
-			ui.Select(a.pinKind, annotationKindValues())
+			ui.Text("类型").Style(descHint)
+			ui.Select(a.pinKind, annotationKindValues()).Label("批注类型")
 		})
 		ui.TextArea(a.pinBody).
 			Placeholder("这条部件要表达什么意图、约束或疑问？").
 			Label("批注正文").
-			Style(s.Of(s.Height(96)))
+			Style(s.Of(s.Height(96), s.LineHeight(1.5)))
 		ui.Row().Style(rowSty).Children(func() {
 			ui.PrimaryButton("钉入批注").OnClick(func() {
 				a.addAnnotationTo(a.pinTarget.Peek(), a.pinKind.Peek(), a.pinBody.Peek())

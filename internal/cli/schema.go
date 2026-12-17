@@ -42,7 +42,7 @@ type Schema struct {
 	Kinds           []schemaKind                  `json:"kinds"`
 	Layouts         []schemaLayout                `json:"layouts"`
 	Annotations     []document.AnnotationKindInfo `json:"annotations"`
-	Plotments       []schemaPlacement             `json:"placement"`
+	Placements      []schemaPlacement             `json:"placement"`
 	Ops             []command.OpShape             `json:"ops"`
 }
 
@@ -80,7 +80,7 @@ func BuildSchema() Schema {
 		Kinds:           kinds,
 		Layouts:         layouts,
 		Annotations:     document.AnnotationKinds,
-		Plotments: []schemaPlacement{
+		Placements: []schemaPlacement{
 			{Field: "position", Type: "string", Enum: []string{"flow", "overlay"},
 				Desc: "flow 参与父容器排布；overlay 按父矩形定位"},
 			{Field: "w_mode", Type: "string", Enum: []string{"fixed", "fill", "percent"},

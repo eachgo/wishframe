@@ -290,3 +290,55 @@ func TestGuardEmptyGuideListsRecents(t *testing.T) {
 		t.Fatalf("path = %q, want %q", a.ctl.Path(), alive)
 	}
 }
+
+// useTempConfigDir 在 TestMain 的基础上再换一个干净的配置目录（每个用例互不干扰）。
+func useTempConfigDir(t *testing.T) string {
+	t.Helper()
+	previous := recentDirOverride
+	dir := t.TempDir()
+	recentDirOverride = dir
+	t.Cleanup(func() { recentDirOverride = previous })
+	return dir
+}
+
+// TestGuardStartupPathReachesRecents 命令行带路径启动（NewApp / NewAppWithLoad）
+// 都要记进最近打开，且写进注入的配置目录。
+func TestGuardStartupPathReachesRecents(t *testing.T) {
+	cfg := useTempConfigDir(t)
+	dir := t.TempDir()
+	path := writeSampleDoc(t, dir, "startup.wishframe.json")
+
+	// NewAppWithLoad：成功打开后记一条。
+	a := NewAppWithLoad(path)
+	if got := a.RecentFiles(); len(got) != 1 || got[0] != path {
+		t.Fatalf("NewAppWithLoad recent = %v, want [%s]", got, path)
+	}
+
+	// 真的落盘到注入的配置目录，并按最新在前排序。
+	loaded := newRecentStore(defaultRecentPath()).load()
+	if len(loaded) != 1 || loaded[0] != path {
+		t.Fatalf("persisted recents = %v (config dir %s)", loaded, cfg)
+	}
+
+	// NewApp 同样入列（再开一个文件，最新在前）。
+	other := writeSampleDoc(t, dir, "second.wishframe.json")
+	if _, err := NewApp(other); err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	loaded = newRecentStore(defaultRecentPath()).load()
+	if len(loaded) != 2 || loaded[0] != other {
+		t.Fatalf("recents after the second open = %v", loaded)
+	}
+
+	// 打不开的路径不留下痕迹（列表里只有之前成功打开的两个）。
+	missing := filepath.Join(dir, "missing.wfp")
+	broken := NewAppWithLoad(missing)
+	for _, p := range broken.RecentFiles() {
+		if p == missing {
+			t.Fatalf("a failed open added %q to the recents", missing)
+		}
+	}
+	if got := broken.RecentFiles(); len(got) != 2 {
+		t.Fatalf("recents after a failed open = %v, want the two earlier files", got)
+	}
+}
