@@ -276,7 +276,7 @@ annotations.json      {annotations[]}
 
 - **联机模式（Live Bridge）**：`mygo` GUI 启动时自动在本地监听回环端口（`127.0.0.1` 或 Unix Socket / Windows Named Pipe），并在工作目录或用户运行时目录写入连接发现信息，智能体可实时读取并驱动当前打开的画布。
 - **无头模式（Headless CLI）**：当 GUI 未启动时，CLI 可直接对磁盘上的原型文件执行 `tree`、`inspect`、`patch` 等操作，适合纯终端自动化工作流。
-- **双入口适配**：底层统一为 JSON-RPC 2.0 协议，向上薄封装出 **CLI 命令（`wf` / `wishframe`）** 与 **MCP Server**（`wf mcp`，stdio 传输，十个工具与 §6.2/§6.3 方法一一对应：ping / summary / tree / inspect / diff / patch / save / annotations / check / snapshot），
+- **双入口适配**：底层统一为 JSON-RPC 2.0 协议，向上薄封装出 **CLI 命令（`wf` / `wishframe`）** 与 **MCP Server**（`wf mcp`，stdio 传输，**11** 个工具与 §6.2/§6.3 方法一一对应：ping / summary / tree / inspect / diff / patch / save / annotations / check / snapshot / **schema**），
   兼容任意终端 Coding Agent 与 MCP 客户端。两个入口共用同一份 `bridge.Handler`，语义不会漂移。
 
 ### 6.2 核心读取原语（Context-Efficient Read）
@@ -286,7 +286,7 @@ annotations.json      {annotations[]}
 | 指令 / 方法 | 作用 | 返回要点 |
 | :--- | :--- | :--- |
 | `doc.summary` | 获取文档全局概览 | `revision`、页面清单、视口大小、外部 `design_refs`、未解决批注数 |
-| `page.tree` | 导出页面精简语义树 | 节点 `id`、`name`、`kind`、层级嵌套、`rect`（页面绝对坐标）与 `abs_rect`（求解后）、**自动派生的相对方位标签**（如 `top-left`、`center-left`、`bottom-bar`）、批注计数；CLI 侧支持 `--depth` / `--kind` 过滤 |
+| `page.tree` | 导出页面精简语义树 | 节点 `id`、`name`、`kind`、层级嵌套、`rect`（页面绝对坐标）与 `abs_rect`（求解后）、**自动派生的相对方位标签**（如 `top-left`、`center-left`、`bottom-bar`）、批注计数；`--depth` / `--kind` 过滤（MCP 的 `wishframe_tree` 同样支持，共用 `bridge.TrimTreeDepth` / `FilterTreeKind`） |
 | `node.inspect` | 检查单个部件详情 | 支持按 `name` 或 `id` 查询；返回完整 `rect`、计算后布局盒、父子关系、`props`、`states` 与全部关联批注 |
 | `doc.diff` | 读取增量变更（高频） | 传入 `since_revision`，返回自上次读取以来人类的移动、缩放、重命名、增删节点与批注更新 |
 | `page.snapshot` | 按需导出线框快照 | 纯 Go 渲染的自包含 SVG（`wf snapshot` 与 MCP `wishframe_snapshot` 共用），返回 SVG 文本与宽高元数据 |
@@ -301,6 +301,18 @@ annotations.json      {annotations[]}
 因此 `wf check`、`wf patch --check`、`wishframe_check` 共用 `bridge.CheckResult`
 归一化，不按自己的参数去猜服务端回了哪种形状（否则多页文档会解出一份
 `issues:null` 的空报告，问题与退出码一起被藏起来）。
+
+### 6.2.1 自描述（`wf schema` / `wishframe_schema`）
+
+自描述文档由 `internal/bridge/schema.go` 的 `bridge.BuildSchema()` 唯一提供：
+CLI 与 MCP 都只是薄壳，因此两者输出逐字节同源（护栏测试直接比对两边的 JSON）。
+内容涵盖 21 种 kind 的 props（键 / 类型 / 枚举）、20 个内置图标名、`layout` 的完整字段与
+示例、`annotation.target` 的对象规则与一条可提交的 `add_annotation` 示例、`rect` /
+`abs_rect` / `computed_rect` 的输出时机、`placement` 的锚点与偏移方向约定，以及 15 个
+事务原语各自的字段形状。
+
+它放在 `bridge` 而不是 `cli`，是为了让 `internal/mcp` 与 `internal/cli` 共用同一份
+元数据而互不依赖（两者都依赖 `bridge`，不会成环），同时这一层不碰 `mygo`。
 
 ### 6.3 核心写入原语（Transactional Write）
 
@@ -354,7 +366,7 @@ annotations.json      {annotations[]}
 | M0：文档内核与命令总线 ✅ | 定义 Go 数据结构、语义树操作、Command Bus、Undo 栈、Diff 引擎与 Storage 抽象 | 纯 Go 单元测试覆盖所有原子操作、回滚与 diff 准确性，通过 `go test -race ./...` |
 | M1：`mygo` 线框画布 MVP ✅ | 三栏工作区、基础控件渲染、拖拽/缩放/吸附、部件命名、批注钉、JSON 本地读写 | 人类可在 2 分钟内独立画出一套带命名与批注的桌面端线框图并保存重开 |
 | M2：DevTools 协议与 CLI ✅ | 本地 Bridge、CLI（`summary / tree / inspect / diff / patch`）、GUI 实时热更新与变更高亮 | 终端 Agent 可读取人类画布并实时回写节点，人类在 GUI 按 `Ctrl+Z` 可撤回 Agent 修改 |
-| M3：状态机、布局与生态完善 | 动态面板 States、Row/Column/Grid 自动布局、MCP Server 封装、ZIP/JSON 双存储定案 | ✅ 已完成：状态解析与布局求解在 `internal/document`，GUI 可切换状态与布局，`wf mcp` 提供七个 MCP 工具，`*.wishframe` 归档与 `wf pack/unpack` 落地 |
+| M3：状态机、布局与生态完善 | 动态面板 States、Row/Column/Grid 自动布局、MCP Server 封装、ZIP/JSON 双存储定案 | ✅ 已完成：状态解析与布局求解在 `internal/document`，GUI 可切换状态与布局，`wf mcp` 提供 MCP 工具集（现已 11 个），`*.wishframe` 归档与 `wf pack/unpack` 落地 |
 
 ## 9. 待决事项（Open Questions）
 

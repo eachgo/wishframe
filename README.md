@@ -177,10 +177,20 @@ Claude Desktop、Cursor 等客户端（stdio 传输，stdout 只有协议帧，�
 }
 ```
 
-十个工具：`wishframe_ping`、`wishframe_summary`、`wishframe_tree`、`wishframe_inspect`、
+11 个工具：`wishframe_ping`、`wishframe_summary`、`wishframe_tree`、`wishframe_inspect`、
 `wishframe_diff`、`wishframe_patch`、`wishframe_save`、`wishframe_annotations`、
-`wishframe_check`、`wishframe_snapshot`，参数与下表一一对应。
+`wishframe_check`、`wishframe_snapshot`、`wishframe_schema`，参数与下表一一对应。
 事务被回滚时工具返回 `isError: true` 与原因，会话不会中断。
+
+三个参数值得单独说：
+
+- `wishframe_schema`：与 `wf schema` **逐字节同源**（共建 `bridge.BuildSchema()`），
+  一次调用拿全 21 种 kind 与 props、20 个内置图标名、layout 字段与示例、批注 target 规则、
+  `table` 的 `|` 分列说明与全部 ops 形状。不要在 MCP 里猜字段。
+- `wishframe_patch` 的 `dry_run`（只在文档副本上试跑，不落盘、不自动保存）、
+  `check`（把受影响页面的体检一并返回）、`page_id`（op 省略 page_id 时的默认值）。
+- `wishframe_tree` 的 `depth`（`0` 只给根，`1` 根加直接子节点）与 `kind`（按类型过滤，
+  通往命中后代的路径保留），语义与 `wf tree --depth/--kind` 完全一致（共用 `bridge` 的实现）。
 
 ### 推荐闭环（盲测智能体照此走即可自检）
 
@@ -233,9 +243,9 @@ M4.1 清掉了 P0 数据安全项（未保存确认、NaN/Inf、保存竞态、�
 | [`internal/command`](internal/command) | 统一命令总线、原子事务、共享撤销栈 |
 | [`internal/storage`](internal/storage) | `Store` 抽象、原子 JSON 单文件存储与 ZIP 多层级归档（`OpenStore` 按扩展名选择） |
 | [`internal/gui`](internal/gui) | 画布几何与吸附、视图状态机、线框渲染、三栏工作区 |
-| [`internal/bridge`](internal/bridge) | JSON-RPC 2.0 协议、方法分发、本地服务、发现文件、客户端 |
+| [`internal/bridge`](internal/bridge) | JSON-RPC 2.0 协议、方法分发、本地服务、发现文件、客户端、自描述 schema |
 | [`internal/cli`](internal/cli) | `wf` 命令实现：模式路由、Live / Headless 传输、pack/unpack、紧凑 JSON 输出 |
-| [`internal/mcp`](internal/mcp) | stdio MCP Server：七个强类型工具、isError 语义、零 mygo 依赖 |
+| [`internal/mcp`](internal/mcp) | stdio MCP Server：11 个强类型工具、isError 语义、零 mygo 依赖 |
 | [`cmd/wishframe`](cmd/wishframe) | GUI 入口（同时开启 Bridge） |
 | [`cmd/wf`](cmd/wf) | CLI 入口（不依赖 mygo，单独几 MB 的轻量二进制） |
 
@@ -263,7 +273,7 @@ Wishframe/
 │   ├── command/              统一命令总线、原子事务、共享撤销栈
 │   ├── storage/              Store 抽象、原子 JSON 单文件与 ZIP 多层级归档
 │   ├── bridge/               JSON-RPC 2.0 协议、分发、本地服务、发现文件、客户端
-│   ├── mcp/                  stdio MCP Server（十个工具）
+│   ├── mcp/                  stdio MCP Server（11 个工具）
 │   ├── cli/                  wf 命令：模式路由、Live / Headless 传输、JSON 输出
 │   └── gui/                  画布几何与吸附、视图状态机、线框渲染、三栏工作区
 ├── scratch/                  本地试验产物（只有 README 进版本库，其余忽略）

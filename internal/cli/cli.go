@@ -447,32 +447,13 @@ func (a *app) runTree(sess *session) error {
 }
 
 // trimTreeDepth 把树截到 depth 层（0 只留根）。
+// trimTreeDepth / filterTreeKind 现在是 bridge 的公共实现（MCP 共用同一套语义）。
 func trimTreeDepth(n document.TreeNode, depth int) document.TreeNode {
-	if depth <= 0 {
-		n.Children = nil
-		return n
-	}
-	for i := range n.Children {
-		n.Children[i] = trimTreeDepth(n.Children[i], depth-1)
-	}
-	return n
+	return bridge.TrimTreeDepth(n, depth)
 }
 
-// filterTreeKind 只保留指定 kind 的节点：命中节点的整棵子树照常展开，
-// 未命中的节点只作为通往命中后代的路径保留（自身不带兄弟）。
 func filterTreeKind(n document.TreeNode, kind document.NodeKind) document.TreeNode {
-	if n.Kind == kind {
-		return n
-	}
-	kept := make([]document.TreeNode, 0, len(n.Children))
-	for _, c := range n.Children {
-		f := filterTreeKind(c, kind)
-		if f.Kind == kind || len(f.Children) > 0 {
-			kept = append(kept, f)
-		}
-	}
-	n.Children = kept
-	return n
+	return bridge.FilterTreeKind(n, kind)
 }
 
 // runAnnotations 列出批注（可按页面 / 分类 / 状态过滤）。

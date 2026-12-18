@@ -79,6 +79,10 @@
   （会话继续、模型可读），只有 JSON-RPC 层面的错误才用 error 帧。
 - 新增工具要同时写 JSON Schema、`ToolNames`、以及 mcp_test 里的成功与失败用例；
   工具名统一 `wishframe_` 前缀，必须一一对应 `bridge` 的既有方法，不要在 MCP 里发明新语义。
+- **唯一的例外是 `wishframe_schema`**：它是元数据不是状态，对应离线的 `wf schema`
+  而不是某个 RPC 方法。自描述文档只有 `bridge.BuildSchema()` 一份实现，
+  MCP 与 CLI 都是薄壳——新增 kind / prop / op 时只改 `document` / `command` 的元数据，
+  两个入口会自动同步（有测试比对两边输出）。
 - 与 CLI 一样**严禁 import mygo**。
 
 ## 里程碑纪律

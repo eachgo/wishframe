@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -922,4 +923,309 @@ func TestToolCheckShapes(t *testing.T) {
 	if report.PageID != "p_main" || report.Issues == nil || report.Counts == nil {
 		t.Fatalf("single report = %+v", report)
 	}
+}
+
+// ── 0.4.0 盲测前补齐：schema / patch 的可选参数 / tree 过滤 ──────────────────
+
+// TestToolSchemaMatchesCLI wishframe_schema 与 wf schema 必须逐字节同源，
+// 否则"MCP 说能写"和"CLI 说能写"迟早会漂移（第 1 项）。
+func TestToolSchemaMatchesCLI(t *testing.T) {
+	backend := newTestBackend(t, t.TempDir())
+	h := newHarness(t, Config{Caller: handlerCaller{h: bridge.NewHandler(backend)}})
+
+	if !contains(ToolNames, ToolSchema) {
+		t.Fatalf("ToolNames lacks %q: %v", ToolSchema, ToolNames)
+	}
+	res := h.callTool(1, ToolSchema, nil)
+	if res.IsError {
+		t.Fatalf("schema = %s", res.text(t))
+	}
+	body := res.text(t)
+
+	// 与 CLI 的 BuildSchema() 编码结果一致。
+	want, err := bridge.MarshalSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got, expected map[string]any
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatalf("schema is not JSON: %v", err)
+	}
+	if err := json.Unmarshal(want, &expected); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, expected) {
+		t.Fatal("wishframe_schema and wf schema disagree")
+	}
+
+	// 盲测报告点名的四项必须在内。
+	if kinds, _ := got["kinds"].([]any); len(kinds) != 21 {
+		t.Fatalf("kinds = %d, want 21", len(kinds))
+	}
+	if icons, _ := got["icons"].([]any); len(icons) < 20 {
+		t.Fatalf("icons = %d, want at least 20", len(icons))
+	}
+	layout, _ := got["layout"].(map[string]any)
+	if layout == nil || len(layout["fields"].([]any)) < 7 || len(layout["examples"].([]any)) < 2 {
+		t.Fatalf("layout section incomplete: %v", layout)
+	}
+	if rule, _ := got["annotation_target_rule"].(string); !strings.Contains(rule, "node_id") {
+		t.Fatalf("annotation target rule = %q", rule)
+	}
+	if example, _ := got["add_annotation_example"].(string); example == "" {
+		t.Fatal("add_annotation_example missing")
+	}
+	// table 的 "|" 分列说明在内。
+	found := false
+	for _, k := range got["kinds"].([]any) {
+		m := k.(map[string]any)
+		if m["kind"] == "table" {
+			sem, _ := m["items_semantics"].(string)
+			found = strings.Contains(sem, "|")
+		}
+	}
+	if !found {
+		t.Fatal("table items_semantics does not mention the | separator")
+	}
+	// ops 示例齐全。
+	if ops, _ := got["ops"].([]any); len(ops) < 15 {
+		t.Fatalf("ops = %d, want all 15", len(ops))
+	}
+}
+
+// TestToolPatchDryRun dry_run 不落盘、不产生修订，并返回预检事件（第 2 项）。
+func TestToolPatchDryRun(t *testing.T) {
+	dir := t.TempDir()
+	backend := newTestBackend(t, dir)
+	h := newHarness(t, Config{
+		Caller:   handlerCaller{h: bridge.NewHandler(backend)},
+		Autosave: func(ctx context.Context) error { return backend.Save("") },
+	})
+
+	before := backend.Bus().Revision()
+	ops := []map[string]any{{
+		"type": "rename", "page_id": "p_main", "node_id": "n_tree", "name": "sidebar_v2",
+	}}
+	res := h.callTool(1, ToolPatch, map[string]any{
+		"summary": "rename", "ops": ops, "dry_run": true,
+	})
+	if res.IsError {
+		t.Fatalf("dry run = %s", res.text(t))
+	}
+	var preview bridge.PreviewResult
+	if err := json.Unmarshal([]byte(res.text(t)), &preview); err != nil {
+		t.Fatal(err)
+	}
+	if !preview.Valid {
+		t.Fatalf("preview rejected a valid batch: %+v", preview)
+	}
+	// 文档没变、也没有自动写盘。
+	if got := backend.Bus().Revision(); got != before {
+		t.Fatalf("dry run bumped the revision %d → %d", before, got)
+	}
+	if backend.saved != 0 {
+		t.Fatalf("dry run triggered %d saves", backend.saved)
+	}
+	if node, ok := backend.Bus().Document().FindNodeByID("p_main", "n_tree"); !ok || node.Name == "sidebar_v2" {
+		t.Fatal("dry run changed the document")
+	}
+}
+
+// TestToolPatchDryRunInvalid dry_run 遇到会被拒绝的批次：valid=false + 原因。
+func TestToolPatchDryRunInvalid(t *testing.T) {
+	backend := newTestBackend(t, t.TempDir())
+	h := newHarness(t, Config{Caller: handlerCaller{h: bridge.NewHandler(backend)}})
+
+	ops := []map[string]any{{
+		"type": "move_resize", "page_id": "p_main", "node_id": "n_tree",
+		"rect": map[string]any{"x": 0, "y": 0, "w": -5, "h": 10},
+	}}
+	res := h.callTool(1, ToolPatch, map[string]any{
+		"summary": "bad size", "ops": ops, "dry_run": true,
+	})
+	if res.IsError {
+		t.Fatalf("dry run of an invalid batch should still return a result: %s", res.text(t))
+	}
+	var preview bridge.PreviewResult
+	if err := json.Unmarshal([]byte(res.text(t)), &preview); err != nil {
+		t.Fatal(err)
+	}
+	if preview.Valid {
+		t.Fatal("an invalid batch was previewed as valid")
+	}
+	if preview.Error == "" {
+		t.Fatal("an invalid preview carries no reason")
+	}
+}
+
+// TestToolPatchCheck check 把体检结果附在 patch 结果里（第 2 项）。
+func TestToolPatchCheck(t *testing.T) {
+	backend := newTestBackend(t, t.TempDir())
+	h := newHarness(t, Config{
+		Caller:   handlerCaller{h: bridge.NewHandler(backend)},
+		Autosave: func(ctx context.Context) error { return nil },
+	})
+
+	// 造一个越界节点：体检必然报出来。
+	ops := []map[string]any{{
+		"type": "add_node", "page_id": "p_main",
+		"node": map[string]any{
+			"id": "n_far", "name": "far_away", "kind": "text",
+			"rect":  map[string]any{"x": 1800, "y": 1200, "w": 80, "h": 20},
+			"props": map[string]any{"text": "off canvas"},
+		},
+	}}
+	res := h.callTool(1, ToolPatch, map[string]any{
+		"summary": "add far", "ops": ops, "check": true,
+	})
+	if res.IsError {
+		t.Fatalf("patch with check = %s", res.text(t))
+	}
+	var out struct {
+		Revision int64             `json:"revision"`
+		Check    document.CheckSet `json:"check"`
+	}
+	if err := json.Unmarshal([]byte(res.text(t)), &out); err != nil {
+		t.Fatalf("result is not JSON: %v (%s)", err, res.text(t))
+	}
+	if out.Revision == 0 {
+		t.Fatalf("the event is missing from the result: %s", res.text(t))
+	}
+	if len(out.Check.Pages) == 0 {
+		t.Fatalf("no check report attached: %s", res.text(t))
+	}
+	found := false
+	for _, p := range out.Check.Pages {
+		if p.Counts[document.IssueOutOfViewport] > 0 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the off-canvas node was not reported: %+v", out.Check.Pages)
+	}
+}
+
+// TestToolPatchTopLevelPageID 顶层 page_id 作为省略时的默认值（第 2 项）。
+func TestToolPatchTopLevelPageID(t *testing.T) {
+	backend := newTestBackend(t, t.TempDir())
+	h := newHarness(t, Config{Caller: handlerCaller{h: bridge.NewHandler(backend)}})
+
+	// 加第二页，然后只在顶层指定它。
+	res := h.callTool(1, ToolPatch, map[string]any{
+		"summary": "add page",
+		"ops": []map[string]any{{
+			"type": "add_page",
+			"page": map[string]any{"name": "settings", "viewport": map[string]any{"w": 480, "h": 320}},
+		}},
+	})
+	if res.IsError {
+		t.Fatalf("add page = %s", res.text(t))
+	}
+
+	// op 不带 page_id：应当继承顶层 page_id 落到第二页。
+	ops := []map[string]any{{
+		"type": "add_node",
+		"node": map[string]any{
+			"id": "n_dlg", "name": "dialog_root_child", "kind": "button",
+			"rect": map[string]any{"x": 20, "y": 20, "w": 100, "h": 32},
+		},
+	}}
+	res = h.callTool(2, ToolPatch, map[string]any{
+		"summary": "child on the new page", "ops": ops, "page_id": "settings",
+	})
+	if res.IsError {
+		t.Fatalf("patch with top-level page_id = %s", res.text(t))
+	}
+	doc := backend.Bus().Document()
+	page, ok := doc.FindPage("settings")
+	if !ok {
+		t.Fatal("the second page is gone")
+	}
+	if _, found := page.FindNode("n_dlg"); !found {
+		t.Fatalf("the node did not land on the defaulted page: %+v", page.Root)
+	}
+	// 第一页不受影响。
+	if main, _ := doc.FindPage("p_main"); main != nil {
+		if _, found := main.FindNode("n_dlg"); found {
+			t.Fatal("the node also landed on the first page")
+		}
+	}
+}
+
+// TestToolTreeDepthAndKind depth / kind 过滤与 wf tree 语义一致（第 3 项）。
+func TestToolTreeDepthAndKind(t *testing.T) {
+	backend := newTestBackend(t, t.TempDir())
+	h := newHarness(t, Config{Caller: handlerCaller{h: bridge.NewHandler(backend)}})
+
+	// 完整树：n_root → (n_tb toolbar, n_tree tree)。
+	res := h.callTool(1, ToolTree, map[string]any{"page": "main_window"})
+	var full document.TreeNode
+	if err := json.Unmarshal([]byte(res.text(t)), &full); err != nil {
+		t.Fatal(err)
+	}
+	if len(full.Children) != 2 {
+		t.Fatalf("fixture tree = %+v", full)
+	}
+
+	// depth=1：根 + 直接子节点，孙子被裁掉。
+	res = h.callTool(2, ToolTree, map[string]any{"page": "main_window", "depth": 1})
+	var shallow document.TreeNode
+	if err := json.Unmarshal([]byte(res.text(t)), &shallow); err != nil {
+		t.Fatal(err)
+	}
+	if len(shallow.Children) != 2 {
+		t.Fatalf("depth=1 kept %d children", len(shallow.Children))
+	}
+	for _, c := range shallow.Children {
+		if len(c.Children) != 0 {
+			t.Fatalf("depth=1 kept grandchildren: %+v", c)
+		}
+	}
+
+	// depth=0：只有根。
+	res = h.callTool(3, ToolTree, map[string]any{"page": "main_window", "depth": 0})
+	var rootOnly document.TreeNode
+	if err := json.Unmarshal([]byte(res.text(t)), &rootOnly); err != nil {
+		t.Fatal(err)
+	}
+	if len(rootOnly.Children) != 0 {
+		t.Fatalf("depth=0 kept %d children", len(rootOnly.Children))
+	}
+
+	// kind=toolbar：只剩工具条，路径节点保留但只带命中后代。
+	res = h.callTool(4, ToolTree, map[string]any{"page": "main_window", "kind": "toolbar"})
+	var onlyToolbar document.TreeNode
+	if err := json.Unmarshal([]byte(res.text(t)), &onlyToolbar); err != nil {
+		t.Fatal(err)
+	}
+	if onlyToolbar.Kind != document.KindContainer {
+		t.Fatalf("filtering dropped the root: %+v", onlyToolbar)
+	}
+	if len(onlyToolbar.Children) != 1 || onlyToolbar.Children[0].Kind != document.KindToolbar {
+		t.Fatalf("kind filter = %+v", onlyToolbar.Children)
+	}
+
+	// 未知 kind：参数错误。
+	res = h.callTool(5, ToolTree, map[string]any{"page": "main_window", "kind": "chart"})
+	if !res.IsError {
+		t.Fatal("an unknown kind was accepted")
+	}
+	if text := res.text(t); !strings.Contains(text, "unknown kind") {
+		t.Fatalf("error = %q", text)
+	}
+	// 负 depth：参数错误。
+	res = h.callTool(6, ToolTree, map[string]any{"page": "main_window", "depth": -1})
+	if !res.IsError {
+		t.Fatal("a negative depth was accepted")
+	}
+}
+
+// contains 报告切片里是否含 want。
+func contains(list []string, want string) bool {
+	for _, v := range list {
+		if v == want {
+			return true
+		}
+	}
+	return false
 }

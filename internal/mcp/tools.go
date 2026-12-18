@@ -34,12 +34,13 @@ const (
 	ToolAnnotations = "wishframe_annotations"
 	ToolCheck       = "wishframe_check"
 	ToolSnapshot    = "wishframe_snapshot"
+	ToolSchema      = "wishframe_schema"
 )
 
 // ToolNames 按定义顺序列出全部工具名。
 var ToolNames = []string{
 	ToolPing, ToolSummary, ToolTree, ToolInspect, ToolDiff, ToolPatch, ToolSave,
-	ToolAnnotations, ToolCheck, ToolSnapshot,
+	ToolAnnotations, ToolCheck, ToolSnapshot, ToolSchema,
 }
 
 // 空对象的 JSON Schema（ping / summary 不需要参数）。
@@ -74,6 +75,15 @@ func (s *Server) defineTools() []Tool {
 					"page": {
 						"type": "string",
 						"description": "Page id or name. Defaults to the first page."
+					},
+					"depth": {
+						"type": "integer",
+						"description": "Keep only this many levels below the root: 0 returns the root alone, 1 the root and its direct children. Omit for the whole tree.",
+						"minimum": 0
+					},
+					"kind": {
+						"type": "string",
+						"description": "Keep only nodes of this kind (container, card, button, table ...). Paths to matching descendants are kept so the tree stays navigable."
 					}
 				},
 				"additionalProperties": false
@@ -126,15 +136,29 @@ func (s *Server) defineTools() []Tool {
 				"transaction: nodes (add_node, move_resize, rename, update_props, reparent, " +
 				"delete_node), dynamic states (set_state), annotations, and document lifecycle " +
 				"(update_document, add_page, rename_page, delete_page, set_viewport, " +
-				"update_layout). The whole batch either lands or rolls back. Run wf schema (or " +
-				"read the schema below) for every field; add_node ids may be omitted and are " +
-				"generated as n_XXXX.",
+				"update_layout). The whole batch either lands or rolls back. Call " +
+				"wishframe_schema for every field and every op shape; add_node ids may be " +
+				"omitted and are generated as n_XXXX. Set dry_run to preview the batch " +
+				"without touching the document, and check to attach a geometry report for " +
+				"the affected pages.",
 			InputSchema: json.RawMessage(`{
 				"type": "object",
 				"properties": {
 					"summary": {
 						"type": "string",
 						"description": "One line shown in the GUI undo history."
+					},
+					"page_id": {
+						"type": "string",
+						"description": "Default page for ops that omit their own page_id."
+					},
+					"dry_run": {
+						"type": "boolean",
+						"description": "Preview only: run the batch on a copy, write nothing and skip autosave. The result reports valid plus the event the batch would produce."
+					},
+					"check": {
+						"type": "boolean",
+						"description": "After applying (or previewing) the batch, check the affected pages and return the geometry report."
 					},
 					"ops": {
 						"type": "array",
@@ -243,6 +267,16 @@ func (s *Server) defineTools() []Tool {
 			}`),
 			Call: s.toolSnapshot,
 		},
+		{
+			Name: ToolSchema,
+			Description: "Read the complete writing reference in one call: all 21 node kinds " +
+				"with their prop keys, types and enums, the 20 built-in icon names, the layout " +
+				"fields and examples, the annotation target rule, the table cell separator, " +
+				"coordinate-space conventions, and every transaction op with its field shape. " +
+				"Call this before your first patch instead of guessing.",
+			InputSchema: json.RawMessage(emptySchema),
+			Call:        s.toolSchema,
+		},
 	}
 }
 
@@ -266,14 +300,30 @@ func (s *Server) toolSummary(ctx context.Context, _ json.RawMessage) (any, error
 
 func (s *Server) toolTree(ctx context.Context, raw json.RawMessage) (any, error) {
 	var args struct {
-		Page string `json:"page"`
+		Page  string `json:"page"`
+		Depth *int   `json:"depth"`
+		Kind  string `json:"kind"`
 	}
 	if err := decodeArgs(raw, &args); err != nil {
 		return nil, err
 	}
+	kind := strings.TrimSpace(args.Kind)
+	if kind != "" && !document.NodeKind(kind).Valid() {
+		return nil, fmt.Errorf("tree: unknown kind %q", kind)
+	}
 	var out document.TreeNode
 	if err := s.caller.Call(ctx, bridge.MethodTree, bridge.TreeParams{Page: args.Page}, &out); err != nil {
 		return nil, err
+	}
+	// 过滤与 wf tree 共用 bridge 的实现，语义只有一份。
+	if kind != "" {
+		out = bridge.FilterTreeKind(out, document.NodeKind(kind))
+	}
+	if args.Depth != nil {
+		if *args.Depth < 0 {
+			return nil, fmt.Errorf("tree: depth must be >= 0")
+		}
+		out = bridge.TrimTreeDepth(out, *args.Depth)
 	}
 	return out, nil
 }
@@ -317,8 +367,11 @@ func (s *Server) toolDiff(ctx context.Context, raw json.RawMessage) (any, error)
 
 func (s *Server) toolPatch(ctx context.Context, raw json.RawMessage) (any, error) {
 	var args struct {
-		Summary string       `json:"summary"`
-		Ops     []command.Op `json:"ops"`
+		Summary   string       `json:"summary"`
+		Ops       []command.Op `json:"ops"`
+		PageID    string       `json:"page_id"`
+		DryRun    bool         `json:"dry_run"`
+		WithCheck bool         `json:"check"`
 	}
 	if err := decodeArgs(raw, &args); err != nil {
 		return nil, err
@@ -329,6 +382,28 @@ func (s *Server) toolPatch(ctx context.Context, raw json.RawMessage) (any, error
 	if len(args.Ops) == 0 {
 		return nil, fmt.Errorf("patch requires at least one op")
 	}
+	// 顶层 page_id：没有写 page_id 的 op 继承它（与 wf patch 的顶层默认一致）。
+	defaultPage := strings.TrimSpace(args.PageID)
+	if defaultPage != "" {
+		for i := range args.Ops {
+			if args.Ops[i].PageID == "" {
+				args.Ops[i].PageID = defaultPage
+			}
+		}
+	}
+	ids := affectedPages(args.Ops, defaultPage)
+
+	// dry_run：在文档副本上跑一遍，不落盘、不触发自动保存、不进历史栈。
+	if args.DryRun {
+		var preview bridge.PreviewResult
+		if err := s.caller.Call(ctx, bridge.MethodPreview, bridge.PreviewParams{
+			Summary: args.Summary, Ops: args.Ops, Check: args.WithCheck,
+		}, &preview); err != nil {
+			return nil, err
+		}
+		return preview, nil
+	}
+
 	var out command.Event
 	if err := s.caller.Call(ctx, bridge.MethodApply, bridge.ApplyParams{
 		Summary: args.Summary,
@@ -342,7 +417,79 @@ func (s *Server) toolPatch(ctx context.Context, raw json.RawMessage) (any, error
 			return nil, fmt.Errorf("transaction applied (revision %d) but saving failed: %w", out.Revision, err)
 		}
 	}
-	return out, nil
+	if !args.WithCheck {
+		return out, nil
+	}
+	check, err := s.checkFor(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("transaction applied (revision %d) but the check failed: %w", out.Revision, err)
+	}
+	return patchResult{Event: out, Check: check}, nil
+}
+
+// patchResult 是带体检的 patch 结果：与 CLI 的 `wf patch --check` 同构。
+type patchResult struct {
+	Event command.Event     `json:"event"`
+	Check document.CheckSet `json:"check"`
+}
+
+// MarshalJSON 让事件字段与不带体检时保持一致（event 内联，check 附加）。
+func (r patchResult) MarshalJSON() ([]byte, error) {
+	payload := struct {
+		command.Event
+		Check document.CheckSet `json:"check"`
+	}{Event: r.Event, Check: r.Check}
+	return json.Marshal(payload)
+}
+
+// checkFor 对若干页面做体检并归一化成集合（单页也包成集合，形状稳定）。
+func (s *Server) checkFor(ctx context.Context, ids []string) (document.CheckSet, error) {
+	var raw json.RawMessage
+	if err := s.caller.Call(ctx, bridge.MethodCheck, bridge.CheckParams{
+		Pages: ids, All: len(ids) == 0,
+	}, &raw); err != nil {
+		return document.CheckSet{}, err
+	}
+	out, err := bridge.CheckResult(raw, false)
+	if err != nil {
+		return document.CheckSet{}, err
+	}
+	set, ok := out.(document.CheckSet)
+	if !ok {
+		return document.CheckSet{}, fmt.Errorf("expected a grouped check report")
+	}
+	return set, nil
+}
+
+// affectedPages 与 CLI 的 affectedPages 同一语义：op 的 page_id，以及
+// add_page 新建页面的名字（后续 op 可能已经用这个名字指代它）。
+func affectedPages(ops []command.Op, defaultPage string) []string {
+	ids := make([]string, 0, 4)
+	seen := make(map[string]struct{}, 4)
+	add := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return
+		}
+		if _, dup := seen[id]; dup {
+			return
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	add(defaultPage)
+	for _, op := range ops {
+		add(op.PageID)
+		if op.Type == command.OpAddPage && op.Page != nil {
+			add(op.Page.Name)
+		}
+	}
+	return ids
+}
+
+// toolSchema 返回完整的自描述文档：与 `wf schema` 逐字节同源。
+func (s *Server) toolSchema(_ context.Context, _ json.RawMessage) (any, error) {
+	return bridge.BuildSchema(), nil
 }
 
 func (s *Server) toolSave(ctx context.Context, raw json.RawMessage) (any, error) {

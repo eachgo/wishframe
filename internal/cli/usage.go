@@ -139,8 +139,23 @@ layout 语义、批注分类、placement 字段、全部事务原语与字段形
 
 用法: wf mcp
 
-把同一批原语包装成 MCP 工具（wishframe_ping / _summary / _tree / _inspect /
-_diff / _patch / _save），供 Claude Desktop 等客户端接入。stdout 只写协议帧。
+把同一批原语包装成 11 个 MCP 工具，供 Claude Desktop 等客户端接入；
+stdout 只写协议帧，日志一律走 stderr。
+
+  wishframe_ping         进程、修订号与当前文件
+  wishframe_summary      文档概览（页面、计数、未解决批注）
+  wishframe_tree         页面的语义树（可选 depth / kind 过滤）
+  wishframe_inspect      单个部件详情（id 或 name）
+  wishframe_diff         自某个修订号以来的变更
+  wishframe_patch        原子事务（可选 dry_run / check / 顶层 page_id）
+  wishframe_save         写盘（省略 path 则写回当前文件）
+  wishframe_annotations  批注列表（可按页/分类/状态过滤）
+  wishframe_check        几何与文本体检（单页或按页分组）
+  wishframe_snapshot     页面 SVG 线框快照
+  wishframe_schema       完整的写入自描述（与 wf schema 同源）
+
+wishframe_patch 的 dry_run 只在文档副本上试跑（不落盘、不自动保存），
+check 会把受影响页面的体检结果一并返回，page_id 作为未写 page_id 的 op 的默认值。
 `,
 }
 
