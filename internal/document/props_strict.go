@@ -76,5 +76,19 @@ func (p *NodeProps) PresentKeys() []string {
 	add(p.Value != 0, PropValue)
 	add(p.Min != 0, PropMin)
 	add(p.Max != 0, PropMax)
+	add(p.FontSize != "", PropFontSize)
+	add(p.FontWeight != "", PropFontWeight)
+	add(len(p.ColumnWidths) > 0, PropColumnWidths)
+	add(p.SelectedRow != nil, PropSelectedRow)
 	return out
+}
+
+// HasKey 报告某个属性键是否"写了值"（PresentKeys 的单个查询版本）。
+func (p *NodeProps) HasKey(key string) bool {
+	for _, k := range p.PresentKeys() {
+		if k == key {
+			return true
+		}
+	}
+	return false
 }

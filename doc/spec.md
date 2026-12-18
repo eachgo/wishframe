@@ -67,7 +67,7 @@
 | `rect` | object | 声明的几何 `{x, y, w, h}`。自由布局下它就是最终位置；自动布局/百分比定位下它是**计算的输入**（尺寸基数与兜底坐标） |
 | `layout` | object | 容器排布：`mode`（`free` / `row` / `column` / `grid`）+ `gap`（`float64` 像素）、`padding`（`float64` 像素，标量而非四边对象）、`columns`（`int`，仅 grid，0 = 自动）、`clip`（`bool`）、`align`（`start` / `center` / `end` / `stretch`）、`justify`（`start` / `center` / `end` / `space-between` / `space-evenly`） |
 | `placement` | object | 可选定位与尺寸策略，见 3.2.1；决定部件参与流式排布还是按父容器做百分比/锚点定位 |
-| `text` / `props` | object | 控件语义属性（按钮文案、输入框 placeholder、表格列头、当前激活 tab、`shape`、`arrange` 等） |
+| `text` / `props` | object | 控件语义属性（按钮文案、输入框 placeholder、表格列头、当前激活 tab、`shape`、`arrange`、字号字重、表格列宽与选中行等，见 3.2.2） |
 | `states` | array | 可选动态状态定义 `{name, text, visible[]}`。**`visible` 是白名单**：列出可见的直接子节点 ID，未列出的隐藏；空数组表示「不限制，全部可见」而不是全部隐藏。`text` 覆盖该节点文案，空串表示沿用 `props`。状态可读回：`doc.summary` 的页面、`page.tree` / `node.inspect` 的节点都会带 `states` 明细与 `active_state` |
 | `children` | array | 子节点列表 |
 
@@ -93,6 +93,34 @@
 
 求解器只产出 `节点 ID → Rect` 的计算结果，绝不回写 AST 的 `rect`；
 画布、命中检测、协议里的方位标签都读同一份结果，人机两侧因此看到的坐标一致。
+
+#### 3.2.2 文本视觉层级（`font_size` / `font_weight`）
+
+线框默认"13px 常规"能表达结构，但表达不了**层级**：KPI 数字、区块标题、说明文字
+在原型里长得一样，评审就看不出主次。v0.5 给 `text` / `card` / `modal` / `button` /
+`placeholder` 增加两个受控档位字段（都是可选，省略即保持 v0.4 的样子）：
+
+| 字段 | 取值 | 说明 |
+| :--- | :--- | :--- |
+| `font_size` | `xs` / `sm` / `md` / `lg` / `xl` | 字号档位：10 / 11 / **13（默认）** / 18 / 24 px |
+| `font_weight` | `normal` / `medium` / `bold` | 字重档位：400（默认）/ 500 / 700 |
+
+- 档位而非任意数值：原型阶段只需要"比别人大/一样大/更粗"，开放 px 会让
+  同一份文档里堆出十个字号，反而更难读。
+- 各处共用 `document.ResolvedFontSize` / `ResolvedFontWeight`：SVG 快照、GUI 画布、
+  体检的**行高与字宽估算**取的是同一个值，所以"画出来装不下"和"wf check 说装不下"
+  永远一致。
+- `card` / `modal` 的标题仍默认半粗（600），写 `font_weight` 才会改。
+
+**表格的列宽与行视觉**（同为 v0.5 新增，仅 `table`）：
+
+| 字段 | 取值 | 说明 |
+| :--- | :--- | :--- |
+| `column_widths` | `number[]` | 列宽**权重**：按比例分配表宽；省略、长度与 `columns` 不符、含非正数时退回等宽 |
+| `selected_row` | `int`（0 起） | 高亮的行下标；`-1` 或省略表示没有选中行（用指针表达，所以"选中第 0 行"能区分于"没有选中"） |
+
+渲染：奇数行画极淡斑马纹，选中行画强调色淡底并加粗文字；体检的逐格溢出检查
+按**实际列宽**计算（不是平均分）。
 
 ### 3.3 内置语义控件集（21 种）
 
@@ -287,6 +315,7 @@ annotations.json      {annotations[]}
 | :--- | :--- | :--- |
 | `doc.summary` | 获取文档全局概览 | `revision`、页面清单（含视口、每页 `states` 明细与 `active_state`）、外部 `design_refs`、未解决批注数 |
 | `page.tree` | 导出页面精简语义树 | 节点 `id`、`name`、`kind`、层级嵌套、`rect`（页面绝对坐标）与 `abs_rect`（求解后）、**自动派生的相对方位标签**（如 `top-left`、`center-left`、`bottom-bar`）、批注计数；`--depth` / `--kind` 过滤（MCP 的 `wishframe_tree` 同样支持，共用 `bridge.TrimTreeDepth` / `FilterTreeKind`） |
+| `page.tree` + `query` | **跨节点文本搜索** | 在 `name` / `label` / `text` / `placeholder` / `items` 里做大小写不敏感的子串匹配，返回 `{query, count, hits[]}`；每条命中带 `page_id` / `node_id` / `path`（从根到该节点的名字链）/ `field`（命中字段）/ `match` / `spatial_hint`。不传 `page` 搜全文档，传了只搜那一页；`items` 的每一项单独算一条命中（`wf tree --query`、MCP `wishframe_tree` 的 `query`） |
 | `node.inspect` | 检查单个部件详情 | 支持按 `name` 或 `id` 查询；返回完整 `rect`、计算后布局盒、父子关系、`props`、全部关联批注，以及节点 `states` 明细与 `active_state`。省略 `page` 时**遍历所有页面**：唯一命中直接返回，多页同名则返回列出候选页面的错误（不猜） |
 | `doc.diff` | 读取增量变更（高频） | 传入 `since_revision`，返回自上次读取以来人类的移动、缩放、重命名、增删节点与批注更新 |
 | `page.snapshot` | 按需导出线框快照 | 纯 Go 渲染的自包含 SVG（`wf snapshot` 与 MCP `wishframe_snapshot` 共用），返回 SVG 文本与宽高元数据 |
@@ -322,11 +351,14 @@ CLI 与 MCP 都只是薄壳，因此两者输出逐字节同源（护栏测试�
 - `move_resize`：调整部件几何位置或尺寸。
 - `rename`：修改部件语义名。
 - `update_props`：更新控件属性、布局参数或定位（`placement` / `clear_placement`）。
+  默认**整份替换** props（v0.4 行为，向下兼容）；`merge: true` 时只覆盖给出的非零字段，
+  其余保留——改一个 `font_size` 不会把 `items` / `columns` 清空。
 - `reparent`：调整部件在层级树中的归属与顺序。
 - `delete_node`：删除部件及其子树。
 - `set_state`：创建、切换或修改动态面板状态。
-- `add_annotation` / `resolve_annotation`：由智能体写入疑问/实现说明，或标记人类批注已落实。
-  省略 `author` 时默认记为 `agent`（与 `wf schema` 一致）。
+- `add_annotation` / `update_annotation` / `delete_annotation` / `resolve_annotation`：写入疑问/实现说明、
+  改正文与分类、删除、或标记已落实。省略 `author` 时默认记为 `agent`（与 `wf schema` 一致）；
+  `update_annotation` 只改给出的字段（`kind` / `body` / `status`），空正文会被拒绝。
 - `update_document`：替换文档元信息（`meta.title` / `description` / `design_refs`）。
 - `add_page`：新增页面（`id` / `name` / `viewport` / `root_kind` / `root_layout`），根容器铺满视口。
 - `rename_page` / `delete_page`：页面改名与删除（文档至少保留 1 页，页面级批注一并清理）。

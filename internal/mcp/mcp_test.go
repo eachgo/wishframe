@@ -1418,3 +1418,188 @@ func TestToolSchemaHasRenderAndCheckRules(t *testing.T) {
 		t.Fatalf("icons = %d, want 20", len(schema.Icons))
 	}
 }
+
+// TestToolsV05Additions v0.5 的四项能力在 MCP 上都能用：
+// 字号档位、表格列宽/选中行、批注编辑删除、tree 的 query 搜索。
+func TestToolsV05Additions(t *testing.T) {
+	dir := t.TempDir()
+	backend := newTestBackend(t, dir)
+	h := newHarness(t, Config{
+		Caller:   handlerCaller{h: bridge.NewHandler(backend)},
+		Autosave: func(ctx context.Context) error { return backend.Save("") },
+	})
+
+	// 1) 字号档位 + 表格列宽/选中行（一次事务里写进去）。
+	res := h.callTool(1, ToolPatch, map[string]any{
+		"summary": "visual",
+		"ops": []map[string]any{
+			{"type": "add_node", "page_id": "p_main", "node": map[string]any{
+				"name": "kpi", "kind": "text", "rect": map[string]any{"x": 20, "y": 20, "w": 300, "h": 60},
+				"props": map[string]any{"text": "42%", "font_size": "xl", "font_weight": "bold"},
+			}},
+			{"type": "add_node", "page_id": "p_main", "node": map[string]any{
+				"name": "orders", "kind": "table", "rect": map[string]any{"x": 20, "y": 100, "w": 600, "h": 220},
+				"props": map[string]any{
+					"columns": []any{"文件", "模型"}, "items": []any{"a.wav|sensevoice-small"},
+					"column_widths": []any{3, 1}, "selected_row": 0,
+				},
+			}},
+		},
+	})
+	if res.IsError {
+		t.Fatalf("patch visuals = %s", res.text(t))
+	}
+	// 读回确认两个新字段真的落地了。
+	res = h.callTool(2, ToolInspect, map[string]any{"target": "kpi", "page": "p_main"})
+	var ins bridge.InspectResult
+	if err := json.Unmarshal([]byte(res.text(t)), &ins); err != nil {
+		t.Fatal(err)
+	}
+	if ins.Node.Props.FontSize != "xl" || ins.Node.Props.FontWeight != "bold" {
+		t.Fatalf("font tier = %+v", ins.Node.Props)
+	}
+	kpiID := ins.NodeID
+	res = h.callTool(3, ToolInspect, map[string]any{"target": "orders", "page": "p_main"})
+	if err := json.Unmarshal([]byte(res.text(t)), &ins); err != nil {
+		t.Fatal(err)
+	}
+	if len(ins.Node.Props.ColumnWidths) != 2 || ins.Node.Props.SelectedRow == nil || *ins.Node.Props.SelectedRow != 0 {
+		t.Fatalf("table props = %+v", ins.Node.Props)
+	}
+	tableID := ins.NodeID
+
+	// 2) update_props merge：只改字重，文本与字号不丢。
+	res = h.callTool(4, ToolPatch, map[string]any{
+		"summary": "merge font",
+		"ops": []map[string]any{{
+			"type": "update_props", "page_id": "p_main", "node_id": kpiID, "merge": true,
+			"props": map[string]any{"font_weight": "medium"},
+		}},
+	})
+	if res.IsError {
+		t.Fatalf("merge = %s", res.text(t))
+	}
+	res = h.callTool(5, ToolInspect, map[string]any{"target": "kpi", "page": "p_main"})
+	if err := json.Unmarshal([]byte(res.text(t)), &ins); err != nil {
+		t.Fatal(err)
+	}
+	if ins.Node.Props.Text != "42%" || ins.Node.Props.FontSize != "xl" {
+		t.Fatalf("merge dropped untouched props: %+v", ins.Node.Props)
+	}
+	if ins.Node.Props.FontWeight != "medium" {
+		t.Fatalf("merge did not apply font_weight: %+v", ins.Node.Props)
+	}
+	// 表格的属性不能被误改（校验按 kind 生效）。
+	res = h.callTool(41, ToolPatch, map[string]any{
+		"summary": "bad merge",
+		"ops": []map[string]any{{
+			"type": "update_props", "page_id": "p_main", "node_id": tableID, "merge": true,
+			"props": map[string]any{"font_weight": "medium"},
+		}},
+	})
+	if !res.IsError {
+		t.Fatal("a table accepted font_weight; kind validation should reject it")
+	}
+
+	// 3) 批注编辑与删除。
+	res = h.callTool(6, ToolPatch, map[string]any{
+		"summary": "note",
+		"ops": []map[string]any{{
+			"type": "add_annotation",
+			"annotation": map[string]any{
+				"target": map[string]any{"node_id": "n_tree"},
+				"kind":   "question", "body": "几行？",
+			},
+		}},
+	})
+	if res.IsError {
+		t.Fatalf("annotate = %s", res.text(t))
+	}
+	res = h.callTool(7, ToolAnnotations, map[string]any{})
+	var anns bridge.AnnotationsResult
+	if err := json.Unmarshal([]byte(res.text(t)), &anns); err != nil {
+		t.Fatal(err)
+	}
+	// fixture 里本来就有一条人类批注，按正文找我们刚加的那条。
+	annID := ""
+	for _, a := range anns.Annotations {
+		if a.Body == "几行？" {
+			annID = a.ID
+		}
+	}
+	if annID == "" {
+		t.Fatalf("the new annotation is missing: %+v", anns.Annotations)
+	}
+	before := anns.Count
+
+	res = h.callTool(8, ToolPatch, map[string]any{
+		"summary": "edit note",
+		"ops": []map[string]any{{
+			"type": "update_annotation", "annotation_id": annID, "body": "要 3 行",
+		}},
+	})
+	if res.IsError {
+		t.Fatalf("update annotation = %s", res.text(t))
+	}
+	res = h.callTool(9, ToolAnnotations, map[string]any{})
+	if err := json.Unmarshal([]byte(res.text(t)), &anns); err != nil {
+		t.Fatal(err)
+	}
+	edited := ""
+	for _, a := range anns.Annotations {
+		if a.ID == annID {
+			edited = a.Body
+		}
+	}
+	if edited != "要 3 行" {
+		t.Fatalf("body = %q", edited)
+	}
+
+	res = h.callTool(10, ToolPatch, map[string]any{
+		"summary": "drop note",
+		"ops":     []map[string]any{{"type": "delete_annotation", "annotation_id": annID}},
+	})
+	if res.IsError {
+		t.Fatalf("delete annotation = %s", res.text(t))
+	}
+	res = h.callTool(11, ToolAnnotations, map[string]any{})
+	if err := json.Unmarshal([]byte(res.text(t)), &anns); err != nil {
+		t.Fatal(err)
+	}
+	if anns.Count != before-1 {
+		t.Fatalf("annotations = %d, want %d", anns.Count, before-1)
+	}
+	for _, a := range anns.Annotations {
+		if a.ID == annID {
+			t.Fatal("the annotation survived deletion")
+		}
+	}
+
+	// 4) tree 的 query 搜索（跨页 / 单页）。
+	res = h.callTool(12, ToolTree, map[string]any{"query": "42%"})
+	if res.IsError {
+		t.Fatalf("search = %s", res.text(t))
+	}
+	var found bridge.SearchResult
+	if err := json.Unmarshal([]byte(res.text(t)), &found); err != nil {
+		t.Fatal(err)
+	}
+	if found.Count != 1 || found.Hits[0].Field != "text" && found.Hits[0].Field != "name" {
+		t.Fatalf("search hits = %+v", found.Hits)
+	}
+	res = h.callTool(13, ToolTree, map[string]any{"query": "sensevoice", "page": "p_main"})
+	if err := json.Unmarshal([]byte(res.text(t)), &found); err != nil {
+		t.Fatal(err)
+	}
+	if found.Count != 1 || found.Hits[0].Field != "items" {
+		t.Fatalf("table cell search = %+v", found.Hits)
+	}
+	// 搜索模式下 depth/kind 不参与（返回的仍是命中列表）。
+	res = h.callTool(14, ToolTree, map[string]any{"query": "orders", "depth": 1})
+	if err := json.Unmarshal([]byte(res.text(t)), &found); err != nil {
+		t.Fatalf("search with depth should still return hits: %v (%s)", err, res.text(t))
+	}
+	if found.Count == 0 {
+		t.Fatalf("search with depth lost the hits: %+v", found)
+	}
+}

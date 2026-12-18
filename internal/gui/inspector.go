@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -218,7 +219,9 @@ func (a *App) smallFieldKey(label, errKey string, sig *ui.Signal[string], onSubm
 // propFields 渲染整个属性区：短字段两两并排，避免检查器被单行字段撑太长。
 func (a *App) propFields(n *document.Node, fields []string) {
 	// icon 与 arrange 成对（一个控件的手感都在这两行里）；checked/disabled 也是。
-	pairs := [][2]string{{propIcon, propArrange}, {propChecked, propDisabled}}
+	pairs := [][2]string{
+		{propIcon, propArrange}, {propChecked, propDisabled}, {propFontSize, propFontWeight},
+	}
 	paired := make(map[string]bool, len(pairs)*2)
 	for _, pair := range pairs {
 		if !containsField(fields, pair[0]) || !containsField(fields, pair[1]) {
@@ -261,8 +264,24 @@ func (a *App) propField(n *document.Node, field string) {
 		ui.Checkbox(a.propChecked, "checked").
 			OnChange(func() { a.commitPropBool(propChecked, a.propChecked.Peek()) })
 		return
-	case propRatio, propMin, propMax, propValue, propActiveIndex:
+	case propRatio, propMin, propMax, propValue, propActiveIndex, propSelectedRow:
 		a.numericPropField(field)
+		return
+	case propFontSize:
+		a.selectPropField(field, document.AllFontSizes, func(v string) string {
+			if v == "" {
+				return document.FontSizeMD + "（默认 13px）"
+			}
+			return fmt.Sprintf("%s（%gpx）", v, document.FontSizePx(v))
+		})
+		return
+	case propFontWeight:
+		a.selectPropField(field, document.AllFontWeights, func(v string) string {
+			if v == "" {
+				return document.FontWeightNormal + "（默认）"
+			}
+			return v
+		})
 		return
 	case propShape:
 		a.selectPropField(field, document.AllShapes, func(v string) string {
@@ -286,6 +305,8 @@ func (a *App) propField(n *document.Node, field string) {
 	switch field {
 	case propItems, propColumns:
 		label = field + "（逗号分隔）"
+	case propColumnWidths:
+		label = "列宽权重 column_widths（逗号分隔）"
 	case propDirection:
 		label = "direction (horizontal / vertical)"
 	}
@@ -372,6 +393,14 @@ func fieldLabel(field string) string {
 		return "最小值 min"
 	case propMax:
 		return "最大值 max"
+	case propFontSize:
+		return "字号 font_size"
+	case propFontWeight:
+		return "字重 font_weight"
+	case propColumnWidths:
+		return "列宽权重 column_widths（逗号分隔）"
+	case propSelectedRow:
+		return "选中行 selected_row（-1 = 无）"
 	}
 	return field
 }

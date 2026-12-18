@@ -454,12 +454,14 @@ func checkTextOverflow(n *Node, r Rect) []Issue {
 		if avail <= 0 {
 			return nil
 		}
-		lines := TextLines(text, 13, avail)
-		need := float64(lines) * 13 * 1.35
+		// 字号来自 font_size 档位（省略即 13px，与 v0.4 一致）。
+		size := ResolvedFontSize(n.Kind, props)
+		lines := TextLines(text, size, avail)
+		need := linesHeight(lines, size)
 		if need > r.H+0.5 {
 			add(SeverityWarning,
 				sprintf("文本「%s」需要 %d 行（约 %.0f px），容器只有 %.0f px", n.Name, lines, need, r.H),
-				sprintf("text=%q lines=%d need=%.0f height=%.0f", text, lines, need, r.H))
+				sprintf("text=%q size=%.0f lines=%d need=%.0f height=%.0f", text, size, lines, need, r.H))
 		}
 
 	case KindButton:
@@ -467,7 +469,8 @@ func checkTextOverflow(n *Node, r Rect) []Issue {
 		if props.Arrange == ArrangeIconOnly {
 			return out
 		}
-		single(firstNonEmptyStr(override, props.Label, n.Name), 12, 6, "按钮文案")
+		single(firstNonEmptyStr(override, props.Label, n.Name),
+			ResolvedFontSize(n.Kind, props), 6, "按钮文案")
 
 	case KindInput, KindSelect:
 		single(firstNonEmptyStr(override, props.Placeholder, props.Text, props.Label), 12, 8, "输入框文案")
@@ -478,12 +481,13 @@ func checkTextOverflow(n *Node, r Rect) []Issue {
 		if avail <= 0 {
 			return nil
 		}
-		lines := TextLines(text, 12, avail)
-		need := float64(lines) * 12 * 1.35
+		size := ResolvedFontSize(n.Kind, props)
+		lines := TextLines(text, size, avail)
+		need := linesHeight(lines, size)
 		if need > r.H-10+0.5 {
 			add(SeverityWarning,
 				sprintf("文本域「%s」需要 %d 行（约 %.0f px），容器只有 %.0f px", n.Name, lines, need, r.H-10),
-				sprintf("text=%q lines=%d need=%.0f height=%.0f", text, lines, need, r.H-10))
+				sprintf("text=%q size=%.0f lines=%d need=%.0f height=%.0f", text, size, lines, need, r.H-10))
 		}
 
 	case KindSegmented:
@@ -552,11 +556,13 @@ func checkTextOverflow(n *Node, r Rect) []Issue {
 		if len(cols) == 0 {
 			cols = []string{"Column A", "Column B", "Column C"}
 		}
-		colW := r.W / float64(len(cols))
-		for _, col := range cols {
-			if w := TextWidthPx(col, 11); w > colW-12+0.5 {
+		// 列宽按 column_widths 权重分配（省略时等宽），逐格检查用**这一列**的宽度。
+		widths := TableColumnWidths(r.W, len(cols), props.ColumnWidths)
+		for i, col := range cols {
+			avail := widths[i] - 12
+			if w := TextWidthPx(col, 11); w > avail+0.5 {
 				add(SeverityWarning, sprintf("表头「%s」在列宽下被裁剪", col),
-					sprintf("text=%q width=%.0f avail=%.0f", col, w, colW-12))
+					sprintf("col=%d text=%q width=%.0f avail=%.0f", i+1, col, w, avail))
 			}
 		}
 		// 数据行：高度不足时会被截掉行。
@@ -575,7 +581,7 @@ func checkTextOverflow(n *Node, r Rect) []Issue {
 				if cell == "" {
 					continue
 				}
-				avail := colW - 12
+				avail := widths[colIndex] - 12
 				if w := TextWidthPx(cell, 11); w > avail+0.5 {
 					add(SeverityWarning,
 						sprintf("表格「%s」第 %d 行第 %d 列（%s）的「%s」在列宽下被裁剪",

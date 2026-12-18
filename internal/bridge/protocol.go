@@ -132,6 +132,10 @@ func internalError(format string, args ...any) *RPCError {
 // TreeParams 是 page.tree 的参数；Page 省略时使用文档首页。
 type TreeParams struct {
 	Page string `json:"page,omitempty"`
+	// Query 非空时 page.tree 改为**搜索模式**：在 name / label / placeholder /
+	// items 里做大小写不敏感的子串匹配，返回 SearchResult 而不是TreeNode。
+	// Page 为空表示搜索整个文档。
+	Query string `json:"query,omitempty"`
 }
 
 // InspectParams 是 node.inspect 的参数。Target 可以是节点 ID 或语义名。

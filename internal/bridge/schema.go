@@ -66,6 +66,9 @@ type Schema struct {
 	// 画布长什么样、wf check 会不会报错，但单纯从 props 的字段表看不出来。
 	RenderRules []SchemaRule `json:"render_rules"`
 	CheckRules  []SchemaRule `json:"check_rules"`
+
+	// SearchRule 说明 page.tree / wishframe_tree 的 query 搜索语义。
+	SearchRule string `json:"search_rule"`
 }
 
 // SchemaRule 是一条带键的规则说明，便于智能体按 key 检索。
@@ -158,6 +161,10 @@ func BuildSchema() Schema {
 		Ops:         command.OpShapes(),
 		RenderRules: renderRules(),
 		CheckRules:  checkRules(),
+		SearchRule: "page.tree 传 query 时改为搜索模式：在 name / label / text / placeholder / items " +
+			"里做大小写不敏感的子串匹配，返回 {query, count, hits[]}；每条命中带 " +
+			"page_id / node_id / path（从根到该节点的名字链）/ field（命中的字段）/ match。" +
+			"不传 page 就在整个文档里搜，传了就只搜那一页；items 的每一项单独算一条命中。",
 	}
 }
 
@@ -180,6 +187,13 @@ func renderRules() []SchemaRule {
 		{Key: "state_visible", Rule: "state.visible 是**白名单**：列出了哪些直接子节点可见，" +
 			"没列出的隐藏；空数组表示不限制（全部可见），不是全部隐藏。" +
 			"state.text 覆盖该节点当前的文案（为空则沿用 props）。"},
+		{Key: "font_hierarchy", Rule: "props.font_size（xs=10 / sm=11 / md=13（默认）/ lg=18 / xl=24）" +
+			"与 props.font_weight（normal / medium / bold）控制文案的字号与字重，适用于 text / card / " +
+			"modal / button / placeholder；省略时保持 v0.4 的绘制（text 13px、按钮 12px、" +
+			"card 标题 11–12px），体检的行高与字宽估算用同一个档位。"},
+		{Key: "table_rows", Rule: "table 的 column_widths 是列宽**权重**（按比例分配表宽；省略或长度与 " +
+			"columns 不符时等宽）；selected_row 是 0 起的高亮行（-1 或省略 = 没有选中行）。" +
+			"奇数行画淡斑马纹，选中行画强调色淡底并加粗文字。"},
 		{Key: "container_name", Rule: "纯布局容器（container）有子节点时不画内部名字，" +
 			"空容器才画一个淡灰占位名；带标题带的控件（card/modal）照常画标题。"},
 	}

@@ -356,8 +356,8 @@ func TestOpResolveAnnotation(t *testing.T) {
 }
 
 func TestAllOpTypesAreImplemented(t *testing.T) {
-	if len(AllOpTypes) != 15 {
-		t.Fatalf("AllOpTypes has %d entries, want 15", len(AllOpTypes))
+	if len(AllOpTypes) != 17 {
+		t.Fatalf("AllOpTypes has %d entries, want 17", len(AllOpTypes))
 	}
 	for _, ot := range AllOpTypes {
 		if !ot.Valid() {

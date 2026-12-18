@@ -142,6 +142,18 @@ func (h *Handler) tree(raw json.RawMessage) (any, *RPCError) {
 		return nil, err
 	}
 	doc := h.backend.Bus().Document()
+	// 搜索模式：不返回树，而是跨节点/跨页的命中列表。
+	if q := strings.TrimSpace(p.Query); q != "" {
+		var ids []string
+		if strings.TrimSpace(p.Page) != "" {
+			page, rerr := resolvePage(doc, p.Page)
+			if rerr != nil {
+				return nil, rerr
+			}
+			ids = []string{page.ID}
+		}
+		return SearchNodes(doc, ids, q), nil
+	}
 	page, rerr := resolvePage(doc, p.Page)
 	if rerr != nil {
 		return nil, rerr

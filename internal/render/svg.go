@@ -27,8 +27,11 @@ const (
 	colFill      = "#ececf0"
 	colAccent    = "#2563eb"
 	colBadge     = "#2563eb"
-	colWarn      = "#b45309"
-	fontStack    = `"PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Helvetica Neue", Arial, sans-serif`
+	// 表格行的视觉区分：斑马纹用极淡的纸灰，选中行用淡蓝（与强调色同相）。
+	colRowStripe   = "#f7f7f9"
+	colRowSelected = "#e8eefb"
+	colWarn        = "#b45309"
+	fontStack      = `"PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Helvetica Neue", Arial, sans-serif`
 )
 
 // 与 GUI 线框一致的排版常量（画布坐标）。
@@ -281,7 +284,10 @@ func drawKind(b *strings.Builder, n *document.Node, r document.Rect) {
 		line(b, cx, cy+2, cx+4, cy-2, 1.4, colInkStrong)
 
 	case document.KindText:
-		wrapTextIn(b, firstNonEmpty(override, props.Text, props.Label, name), r.X, r.Y, r.W, r.H, 13, colText)
+		// 字号/字重来自 props.font_size / font_weight（省略即 13px 常规，与 v0.4 一致）。
+		wrapTextWeighted(b, firstNonEmpty(override, props.Text, props.Label, name),
+			r.X, r.Y, r.W, r.H,
+			document.ResolvedFontSize(n.Kind, props), document.ResolvedFontWeight(props), colText)
 
 	case document.KindToolbar:
 		fillRect(b, r, colFill, colInk, 1, 0)
@@ -408,7 +414,13 @@ func drawModal(b *strings.Builder, n *document.Node, props *document.NodeProps, 
 	fillRect(b, bar, colFill, "", 0, 0)
 	line(b, r.X, r.Y+barH, r.X+r.W, r.Y+barH, 1, colInkStrong)
 	title := firstNonEmpty(override, props.Label, name, "Dialog")
-	textIn(b, title, bar.X+10, bar.Y, bar.W-40, barH, 12, colText, 600, false)
+	// 弹窗标题的字号可调，但永远比正文粗：未指定字重时用 600。
+	weight := 600
+	if props.FontWeight != "" {
+		weight = document.FontWeightValue(props.FontWeight)
+	}
+	textIn(b, title, bar.X+10, bar.Y, bar.W-40, barH,
+		document.ResolvedFontSize(n.Kind, props), colText, weight, false)
 	cx, cy := r.X+r.W-14, r.Y+barH/2
 	d := math.Min(4, barH/3)
 	line(b, cx-d, cy-d, cx+d, cy+d, 1.4, colInkStrong)
@@ -434,16 +446,30 @@ func drawButtonContent(b *strings.Builder, props *document.NodeProps, r document
 	case document.ArrangeIconLeft:
 		box := document.Rect{X: inner.X, Y: inner.Y + (inner.H-iconSize)/2, W: iconSize, H: iconSize}
 		icon(box)
-		textIn(b, label, box.X+iconSize+4, inner.Y, inner.W-iconSize-4, inner.H, 12, colText, 500, false)
+		textIn(b, label, box.X+iconSize+4, inner.Y, inner.W-iconSize-4, inner.H,
+			document.ResolvedFontSize(document.KindButton, props),
+			colText, buttonWeight(props), false)
 	case document.ArrangeIconTop:
 		stack := iconSize + 3 + 14
 		top := inner.Y + (inner.H-stack)/2
 		box := document.Rect{X: inner.X + (inner.W-iconSize)/2, Y: top, W: iconSize, H: iconSize}
 		icon(box)
-		textIn(b, label, inner.X, box.Y+iconSize+3, inner.W, 14, 11, colText, 500, true)
+		textIn(b, label, inner.X, box.Y+iconSize+3, inner.W, 14,
+			math.Max(9, document.ResolvedFontSize(document.KindButton, props)-1),
+			colText, buttonWeight(props), true)
 	default:
-		textIn(b, label, r.X+6, r.Y, r.W-12, r.H, 12, colText, 500, true)
+		textIn(b, label, r.X+6, r.Y, r.W-12, r.H,
+			document.ResolvedFontSize(document.KindButton, props),
+			colText, buttonWeight(props), true)
 	}
+}
+
+// buttonWeight 是按钮文案的字重：默认 500（比正文略重），可由 font_weight 覆盖。
+func buttonWeight(props *document.NodeProps) int {
+	if props != nil && props.FontWeight != "" {
+		return document.FontWeightValue(props.FontWeight)
+	}
+	return 500
 }
 
 func drawToolbar(b *strings.Builder, props *document.NodeProps, r document.Rect) {
@@ -537,30 +563,51 @@ func drawTable(b *strings.Builder, props *document.NodeProps, r document.Rect) {
 	if len(cols) == 0 {
 		cols = []string{"Column A", "Column B", "Column C"}
 	}
+	// 列宽按 column_widths 权重分配；省略/不合法时等宽（与体检同一套算法）。
+	widths := document.TableColumnWidths(r.W, len(cols), props.ColumnWidths)
 	headH := math.Min(tableHeadH, r.H)
 	header := document.Rect{X: r.X, Y: r.Y, W: r.W, H: headH}
 	fillRect(b, header, colFill, "", 0, 0)
 	line(b, r.X, r.Y+headH, r.X+r.W, r.Y+headH, 1, colInkStrong)
 
-	colW := r.W / float64(len(cols))
+	colX := func(i int) float64 {
+		x := r.X
+		for j := 0; j < i && j < len(widths); j++ {
+			x += widths[j]
+		}
+		return x
+	}
 	for i, name := range cols {
-		x := r.X + colW*float64(i)
-		textIn(b, name, x+6, header.Y, colW-12, headH, 11, colText, 600, false)
+		x := colX(i)
+		w := widths[i]
+		textIn(b, name, x+6, header.Y, w-12, headH, 11, colText, 600, false)
 		if i > 0 {
 			line(b, x, header.Y, x, r.Y+r.H, 1, colFill)
 		}
 		line(b, x, header.Y, x, header.Y+headH, 1, colFill)
 	}
 
+	selected := document.TableSelectedRow(props, len(props.Items))
 	y := r.Y + headH
-	for _, item := range props.Items {
+	for row, item := range props.Items {
 		if y+rowH > r.Y+r.H {
 			break
 		}
+		// 行视觉：选中行用高亮底纹，其余偶数行用极淡的斑马纹。
+		switch {
+		case row == selected:
+			fillRect(b, document.Rect{X: r.X, Y: y, W: r.W, H: rowH}, colRowSelected, "", 0, 0)
+		case row%2 == 1:
+			fillRect(b, document.Rect{X: r.X, Y: y, W: r.W, H: rowH}, colRowStripe, "", 0, 0)
+		}
 		line(b, r.X, y, r.X+r.W, y, 1, colFill)
 		// "|" 分隔单元格；没有分隔符时整行只画在第一列（旧写法兼容）。
+		weight := 400
+		if row == selected {
+			weight = 600
+		}
 		for i, text := range document.TableRowCells(item, len(cols)) {
-			textIn(b, text, r.X+colW*float64(i)+6, y, colW-12, rowH, 11, colText, 400, false)
+			textIn(b, text, colX(i)+6, y, widths[i]-12, rowH, 11, colText, weight, false)
 		}
 		y += rowH
 	}
@@ -688,7 +735,12 @@ func drawCard(b *strings.Builder, n *document.Node, r document.Rect, title strin
 	bar := document.Rect{X: r.X, Y: r.Y, W: r.W, H: barH}
 	fillRect(b, bar, colFillSoft, "", 0, radius)
 	line(b, r.X+1, r.Y+barH, r.X+r.W-1, r.Y+barH, 1, colInk)
-	textIn(b, title, bar.X+8, bar.Y, bar.W-16, barH, 12, colText, 600, false)
+	weight := 600
+	if n.Props != nil && n.Props.FontWeight != "" {
+		weight = document.FontWeightValue(n.Props.FontWeight)
+	}
+	textIn(b, title, bar.X+8, bar.Y, bar.W-16, barH,
+		document.ResolvedFontSize(n.Kind, n.Props), colText, weight, false)
 }
 
 func drawPlaceholder(b *strings.Builder, props *document.NodeProps, r document.Rect, label string) {
@@ -722,7 +774,9 @@ func drawPlaceholder(b *strings.Builder, props *document.NodeProps, r document.R
 		line(b, r.X+r.W, r.Y, r.X, r.Y+r.H, 1, colInk)
 	}
 	fillRect(b, chip, colPaper, "", 0, 0)
-	textIn(b, label, chip.X, chip.Y, chip.W, chip.H, 11, colText, 500, true)
+	textIn(b, label, chip.X, chip.Y, chip.W, chip.H,
+		math.Max(9, document.ResolvedFontSize(document.KindPlaceholder, props)-1),
+		colText, 500, true)
 	if props.Ref != "" {
 		refH := math.Min(16, r.H)
 		refChip := document.Rect{X: r.X + 4, Y: r.Y + 2, W: math.Max(0, r.W-8), H: refH}
@@ -807,11 +861,16 @@ func textIn(b *strings.Builder, text string, x, y, w, h, size float64, c string,
 
 // wrapTextIn 在矩形内折行绘制多行文字（超出高度就裁掉多余行）。
 func wrapTextIn(b *strings.Builder, text string, x, y, w, h, size float64, c string) {
+	wrapTextWeighted(b, text, x, y, w, h, size, 400, c)
+}
+
+// wrapTextWeighted 是带字重的版本：字号档位与字重档位都由 props 决定。
+func wrapTextWeighted(b *strings.Builder, text string, x, y, w, h, size float64, weight int, c string) {
 	if text == "" || w < 4 || h < 4 {
 		return
 	}
 	lines := wrapLines(text, size, w)
-	lineH := size * 1.35
+	lineH := size * document.LineHeightFactor
 	maxLines := int(h / lineH)
 	if maxLines < 1 {
 		return
@@ -824,8 +883,8 @@ func wrapTextIn(b *strings.Builder, text string, x, y, w, h, size float64, c str
 	}
 	for i, ln := range lines {
 		baseline := y + lineH*float64(i) + size
-		fmt.Fprintf(b, `<text x="%s" y="%s" font-size="%s" fill="%s">%s</text>`+"\n",
-			num(x), num(baseline), num(size), c, esc(ln))
+		fmt.Fprintf(b, `<text x="%s" y="%s" font-size="%s" font-weight="%d" fill="%s">%s</text>`+"\n",
+			num(x), num(baseline), num(size), weight, c, esc(ln))
 	}
 }
 

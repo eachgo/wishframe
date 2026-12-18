@@ -15,24 +15,28 @@ import (
 // 检查器可编辑的 props 字段名。字段是强类型的 NodeProps 成员，
 // 这里只负责把界面上的字符串映射到正确的成员上。
 const (
-	propLabel       = "label"
-	propText        = "text"
-	propPlaceholder = "placeholder"
-	propItems       = "items"
-	propColumns     = "columns"
-	propRef         = "ref"
-	propActiveTab   = "active_tab"
-	propDirection   = "direction"
-	propRatio       = "ratio"
-	propMin         = "min"
-	propMax         = "max"
-	propValue       = "value"
-	propShape       = "shape"
-	propIcon        = "icon"
-	propArrange     = "arrange"
-	propActiveIndex = "active_index"
-	propDisabled    = "disabled"
-	propChecked     = "checked"
+	propLabel        = "label"
+	propText         = "text"
+	propPlaceholder  = "placeholder"
+	propItems        = "items"
+	propColumns      = "columns"
+	propRef          = "ref"
+	propActiveTab    = "active_tab"
+	propDirection    = "direction"
+	propRatio        = "ratio"
+	propMin          = "min"
+	propMax          = "max"
+	propValue        = "value"
+	propShape        = "shape"
+	propIcon         = "icon"
+	propArrange      = "arrange"
+	propFontSize     = "font_size"
+	propFontWeight   = "font_weight"
+	propColumnWidths = "column_widths"
+	propSelectedRow  = "selected_row"
+	propActiveIndex  = "active_index"
+	propDisabled     = "disabled"
+	propChecked      = "checked"
 )
 
 // UpdateSelectedGeometry 直接设置选中部件的几何，用于检查器里的 x/y/w/h 数值输入。
@@ -97,10 +101,26 @@ func (c *Controller) SetSelectedPropText(field, value string) (command.Event, er
 				return fmt.Errorf("gui: unknown button arrange %q", value)
 			}
 			p.Arrange = value
+		case propFontSize:
+			if !document.ValidFontSize(value) {
+				return fmt.Errorf("gui: unknown font size %q", value)
+			}
+			p.FontSize = value
+		case propFontWeight:
+			if !document.ValidFontWeight(value) {
+				return fmt.Errorf("gui: unknown font weight %q", value)
+			}
+			p.FontWeight = value
 		case propItems:
 			p.Items = splitList(value)
 		case propColumns:
 			p.Columns = splitList(value)
+		case propColumnWidths:
+			widths, err := parseNumberList(value)
+			if err != nil {
+				return err
+			}
+			p.ColumnWidths = widths
 		default:
 			return fmt.Errorf("gui: %q is not a text prop", field)
 		}
@@ -146,6 +166,14 @@ func (c *Controller) SetSelectedPropNumber(field string, v float64) (command.Eve
 			p.Min = v
 		case propMax:
 			p.Max = v
+		case propSelectedRow:
+			// -1 表示"没有选中行"：指针为 nil，避免与"选中第 0 行"混淆。
+			if v < 0 {
+				p.SelectedRow = nil
+			} else {
+				row := int(v)
+				p.SelectedRow = &row
+			}
 		default:
 			return fmt.Errorf("gui: %q is not a numeric prop", field)
 		}
@@ -273,6 +301,26 @@ func ParseNumber(s string) (float64, error) {
 		return 0, fmt.Errorf("gui: %q is not a finite number", s)
 	}
 	return v, nil
+}
+
+// parseNumberList 解析逗号分隔的数字列表（表格列宽权重用）。
+func parseNumberList(v string) ([]float64, error) {
+	parts := splitList(v)
+	if len(parts) == 0 {
+		return nil, nil
+	}
+	out := make([]float64, 0, len(parts))
+	for _, part := range parts {
+		n, err := ParseNumber(part)
+		if err != nil {
+			return nil, fmt.Errorf("gui: %q is not a number", part)
+		}
+		if n < 0 {
+			return nil, errors.New("gui: column widths must not be negative")
+		}
+		out = append(out, n)
+	}
+	return out, nil
 }
 
 // splitList 把逗号分隔的输入拆成切片，丢弃空白项。

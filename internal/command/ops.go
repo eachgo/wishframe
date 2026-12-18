@@ -20,6 +20,8 @@ const (
 	OpDeleteNode        OpType = "delete_node"        // 删除部件及其子树
 	OpSetState          OpType = "set_state"          // 创建、切换或修改动态面板状态
 	OpAddAnnotation     OpType = "add_annotation"     // 由智能体写入疑问/实现说明
+	OpUpdateAnnotation  OpType = "update_annotation"  // 修改批注正文/分类（不改状态）
+	OpDeleteAnnotation  OpType = "delete_annotation"  // 删除批注
 	OpResolveAnnotation OpType = "resolve_annotation" // 标记批注已落实
 
 	// 文档与页面生命周期（M4.2）：让智能体能在一次事务里改文档、加页、改视口。
@@ -34,7 +36,8 @@ const (
 // AllOpTypes 按 spec §6.3 的顺序列出全部原语。
 var AllOpTypes = []OpType{
 	OpAddNode, OpMoveResize, OpRename, OpUpdateProps, OpReparent,
-	OpDeleteNode, OpSetState, OpAddAnnotation, OpResolveAnnotation,
+	OpDeleteNode, OpSetState, OpAddAnnotation, OpUpdateAnnotation, OpDeleteAnnotation,
+	OpResolveAnnotation,
 	OpUpdateDocument, OpAddPage, OpRenamePage, OpDeletePage, OpSetViewport, OpUpdateLayout,
 }
 
@@ -71,6 +74,9 @@ type Op struct {
 	// update_props
 	Props  *document.NodeProps `json:"props,omitempty"`
 	Layout *document.Layout    `json:"layout,omitempty"`
+	// Merge 为真时，props 只覆盖"写了值的字段"，其余字段保留原值。
+	// 默认 false = 整份替换（v0.4 的行为，向下兼容）。
+	Merge bool `json:"merge,omitempty"`
 
 	// add_node / update_props：定位参数。update_props 里 ClearPlacement 为真时
 	// 先清掉现有 Placement，再看 Placement 是否给出新的；两者同时给出时以
@@ -92,10 +98,14 @@ type Op struct {
 	// set_viewport
 	Viewport *document.Viewport `json:"viewport,omitempty"`
 
-	// add_annotation / resolve_annotation
+	// add_annotation / update_annotation / resolve_annotation / delete_annotation
 	Annotation   *document.Annotation      `json:"annotation,omitempty"`
 	AnnotationID string                    `json:"annotation_id,omitempty"`
 	Status       document.AnnotationStatus `json:"status,omitempty"`
+	// update_annotation：只改给出的部分。Kind/Body 用指针区分"没写"与"改成空"，
+	// 空 Body 会被拒绝（批注没有内容就没有意义）。
+	Kind *document.AnnotationKind `json:"kind,omitempty"`
+	Body *string                  `json:"body,omitempty"`
 }
 
 // PageSpec 是 add_page 的参数：新建一张空白页面。
@@ -146,6 +156,10 @@ func applyOp(doc *document.Document, op Op) error {
 		return applySetState(doc, op)
 	case OpAddAnnotation:
 		return applyAddAnnotation(doc, op)
+	case OpUpdateAnnotation:
+		return applyUpdateAnnotation(doc, op)
+	case OpDeleteAnnotation:
+		return applyDeleteAnnotation(doc, op)
 	case OpResolveAnnotation:
 		return applyResolveAnnotation(doc, op)
 	case OpUpdateDocument:
@@ -255,7 +269,11 @@ func applyUpdateProps(doc *document.Document, op Op) error {
 		if err := validateOpProps(node.Kind, op.Props); err != nil {
 			return err
 		}
-		node.Props = op.Props.Clone()
+		if op.Merge {
+			node.Props = MergeProps(node.Props, op.Props)
+		} else {
+			node.Props = op.Props.Clone()
+		}
 	}
 	if op.ClearPlacement {
 		node.Placement = nil
@@ -437,6 +455,125 @@ func applyResolveAnnotation(doc *document.Document, op Op) error {
 	}
 	ann.Status = status
 	return nil
+}
+
+// MergeProps 把 patch 里"写了值的字段"覆盖到 base 上，其余字段原样保留。
+//
+// 为什么要它：update_props 默认是整份替换，改一个字段时忘了带 items/columns
+// 就会把它们静默清空（盲测里真有智能体踩到）。merge:true 时只覆盖 patch 的
+// PresentKeys()——也就是"非零/显式给出"的字段。代价是布尔与数值无法用 merge
+// 改回零值（false / 0），那类修改请用默认的整份替换。
+func MergeProps(base, patch *document.NodeProps) *document.NodeProps {
+	out := base.Clone()
+	if out == nil {
+		out = &document.NodeProps{}
+	}
+	if patch == nil {
+		return out
+	}
+	for _, key := range patch.PresentKeys() {
+		switch key {
+		case document.PropLabel:
+			out.Label = patch.Label
+		case document.PropText:
+			out.Text = patch.Text
+		case document.PropPlaceholder:
+			out.Placeholder = patch.Placeholder
+		case document.PropItems:
+			out.Items = append([]string(nil), patch.Items...)
+		case document.PropColumns:
+			out.Columns = append([]string(nil), patch.Columns...)
+		case document.PropDirection:
+			out.Direction = patch.Direction
+		case document.PropRatio:
+			out.Ratio = patch.Ratio
+		case document.PropActiveTab:
+			out.ActiveTab = patch.ActiveTab
+		case document.PropRef:
+			out.Ref = patch.Ref
+		case document.PropDisabled:
+			out.Disabled = patch.Disabled
+		case document.PropChecked:
+			out.Checked = patch.Checked
+		case document.PropShape:
+			out.Shape = patch.Shape
+		case document.PropIcon:
+			out.Icon = patch.Icon
+		case document.PropArrange:
+			out.Arrange = patch.Arrange
+		case document.PropActiveIndex:
+			out.ActiveIndex = patch.ActiveIndex
+		case document.PropValue:
+			out.Value = patch.Value
+		case document.PropMin:
+			out.Min = patch.Min
+		case document.PropMax:
+			out.Max = patch.Max
+		case document.PropFontSize:
+			out.FontSize = patch.FontSize
+		case document.PropFontWeight:
+			out.FontWeight = patch.FontWeight
+		case document.PropColumnWidths:
+			out.ColumnWidths = append([]float64(nil), patch.ColumnWidths...)
+		case document.PropSelectedRow:
+			row := *patch.SelectedRow
+			out.SelectedRow = &row
+		}
+	}
+	return out
+}
+
+// applyUpdateAnnotation 修改批注的正文与/或分类。
+//
+// 只动给出的字段：没写 kind 就保留原分类，没写 body 就保留原正文。
+// 正文被改成空串是错误（批注没有内容就没有意义）；要撤销内容请用
+// resolve_annotation 或 delete_annotation。
+func applyUpdateAnnotation(doc *document.Document, op Op) error {
+	if op.AnnotationID == "" {
+		return errors.New("update_annotation requires annotation_id")
+	}
+	ann, ok := doc.FindAnnotation(op.AnnotationID)
+	if !ok {
+		return fmt.Errorf("unknown annotation %q", op.AnnotationID)
+	}
+	if op.Kind == nil && op.Body == nil && op.Status == "" {
+		return errors.New("update_annotation requires kind, body or status")
+	}
+	if op.Kind != nil {
+		if !op.Kind.Valid() {
+			return fmt.Errorf("invalid annotation kind %q", *op.Kind)
+		}
+		ann.Kind = *op.Kind
+	}
+	if op.Body != nil {
+		body := strings.TrimSpace(*op.Body)
+		if body == "" {
+			return errors.New("update_annotation: body cannot be empty")
+		}
+		ann.Body = body
+	}
+	if op.Status != "" {
+		if !op.Status.Valid() {
+			return fmt.Errorf("invalid annotation status %q", op.Status)
+		}
+		ann.Status = op.Status
+	}
+	return nil
+}
+
+// applyDeleteAnnotation 删除一条批注（页面与节点的批注都在同一个列表里）。
+func applyDeleteAnnotation(doc *document.Document, op Op) error {
+	if op.AnnotationID == "" {
+		return errors.New("delete_annotation requires annotation_id")
+	}
+	for i := range doc.Annotations {
+		if doc.Annotations[i].ID != op.AnnotationID {
+			continue
+		}
+		doc.Annotations = append(doc.Annotations[:i], doc.Annotations[i+1:]...)
+		return nil
+	}
+	return fmt.Errorf("unknown annotation %q", op.AnnotationID)
 }
 
 // validateOpProps 按 kind 校验属性键：写了一个"合法但该控件不支持"的字段

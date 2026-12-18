@@ -53,11 +53,13 @@ func OpShapes() []OpShape {
 		},
 		{
 			Type: OpUpdateProps,
-			Desc: "替换部件的属性 / 布局 / 定位（props 是整份替换，未知字段会被拒绝）",
+			Desc: "修改部件的属性 / 布局 / 定位。props 默认整份替换；merge:true 时只覆盖" +
+				"写了值的字段（其余保留），适合改一个属性而不动 items/columns",
 			Fields: []FieldShape{
 				{Name: "page_id", Type: "string"},
 				{Name: "node_id", Type: "string"},
 				{Name: "props", Type: "object", Desc: "属性表，键与类型见 kinds[].props"},
+				{Name: "merge", Type: "bool", Desc: "为真时只覆盖非零/显式字段，未提及的字段保留原值（默认 false = 整份替换）"},
 				{Name: "layout", Type: "object", Desc: "mode/gap/padding/align/justify/clip"},
 				{Name: "placement", Type: "object", Desc: "定位与尺寸策略"},
 				{Name: "clear_placement", Type: "bool", Desc: "先清空现有 placement"},
@@ -97,6 +99,23 @@ func OpShapes() []OpShape {
 			Desc: "新增一条批注（作者由服务端决定：智能体一律记为 agent）",
 			Fields: []FieldShape{
 				{Name: "annotation", Type: "object", Desc: "{target, kind, body, status}"},
+			},
+		},
+		{
+			Type: OpUpdateAnnotation,
+			Desc: "修改一条批注的正文 / 分类 / 状态（只改给出的字段；正文不能改成空）",
+			Fields: []FieldShape{
+				{Name: "annotation_id", Type: "string"},
+				{Name: "kind", Type: "string", Desc: "intent | behavior | constraint | design_ref | question"},
+				{Name: "body", Type: "string", Desc: "新的正文（非空）"},
+				{Name: "status", Type: "string", Desc: "open | resolved，省略则不改"},
+			},
+		},
+		{
+			Type: OpDeleteAnnotation,
+			Desc: "删除一条批注（与 add_annotation 对称，进同一个撤销栈）",
+			Fields: []FieldShape{
+				{Name: "annotation_id", Type: "string"},
 			},
 		},
 		{

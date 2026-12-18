@@ -85,6 +85,10 @@ func (s *Server) defineTools() []Tool {
 					"kind": {
 						"type": "string",
 						"description": "Keep only nodes of this kind (container, card, button, table ...). Paths to matching descendants are kept so the tree stays navigable."
+					},
+					"query": {
+						"type": "string",
+						"description": "Search text instead of returning the tree: case-insensitive substring over node name, label, text, placeholder and items. Returns hits with page, node, path and the matching field; without \"page\" it searches every page."
 					}
 				},
 				"additionalProperties": false
@@ -176,6 +180,7 @@ func (s *Server) defineTools() []Tool {
 										"add_node", "move_resize", "rename", "update_props", "reparent",
 										"delete_node", "set_state", "add_annotation", "resolve_annotation",
 										"update_document", "add_page", "rename_page", "delete_page",
+										"update_annotation", "delete_annotation",
 										"set_viewport", "update_layout"
 									]
 								},
@@ -186,7 +191,8 @@ func (s *Server) defineTools() []Tool {
 								"node": {"type": "object", "description": "The node to add (add_node)."},
 								"rect": {"type": "object", "description": "Declarative geometry {x,y,w,h} in page-absolute coordinates (move_resize, add_node). Under row/column/grid it is only a layout input; the final rect is abs_rect."},
 								"name": {"type": "string", "description": "New semantic name (rename)."},
-								"props": {"type": "object", "description": "NodeProps: label, text, placeholder, items, columns, direction, ratio, active_tab, ref, disabled, checked, shape, icon, arrange, active_index, value, min, max. table items use | between cells (\"v2.4.1|已发布|张三\")."},
+								"props": {"type": "object", "description": "NodeProps: label, text, placeholder, items, columns, direction, ratio, active_tab, ref, disabled, checked, shape, icon, arrange, active_index, value, min, max, font_size (xs/sm/md/lg/xl), font_weight (normal/medium/bold), column_widths (number[] weights for table columns), selected_row (0-based highlighted row; -1 or omitted = none). table items use | between cells (\"v2.4.1|已发布|张三\")."},
+								"merge": {"type": "boolean", "description": "update_props only: when true, only the props given are overwritten and the rest are kept (default false replaces the whole props object)."},
 								"layout": {"type": "object", "description": "Container layout object: mode (free/row/column/grid), gap (float64 px), padding (float64 px, a scalar, not an object), columns (int, grid only), clip (bool), align (start/center/end/stretch), justify (start/center/end/space-between/space-evenly)."},
 								"placement": {"type": "object", "description": "Placement: position (flow/overlay), w_mode/h_mode (fixed/fill/percent), w_pct/h_pct, weight, min_w/min_h/max_w/max_h, anchor (top-left ... bottom-right), x_pct/y_pct, offset_x/offset_y."},
 								"clear_placement": {"type": "boolean"},
@@ -194,7 +200,9 @@ func (s *Server) defineTools() []Tool {
 								"activate": {"type": "boolean"},
 								"remove": {"type": "boolean"},
 								"annotation": {"type": "object", "description": "Annotation {target: {node_id} or {page_id,x,y} (an object, not a string), author (defaults to agent), kind, body, status} (add_annotation)."},
-								"annotation_id": {"type": "string"},
+								"annotation_id": {"type": "string", "description": "Target annotation (update_annotation, delete_annotation, resolve_annotation)."},
+								"body": {"type": "string", "description": "New annotation body, non-empty (update_annotation)."},
+								"kind": {"type": "string", "description": "Annotation kind (update_annotation): intent/behavior/constraint/design_ref/question.", "enum": ["intent", "behavior", "constraint", "design_ref", "question"]},
 								"status": {"type": "string", "enum": ["open", "resolved"]},
 								"meta": {"type": "object", "description": "Document meta {title (required), description, design_refs[]} (update_document)."},
 								"page": {"type": "object", "description": "Page spec {id? (auto), name (required), viewport? {w,h}, root_kind?, root_layout? (a Layout object, e.g. {\"mode\":\"column\",\"gap\":12,\"padding\":16})} (add_page)."},
@@ -307,16 +315,30 @@ func (s *Server) toolTree(ctx context.Context, raw json.RawMessage) (any, error)
 		Page  string `json:"page"`
 		Depth *int   `json:"depth"`
 		Kind  string `json:"kind"`
+		Query string `json:"query"`
 	}
 	if err := decodeArgs(raw, &args); err != nil {
 		return nil, err
+	}
+	// 搜索模式优先：query 非空时返回命中列表（可跨页），depth/kind 只对树模式有意义。
+	if query := strings.TrimSpace(args.Query); query != "" {
+		var hits bridge.SearchResult
+		if err := s.caller.Call(ctx, bridge.MethodTree,
+			bridge.TreeParams{Page: args.Page, Query: query}, &hits); err != nil {
+			return nil, err
+		}
+		return hits, nil
 	}
 	kind := strings.TrimSpace(args.Kind)
 	if kind != "" && !document.NodeKind(kind).Valid() {
 		return nil, fmt.Errorf("tree: unknown kind %q", kind)
 	}
+	if args.Depth != nil && *args.Depth < 0 {
+		return nil, fmt.Errorf("tree: depth must be >= 0")
+	}
 	var out document.TreeNode
-	if err := s.caller.Call(ctx, bridge.MethodTree, bridge.TreeParams{Page: args.Page}, &out); err != nil {
+	if err := s.caller.Call(ctx, bridge.MethodTree,
+		bridge.TreeParams{Page: args.Page}, &out); err != nil {
 		return nil, err
 	}
 	// 过滤与 wf tree 共用 bridge 的实现，语义只有一份。
@@ -324,9 +346,6 @@ func (s *Server) toolTree(ctx context.Context, raw json.RawMessage) (any, error)
 		out = bridge.FilterTreeKind(out, document.NodeKind(kind))
 	}
 	if args.Depth != nil {
-		if *args.Depth < 0 {
-			return nil, fmt.Errorf("tree: depth must be >= 0")
-		}
 		out = bridge.TrimTreeDepth(out, *args.Depth)
 	}
 	return out, nil

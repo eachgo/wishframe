@@ -81,6 +81,8 @@ go run ./cmd/wf --file proto.wishframe --headless tree   # 归档同样能读、
 | 网格吸附 | 顶部"网格"复选框（`Ctrl+G`，切换后在状态栏播报） |
 | 清除智能体高亮 | 工具栏"清除高亮"（仅在有智能体改动时出现） |
 | 自动布局 | 检查器 "布局 layout"：`free` / `row` / `column` / `grid` + `gap` / `padding` / `align` |
+| 文字层级 | 检查器 "字号 / 字重"：`font_size`（xs / sm / md / lg / xl = 10/11/13/18/24px）、`font_weight`（normal / medium / bold）；省略即 13px 常规 |
+| 表格样式 | 检查器 "列宽权重 / 选中行"：`column_widths` 按权重分列（省略则等宽）、`selected_row` 高亮一行（-1 = 无）；奇数行自动斑马纹 |
 | 动态状态 | 检查器 "动态状态 states"：新建（名称 + 覆盖文案 + 可见子节点）、预览、删除；页面级状态在工具栏"状态"下拉里切换。切换是**视图预览**：不写文档、不进撤销栈、不标脏 |
 | 键盘漫游 | 工具栏两组按钮、大纲、控件托盘各是一个 Tab 站点：`Tab` 进组，方向键在组内移动，`Tab` 再离开整组 |
 
@@ -95,7 +97,7 @@ GUI 与 CLI 共用一套 JSON-RPC 2.0 方法与同一份命令总线：智能体
 | :--- | :--- | :--- |
 | `wf ping` | 探活在线 GUI | `pid`、`revision`、`file_path` |
 | `wf summary` | 文档概览 | 页面清单、视口、`design_refs`、未解决批注数 |
-| `wf tree [--page <p>] [--depth N] [--kind k]` | 页面语义树 | 节点层级 + `rect`（页面绝对坐标）+ `abs_rect` + 派生方位标签（`top-bar`、`left-sidebar`…）；`--depth` 限制层数，`--kind` 只留该控件 |
+| `wf tree [--page <p>] [--depth N] [--kind k] [--query Q]` | 页面语义树 / 文本搜索 | 节点层级 + `rect`（页面绝对坐标）+ `abs_rect` + 派生方位标签（`top-bar`、`left-sidebar`…）；`--depth` 限制层数，`--kind` 只留该控件；`--query` 改走搜索模式，返回命中列表（页 / 节点 / 路径 / 命中字段） |
 | `wf inspect <name-or-id>` | 单个部件详情 | 完整 `rect`、父子关系、`props`、`states`、关联批注 |
 | `wf diff --since <rev>` | 增量变更 | 人类自 `rev` 以来的移动/缩放/改名/增删/批注变化 |
 | `wf patch --summary "<msg>"` | 提交事务 | `--ops '<json>'`、`--ops-file <path>` 或 stdin；`--ops-file -` 读 stdin；可加 `--check` 顺带体检 |
@@ -111,13 +113,18 @@ GUI 与 CLI 共用一套 JSON-RPC 2.0 方法与同一份命令总线：智能体
 所以离线也能查。子命令的 flag 可以写在位置参数之后（`wf inspect settings_title --page p_settings`），
 `--ops-file -` 从 stdin 读，`--ops-file` 同时接受顶层数组与 `{"ops":[…]}`
 （对象里可带顶层 `page_id`，未写 `page_id` 的 op 自动继承）。
-`wf tree` 支持 `--depth N` 与 `--kind k` 过滤，每个节点带 `abs_rect`（页面绝对坐标）
+`wf tree` 支持 `--depth N` 与 `--kind k` 过滤，`--query Q` 按文字跨节点搜索；
+每个节点带 `abs_rect`（页面绝对坐标）
 与 `layout_mode`。
 
 ### 写入原语（`tx.apply`）
 
 节点：`add_node`、`move_resize`、`rename`、`update_props`、`reparent`、`delete_node`。
-状态与批注：`set_state`、`add_annotation`（省略 `author` 默认记为 `agent`）、`resolve_annotation`。
+状态与批注：`set_state`、`add_annotation`（省略 `author` 默认记为 `agent`）、
+`update_annotation`（改正文/分类，只改给出的字段）、`delete_annotation`、`resolve_annotation`。
+
+属性修改默认**整份替换** props；加 `"merge": true` 时只覆盖给出的非零字段，
+改一个 `font_size` 不会把 `items` / `columns` 清空。
 文档与页面生命周期：`update_document`（meta）、`add_page`、`rename_page`、`delete_page`
 （至少保留 1 页）、`set_viewport`、`update_layout`（页面根或任意容器）。
 
@@ -191,6 +198,9 @@ Claude Desktop、Cursor 等客户端（stdio 传输，stdout 只有协议帧，�
   `check`（把受影响页面的体检一并返回）、`page_id`（op 省略 page_id 时的默认值）。
 - `wishframe_tree` 的 `depth`（`0` 只给根，`1` 根加直接子节点）与 `kind`（按类型过滤，
   通往命中后代的路径保留），语义与 `wf tree --depth/--kind` 完全一致（共用 `bridge` 的实现）。
+- `wishframe_tree` 的 `query` 是**搜索模式**：在 name / label / text / placeholder / items 里
+  做子串匹配，返回命中列表（页、节点、从根到该节点的路径、命中字段、空间方位）；
+  不传 `page` 搜全文档。`wf tree --query` 是同一件事。
 - `wishframe_inspect` 省略 `page` 时遍历所有页面：唯一命中直接返回，多页同名返回列出候选
   页面 ID/名称的错误。它和 `wishframe_summary` / `wishframe_tree` 都会回读动态 `states`
   明细（名称、覆盖文案、`visible` 白名单、是否激活），写完 `set_state` 可以立刻核对。

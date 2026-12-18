@@ -18,6 +18,8 @@ const (
 	PropNumber     PropType = "number"
 	PropBool       PropType = "bool"
 	PropStringList PropType = "string[]"
+	// PropNumberList 是数字数组（如表格列宽权重）。
+	PropNumberList PropType = "number[]"
 )
 
 // PropSpec 描述一个可写属性。
@@ -31,24 +33,28 @@ type PropSpec struct {
 
 // 全部属性键（常量化的字符串，避免各处手写拼错）。
 const (
-	PropLabel       = "label"
-	PropText        = "text"
-	PropPlaceholder = "placeholder"
-	PropItems       = "items"
-	PropColumns     = "columns"
-	PropDirection   = "direction"
-	PropRatio       = "ratio"
-	PropActiveTab   = "active_tab"
-	PropRef         = "ref"
-	PropDisabled    = "disabled"
-	PropChecked     = "checked"
-	PropShape       = "shape"
-	PropIcon        = "icon"
-	PropArrange     = "arrange"
-	PropActiveIndex = "active_index"
-	PropValue       = "value"
-	PropMin         = "min"
-	PropMax         = "max"
+	PropLabel        = "label"
+	PropText         = "text"
+	PropPlaceholder  = "placeholder"
+	PropItems        = "items"
+	PropColumns      = "columns"
+	PropDirection    = "direction"
+	PropRatio        = "ratio"
+	PropActiveTab    = "active_tab"
+	PropRef          = "ref"
+	PropDisabled     = "disabled"
+	PropChecked      = "checked"
+	PropShape        = "shape"
+	PropIcon         = "icon"
+	PropArrange      = "arrange"
+	PropActiveIndex  = "active_index"
+	PropValue        = "value"
+	PropMin          = "min"
+	PropMax          = "max"
+	PropFontSize     = "font_size"
+	PropFontWeight   = "font_weight"
+	PropColumnWidths = "column_widths"
+	PropSelectedRow  = "selected_row"
 )
 
 // 属性的通用说明（kind 专属的部分在 propsByKind 里）。
@@ -72,6 +78,14 @@ var propCatalog = map[string]PropSpec{
 	PropArrange: {Key: PropArrange, Type: PropString, Enum: AllArranges, Desc: "按钮图文排布"},
 	PropActiveIndex: {Key: PropActiveIndex, Type: PropNumber,
 		Desc: "分段控件的默认选中项下标（0 起）"},
+	PropFontSize: {Key: PropFontSize, Type: PropString, Enum: AllFontSizes,
+		Desc: "字号档位：xs=10 / sm=11 / md=13（默认）/ lg=18 / xl=24；省略即 13px"},
+	PropFontWeight: {Key: PropFontWeight, Type: PropString, Enum: AllFontWeights,
+		Desc: "字重档位：normal（默认）/ medium / bold"},
+	PropColumnWidths: {Key: PropColumnWidths, Type: PropNumberList,
+		Desc: "表格列宽权重，按比例分配表宽；省略或长度与 columns 不符时退回等宽"},
+	PropSelectedRow: {Key: PropSelectedRow, Type: PropNumber,
+		Desc: "表格高亮的行下标（0 起）；-1 或省略表示没有选中行"},
 	PropValue: {Key: PropValue, Type: PropNumber, Desc: "滑杆当前值"},
 	PropMin:   {Key: PropMin, Type: PropNumber, Desc: "滑杆下界"},
 	PropMax:   {Key: PropMax, Type: PropNumber, Desc: "滑杆上界"},
@@ -83,9 +97,9 @@ var propsByKind = map[NodeKind][]string{
 	KindContainer:   {},
 	KindSplitPane:   {PropRatio, PropDirection},
 	KindTabs:        {PropItems, PropActiveTab},
-	KindModal:       {},
-	KindCard:        {},
-	KindButton:      {PropIcon, PropArrange, PropDisabled},
+	KindModal:       {PropFontSize, PropFontWeight},
+	KindCard:        {PropFontSize, PropFontWeight},
+	KindButton:      {PropIcon, PropArrange, PropDisabled, PropFontSize, PropFontWeight},
 	KindInput:       {PropPlaceholder, PropText, PropDisabled},
 	KindTextarea:    {PropPlaceholder, PropText, PropDisabled},
 	KindCheckbox:    {PropChecked, PropDisabled},
@@ -93,14 +107,14 @@ var propsByKind = map[NodeKind][]string{
 	KindSelect:      {PropPlaceholder, PropItems, PropDisabled},
 	KindSegmented:   {PropItems, PropActiveIndex, PropDirection, PropDisabled},
 	KindSlider:      {PropValue, PropMin, PropMax, PropDirection, PropDisabled},
-	KindText:        {PropText},
+	KindText:        {PropText, PropFontSize, PropFontWeight},
 	KindToolbar:     {PropItems},
 	KindStatusbar:   {PropItems},
 	KindBreadcrumb:  {PropItems},
 	KindList:        {PropItems},
-	KindTable:       {PropColumns, PropItems},
+	KindTable:       {PropColumns, PropItems, PropColumnWidths, PropSelectedRow},
 	KindTree:        {PropItems},
-	KindPlaceholder: {PropShape},
+	KindPlaceholder: {PropShape, PropFontSize, PropFontWeight},
 }
 
 // ItemsSemantics 说明每种 kind 的 items 各自怎么被渲染，避免"一句话套所有控件"。

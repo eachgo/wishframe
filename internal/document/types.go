@@ -197,9 +197,20 @@ type NodeProps struct {
 	Value float64 `json:"value,omitempty"`
 	Min   float64 `json:"min,omitempty"`
 	Max   float64 `json:"max,omitempty"`
+
+	// 文本视觉层级（text / card / button / modal / placeholder 适用）。
+	// 省略时保持既有行为：13px 常规字重。取值见 AllFontSizes / AllFontWeights。
+	FontSize   string `json:"font_size,omitempty"`
+	FontWeight string `json:"font_weight,omitempty"`
+
+	// table：列宽权重。按权重比例分配表宽；省略或长度与 columns 不匹配时退回等宽。
+	ColumnWidths []float64 `json:"column_widths,omitempty"`
+	// table：高亮的行下标（0 起）。nil 或 -1 表示没有选中行——用指针是为了让
+	// "选中第 0 行"和"没有选中"能区分开（int 的 0 与省略在 JSON 里分不清）。
+	SelectedRow *int `json:"selected_row,omitempty"`
 }
 
-// Clone 深拷贝属性（Items/Columns 切片独立）。
+// Clone 深拷贝属性（切片与指针独立）。
 func (p *NodeProps) Clone() *NodeProps {
 	if p == nil {
 		return nil
@@ -210,6 +221,13 @@ func (p *NodeProps) Clone() *NodeProps {
 	}
 	if p.Columns != nil {
 		cp.Columns = append([]string(nil), p.Columns...)
+	}
+	if p.ColumnWidths != nil {
+		cp.ColumnWidths = append([]float64(nil), p.ColumnWidths...)
+	}
+	if p.SelectedRow != nil {
+		row := *p.SelectedRow
+		cp.SelectedRow = &row
 	}
 	return &cp
 }

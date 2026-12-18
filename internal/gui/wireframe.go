@@ -27,6 +27,8 @@ var (
 	wireSelected  = s.Palette.Accent
 	wireHighlight = s.Palette.Warning
 	wireBadge     = s.Palette.Accent
+	// 表格选中行：强调色的极淡底（浅色/深色都跟着主题走）。
+	wireRowSelected = s.Palette.Accent.Alpha(0.14)
 )
 
 // 线框绘制常量（画布坐标，绘制时乘以缩放）。
@@ -357,7 +359,9 @@ func drawKind(p *ui.Painter, n *document.Node, r ui.Rect, zoom float32, override
 		strokeSeg(p, cx, cy+2*zoom, cx+4*zoom, cy-2*zoom, 1.4, wireInkStrong)
 
 	case document.KindText:
-		paintText(p, firstNonEmpty(override, props.Text, props.Label, name), r, 13, zoom, s.Regular, wireText, false, true)
+		paintText(p, firstNonEmpty(override, props.Text, props.Label, name), r,
+			float32(document.ResolvedFontSize(n.Kind, props)), zoom,
+			weightOf(document.FontWeightValue(props.FontWeight) >= 600), wireText, false, true)
 
 	case document.KindToolbar:
 		p.Fill(r, wireFill, 0)
@@ -486,8 +490,12 @@ func drawModal(p *ui.Painter, props *document.NodeProps, name string, r ui.Rect,
 	p.Fill(bar, wireFill, 0)
 	p.Line(r.X, r.Y+barH, r.X+r.W, r.Y+barH, 1, wireInkStrong)
 	title := firstNonEmpty(override, props.Label, name, "Dialog")
+	titleWeight := s.Semibold
+	if props.FontWeight != "" {
+		titleWeight = weightOf(document.FontWeightValue(props.FontWeight) >= 600)
+	}
 	paintText(p, title, ui.Rect{X: bar.X + 10*zoom, Y: bar.Y, W: maxf(0, bar.W-40*zoom), H: barH},
-		12, zoom, s.Semibold, wireText, false, false)
+		float32(document.ResolvedFontSize(document.KindModal, props)), zoom, titleWeight, wireText, false, false)
 	// 右上角的关闭叉。
 	cx := r.X + r.W - 14*zoom
 	cy := r.Y + barH/2
@@ -599,9 +607,18 @@ func drawTable(p *ui.Painter, props *document.NodeProps, r ui.Rect, zoom float32
 	p.Fill(header, wireFill, 0)
 	p.Line(r.X, r.Y+headerH, r.X+r.W, r.Y+headerH, 1, wireInkStrong)
 
-	colW := r.W / float32(len(cols))
+	// 列宽按 column_widths 权重分配（与快照、体检共用 document 的实现）。
+	widths := document.TableColumnWidths(float64(r.W), len(cols), props.ColumnWidths)
+	colX := func(i int) float32 {
+		x := float64(r.X)
+		for j := 0; j < i && j < len(widths); j++ {
+			x += widths[j]
+		}
+		return float32(x)
+	}
 	for i, name := range cols {
-		x := r.X + colW*float32(i)
+		x := colX(i)
+		colW := float32(widths[i])
 		cell := ui.Rect{X: x, Y: header.Y, W: colW, H: headerH}
 		paintText(p, name, inset(cell, 6*zoom, 0), 11, zoom, s.Semibold, wireText, false, false)
 		if i > 0 {
@@ -613,11 +630,20 @@ func drawTable(p *ui.Painter, props *document.NodeProps, r ui.Rect, zoom float32
 
 	// 数据行：props.Items 的每一项占一行。用 "|" 分隔单元格（"v2.4.1|已发布"），
 	// 没有 "|" 时整行只画在第一列，保持旧的单列写法兼容。
+	// 斑马纹（奇数行淡底）+ 选中行高亮，让表格在灰度线框里也有行序感。
 	rowH := maxf(10, float32(wireRowHeight)*zoom)
+	selected := document.TableSelectedRow(props, len(props.Items))
 	y := r.Y + headerH
-	for _, item := range props.Items {
+	for row, item := range props.Items {
 		if y+rowH > r.Y+r.H {
 			break
+		}
+		band := ui.Rect{X: r.X, Y: y, W: r.W, H: rowH}
+		switch {
+		case row == selected:
+			p.Fill(band, wireRowSelected, 0)
+		case row%2 == 1:
+			p.Fill(band, wireFillSoft, 0)
 		}
 		p.Line(r.X, y, r.X+r.W, y, 1, wireFill)
 		cells := document.TableRowCells(item, len(cols))
@@ -625,8 +651,12 @@ func drawTable(p *ui.Painter, props *document.NodeProps, r ui.Rect, zoom float32
 			if i >= len(cols) {
 				break
 			}
-			cell := ui.Rect{X: r.X + colW*float32(i), Y: y, W: colW, H: rowH}
-			paintText(p, text, inset(cell, 6*zoom, 0), 11, zoom, s.Regular, wireText, false, false)
+			cell := ui.Rect{X: colX(i), Y: y, W: float32(widths[i]), H: rowH}
+			weight := s.Regular
+			if row == selected {
+				weight = s.Semibold
+			}
+			paintText(p, text, inset(cell, 6*zoom, 0), 11, zoom, weight, wireText, false, false)
 		}
 		y += rowH
 	}
@@ -854,6 +884,18 @@ func minf(a, b float32) float32 {
 //
 // 线框阶段不追求具体图形：图标统一画成带对角线的圆角方块（一眼是"图形占位"），
 // 具体图标名留在 props.Icon 里，进入视觉阶段后替换即可。
+// buttonTextSize / buttonTextWeight 是按钮文案的字号与字重（可被 props 覆盖）。
+func buttonTextSize(props *document.NodeProps) float32 {
+	return float32(document.ResolvedFontSize(document.KindButton, props))
+}
+
+func buttonTextWeight(props *document.NodeProps) s.Weight {
+	if props != nil && props.FontWeight != "" {
+		return weightOf(document.FontWeightValue(props.FontWeight) >= 600)
+	}
+	return s.Medium
+}
+
 func drawButtonContent(p *ui.Painter, props *document.NodeProps, r ui.Rect, zoom float32, label string) {
 	arrange := props.Arrange
 	if arrange == "" {
@@ -878,16 +920,16 @@ func drawButtonContent(p *ui.Painter, props *document.NodeProps, r ui.Rect, zoom
 		drawIconBox(p, box, zoom)
 		text := ui.Rect{X: box.X + iconSize + 4*zoom, Y: inner.Y,
 			W: maxf(0, inner.W-iconSize-4*zoom), H: inner.H}
-		paintText(p, label, text, 12, zoom, s.Medium, wireText, false, false)
+		paintText(p, label, text, buttonTextSize(props), zoom, buttonTextWeight(props), wireText, false, false)
 	case document.ArrangeIconTop:
 		stack := iconSize + 3*zoom + 14*zoom
 		top := inner.Y + (inner.H-stack)/2
 		box := ui.Rect{X: inner.X + (inner.W-iconSize)/2, Y: top, W: iconSize, H: iconSize}
 		drawIconBox(p, box, zoom)
 		text := ui.Rect{X: inner.X, Y: box.Y + iconSize + 3*zoom, W: inner.W, H: 14 * zoom}
-		paintText(p, label, text, 11, zoom, s.Medium, wireText, true, false)
+		paintText(p, label, text, maxf(9, buttonTextSize(props)-1), zoom, buttonTextWeight(props), wireText, true, false)
 	default:
-		paintText(p, label, inset(r, 6*zoom, 2), 12, zoom, s.Medium, wireText, true, false)
+		paintText(p, label, inset(r, 6*zoom, 2), buttonTextSize(props), zoom, buttonTextWeight(props), wireText, true, false)
 	}
 }
 
@@ -1027,8 +1069,13 @@ func drawCard(p *ui.Painter, props *document.NodeProps, r ui.Rect, zoom float32,
 	bar := ui.Rect{X: r.X, Y: r.Y, W: r.W, H: barH}
 	p.Fill(bar, wireFillSoft, radius)
 	p.Line(r.X+1, r.Y+barH, r.X+r.W-1, r.Y+barH, 1, wireInk)
+	// 标题字号可调（props.font_size），未指定时 12px；粗度默认 SemiBold。
+	titleWeight := s.Semibold
+	if props.FontWeight != "" {
+		titleWeight = weightOf(document.FontWeightValue(props.FontWeight) >= 600)
+	}
 	paintText(p, title, ui.Rect{X: bar.X + 8*zoom, Y: bar.Y, W: maxf(0, bar.W-16*zoom), H: barH},
-		12, zoom, s.Semibold, wireText, false, false)
+		float32(document.ResolvedFontSize(document.KindCard, props)), zoom, titleWeight, wireText, false, false)
 }
 
 // drawPlaceholder 按 props.Shape 画四种占位轮廓。

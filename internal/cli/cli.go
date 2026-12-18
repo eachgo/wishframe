@@ -472,8 +472,17 @@ func (a *app) runTree(sess *session) error {
 	page := fs.String("page", "", "页面 ID 或语义名")
 	depth := fs.Int("depth", -1, "最多展开的层级（0 只给根，-1 不限）")
 	kind := fs.String("kind", "", "只保留该 kind 的节点（其祖先仍保留以便定位）")
+	query := fs.String("query", "", "按文字搜索节点（name/label/placeholder/items 子串，可跨页）")
 	if err := parseFlags(fs, a.opts.rest); err != nil {
 		return usagef("tree: %v", err)
+	}
+	// 搜索模式：返回命中列表（含页、节点、路径与命中的字段），而不是树。
+	if q := strings.TrimSpace(*query); q != "" {
+		var hits bridge.SearchResult
+		if err := sess.call(bridge.MethodTree, bridge.TreeParams{Page: *page, Query: q}, &hits); err != nil {
+			return err
+		}
+		return a.printJSON(hits)
 	}
 	if *kind != "" && !document.NodeKind(*kind).Valid() {
 		return usagef("tree: 未知 kind %q", *kind)

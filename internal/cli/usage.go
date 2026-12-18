@@ -27,6 +27,9 @@ var commandUsage = map[string]string{
 computed_rect（与声明不同时）/layout.mode/spatial_hint（派生方位）/annotation_count。
 
   --depth N   最多展开 N 层（0 只给根，省略则不限）
+  --kind K    只保留该类型的节点（祖先仍保留，便于定位）
+  --query Q   按文字搜索（name / label / text / placeholder / items 的子串）：
+              输出命中列表（页、节点、路径、命中的字段），省略 --page 时搜全文档
   --kind k    只保留该 kind 的节点（其祖先仍保留，便于看出位置）
 `,
 	"inspect": `wf inspect — 单个部件详情
