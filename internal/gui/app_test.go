@@ -883,7 +883,7 @@ func TestPageStateSelectorAppearsAndSwitches(t *testing.T) {
 	if err := tt.Click("页面状态"); err != nil {
 		t.Fatalf("open page state select again: %v", err)
 	}
-	if err := tt.Click("默认（无状态）"); err != nil {
+	if err := tt.Click("默认"); err != nil {
 		t.Fatalf("choose default: %v", err)
 	}
 	tt.Frame()

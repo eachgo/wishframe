@@ -205,9 +205,10 @@ func TestGuardToolbarStateSelectStable(t *testing.T) {
 	if !ok {
 		t.Fatal("undo button missing")
 	}
-	state1, ok := tt.Find("页面状态")
+	// C-301：没有自定义状态时不挂禁用下拉，而是一个能点的入口。
+	state1, ok := tt.Find("＋ 页面状态")
 	if !ok {
-		t.Fatal("page state select missing without states")
+		t.Fatalf("page state entry missing without states: %v", tt.Texts())
 	}
 
 	// 切到有状态的页面。
@@ -223,8 +224,9 @@ func TestGuardToolbarStateSelectStable(t *testing.T) {
 	if !nearly(float64(undo1.X), float64(undo2.X)) {
 		t.Fatalf("undo button moved: %g → %g", undo1.X, undo2.X)
 	}
+	// 两种形态（按钮 / 下拉）占位一致：不横向跳动（C-105）。
 	if !nearly(float64(state1.X), float64(state2.X)) || !nearly(float64(state1.W), float64(state2.W)) {
-		t.Fatalf("state select moved/resized: %+v → %+v", state1, state2)
+		t.Fatalf("state control moved/resized between forms: %+v → %+v", state1, state2)
 	}
 }
 

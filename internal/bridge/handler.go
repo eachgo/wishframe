@@ -24,6 +24,17 @@ type Backend interface {
 	Save(path string) error
 }
 
+// AgentGate 是可选能力：后端可以声明"人类暂时不接受智能体写入"。
+//
+// 只有 GUI 后端实现它（人在界面上点暂停）；CLI 无头模式没人守着，也就不需要。
+type AgentGate interface {
+	// AgentPaused 报告是否拒绝智能体的写事务。
+	AgentPaused() bool
+}
+
+// ErrAgentPaused 是暂停期间拒绝写入的错误文案（GUI 与 CLI 共用同一句）。
+const ErrAgentPaused = "人类已在 Wishframe 中暂停接收智能体改动（读取接口仍然可用）"
+
 // Handler 把 JSON-RPC 请求分发到 document / command 的原语上。
 // 它不持有可变状态，可以安全地被多个 HTTP 处理协程并发调用。
 type Handler struct {
@@ -193,6 +204,10 @@ func (h *Handler) apply(raw json.RawMessage) (any, *RPCError) {
 	}
 	if len(p.Ops) == 0 {
 		return nil, invalidParams("tx.apply requires at least one op")
+	}
+	// 人类按下"暂停接收"时，写入直接拒绝并说明原因；读取接口不受影响。
+	if g, ok := h.backend.(AgentGate); ok && g.AgentPaused() {
+		return nil, newError(CodeUnavailable, nil, ErrAgentPaused)
 	}
 	// 作者强制为 agent：智能体的每一次批量修改在人类撤销栈里都是可识别的原子条目。
 	ev, err := h.backend.Bus().Apply(command.Transaction{

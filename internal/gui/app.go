@@ -190,6 +190,28 @@ type App struct {
 	renaming    *ui.Signal[string]
 	renameDraft *ui.Signal[string]
 
+	// 页面列表与页面级操作（N-102 / P-106）
+	pageRenaming *ui.Signal[string] // 正在改名的页面 ID
+	pageDraft    *ui.Signal[string]
+	// 页面状态创建入口（C-301：没有状态时给出可操作的按钮，而不是禁用下拉）
+	pageStateOpen *ui.Signal[bool]
+	pageStateName *ui.Signal[string]
+	pageStateText *ui.Signal[string]
+	pageStateVis  *ui.Signal[string]
+
+	// 体检面板（P-106）
+	checkOpen *ui.Signal[bool]
+	checkSet  *ui.Signal[*document.CheckSet]
+
+	// bridgePaused / discPath 是连接面板与状态栏要跟着变的两项状态
+	// （C-204 的接收开关、C-210 的发现文件路径）：信号让弹窗里的内容
+	// 在切换后立刻重建，而不是停在打开那一刻的样子。
+	bridgePaused *ui.Signal[bool]
+	discPath     *ui.Signal[string]
+
+	// revealNode 是"下一帧把这一行滚进大纲视野"的目标（N-101）。
+	revealNode string
+
 	// 检查器草稿
 	nameDraft    *ui.Signal[string]
 	geoDrafts    [4]*ui.Signal[string] // x, y, w, h
@@ -413,6 +435,16 @@ func NewAppWithController(c *Controller) *App {
 		annotBody:         ui.NewSignal(""),
 		pageChoice:        ui.NewSignal(""),
 		pageStateChoice:   ui.NewSignal(""),
+		pageRenaming:      ui.NewSignal(""),
+		pageDraft:         ui.NewSignal(""),
+		pageStateOpen:     ui.NewSignal(false),
+		pageStateName:     ui.NewSignal(""),
+		pageStateText:     ui.NewSignal(""),
+		pageStateVis:      ui.NewSignal(""),
+		checkOpen:         ui.NewSignal(false),
+		bridgePaused:      ui.NewSignal(false),
+		discPath:          ui.NewSignal(""),
+		checkSet:          ui.NewSignalFunc[*document.CheckSet](nil, nil),
 		placementPosition: ui.NewSignal(document.PlacementFlow),
 		placementWMode:    ui.NewSignal(document.SizeFixed),
 		placementHMode:    ui.NewSignal(document.SizeFixed),
@@ -454,7 +486,7 @@ func NewAppWithController(c *Controller) *App {
 	}
 	a.fieldErrs = make(map[string]*ui.Signal[string])
 	for _, key := range []string{
-		errName, errX, errY, errW, errH, errGap, errPadding, errLayout, errRename,
+		errName, errX, errY, errW, errH, errGap, errPadding, errLayout, errRename, errPage,
 	} {
 		a.fieldErrs[key] = ui.NewSignal("")
 	}
@@ -582,6 +614,9 @@ func (a *App) refresh() {
 	}
 	if snap.PageName != "" {
 		a.pageChoice.Set(snap.PageName)
+	} else {
+		// N-209：零页文档没有任何页面，下拉框不能留着上一份文档的最后页名。
+		a.pageChoice.Set("")
 	}
 	// 页面动态状态：只有定义了状态才让下拉框有意义。
 	pageState := stateNoneValue
@@ -597,11 +632,16 @@ func (a *App) refresh() {
 		}
 	}
 	a.pageStateChoice.Set(pageState)
+	a.bridgePaused.Set(a.ctl.AgentPaused())
+	a.discPath.Set(a.bridgeDiscAt)
 	a.publishBridge()
 	if snap.Selected != a.lastChosen {
 		// 换选中部件时不该继续显示上一个部件的报错。
 		a.clearFieldErrors()
 		a.lastChosen = snap.Selected
+		// N-101：画布上选中一个部件时，大纲跟着滚到它那一行（展开由
+		// "始终展开整棵树"保证，见 outlineRow）。
+		a.revealNode = snap.Selected
 		// 新部件的草稿一律以文档为准，不做"保留人类输入"的判断。
 		a.draftBase = nil
 	}
@@ -777,17 +817,27 @@ func (a *App) toolbar() {
 				Style(s.Of(s.MaxWidth(180))).
 				OnChange(a.switchPage)
 
-			// 页面级动态状态：没有状态时禁用并显示"默认（无状态）"，但不整块消失，
-			// 否则切页时右侧控件会横向跳动（C-105）。
+			// 页面级动态状态：没有自定义状态时不再挂一个永远禁用的下拉
+			// （C-301），换成一个能点的"＋ 页面状态"入口；宽度固定为 118，
+			// 两种形态占位一致，切页时右侧控件不会横向跳动（C-105）。
 			ui.Text("状态").Style(descHint)
-			ui.SelectNamed(a.pageStateChoice, a.pageStateNames, pageStateLabel).
-				Label("页面状态").
-				Disabled(func() bool {
-					snap := a.snap.Get()
-					return snap == nil || snap.Page == nil || len(snap.Page.States) == 0
-				}).
-				Style(s.Of(s.Width(118))).
-				OnChange(a.switchPageState)
+			ui.Show(func() bool {
+				snap := a.snap.Get()
+				return snap != nil && snap.Page != nil && len(snap.Page.States) > 0
+			}, func() {
+				ui.SelectNamed(a.pageStateChoice, a.pageStateNames, pageStateLabel).
+					Label("页面状态").
+					Style(s.Of(s.Width(pageStateWidth))).
+					OnChange(a.switchPageState)
+			})
+			ui.Show(func() bool {
+				snap := a.snap.Get()
+				return snap == nil || snap.Page == nil || len(snap.Page.States) == 0
+			}, func() {
+				ui.Box().Style(s.Of(s.Width(pageStateWidth))).Children(func() {
+					a.pageStateButton()
+				})
+			})
 
 			ui.Divider()
 
@@ -806,6 +856,15 @@ func (a *App) toolbar() {
 				ui.Divider()
 
 				a.gridButton()
+				a.checkButton()
+				// 智能体改了东西时给一个"定位变更"入口（C-207）：点一下跳到
+				// 第一个被改的部件，比在一堆高亮框里自己找快得多。
+				ui.Show(func() bool {
+					snap := a.snap.Get()
+					return snap != nil && len(snap.Highlighted) > 0
+				}, func() {
+					a.iconButton("定位变更", "跳到智能体刚改过的部件", iconLocate, a.locateAgentChanges)
+				})
 				a.iconButton("适应窗口", "把整页缩放居中放进窗口 (Ctrl+0)", iconFit, func() {
 					a.fitNow()
 					a.notifyOK("%s", a.fitMessage())
@@ -973,6 +1032,41 @@ func (a *App) gridButton() {
 	})
 }
 
+// pageStateWidth 是工具栏"状态"控件的固定占位：下拉框与"＋ 页面状态"
+// 按钮共用同一个宽度，两种形态互换时右侧按钮不会横向跳动（C-105）。
+// 140 是 mygo 下拉框的最小宽度，写小也会被它顶回去。
+const pageStateWidth float32 = 140
+
+// checkButton 是工具栏的体检入口：有问题时直接显示条数。
+func (a *App) checkButton() {
+	el := a.iconButton("体检", "运行几何与文本体检（wf check 同一套规则）", iconCheck, a.runCheck)
+	// 名字随问题条数变化：读屏软件听到的是"体检 4"，一眼知道现在有几处。
+	el.Label(func() string { return a.checkBadgeLabel() })
+}
+
+// toggleAgentPaused 切换 Bridge 写入开关（C-204）。
+func (a *App) toggleAgentPaused() {
+	next := !a.ctl.AgentPaused()
+	a.ctl.SetAgentPaused(next)
+	if next {
+		a.notifyOK("已暂停接收智能体改动（读取仍可用）")
+		return
+	}
+	a.notifyOK("已恢复接收智能体改动")
+}
+
+// locateAgentChanges 跳到智能体刚改过的部件（C-207）。
+func (a *App) locateAgentChanges() {
+	id := a.ctl.LocateHighlighted()
+	if id == "" {
+		a.notify("没有可定位的变更，可能已被撤销")
+		return
+	}
+	a.revealNode = id
+	a.centerOnNode(id)
+	a.notifyOK("已定位到智能体改动的部件")
+}
+
 // toolbarGroup 是工具栏里的一组按钮：一个 Tab 站点，组内左右键漫游。
 func (a *App) toolbarGroup(children func()) {
 	ui.Row().
@@ -1070,6 +1164,19 @@ func (a *App) statusline() {
 		Label(a11yStatus).
 		Children(func() {
 			ui.Text(a.statusText).Style(s.Of(descHint, s.SingleLine(true)))
+			// C-112：保存状态要**常驻可见**，不能只靠一条会消失的消息。
+			ui.Text(a.savedLabel).Style(s.Of(s.FontSize(fontCaption), s.SingleLine(true),
+				s.Dynamic(func() s.Attr {
+					if a.savedClean() {
+						return s.TextColor(s.Palette.Success)
+					}
+					return s.TextColor(s.Palette.TextMuted)
+				})))
+			// 暂停接收时也要一直看得见（C-204）。
+			ui.Show(func() bool { return a.bridgePaused.Get() }, func() {
+				ui.Text("⏸ 已暂停接收智能体改动").
+					Style(s.Of(s.FontSize(fontCaption), s.TextColor(s.Palette.Warning), s.SingleLine(true)))
+			})
 			ui.Spacer()
 			ui.Text(a.agentSummary).Style(s.Of(descHint, s.SingleLine(true)))
 
@@ -1102,6 +1209,33 @@ func (a *App) statusMessageStyle() s.Attr {
 		}
 		return s.TextColor(s.Palette.TextMuted)
 	}))
+}
+
+// savedClean 报告文档当前有没有未保存的改动。
+func (a *App) savedClean() bool {
+	snap := a.snap.Get()
+	return snap != nil && !snap.Dirty && snap.Path != ""
+}
+
+// savedLabel 是状态栏里的持久保存指示（C-112）。
+//
+// 三种状态一眼可分：未命名（还没有落地路径）、已保存 HH:MM:SS、未保存。
+func (a *App) savedLabel() string {
+	snap := a.snap.Get()
+	if snap == nil {
+		return ""
+	}
+	if snap.Path == "" {
+		return "未命名"
+	}
+	if snap.Dirty {
+		return "未保存改动"
+	}
+	at := a.ctl.SavedAt()
+	if at.IsZero() {
+		return "已保存"
+	}
+	return "已保存 " + at.Format("15:04:05")
 }
 
 func (a *App) statusText() string {
@@ -1176,8 +1310,8 @@ const stateNoneValue = "__none__"
 
 // pageStateLabel 把下拉取值渲染成人类可读的选项名。
 func pageStateLabel(v string) string {
-	if v == stateNoneValue {
-		return "默认（无状态）"
+	if v == stateNoneValue || v == "" {
+		return "默认"
 	}
 	return v
 }
@@ -1596,18 +1730,61 @@ func (a *App) dialogs() {
 		ui.Text(func() string { return "最近活动：" + a.agentActivityText() }).Style(descHint)
 		ui.Text("在终端里运行：").Style(descHint)
 		ui.Text(a.bridgeCommand).Style(s.Of(descBody, s.Font("Consolas")))
+		// 接收开关（C-204）：暂停后写入被拒，读取照常——人可以一边看智能体
+		// 的分析，一边决定放不放它继续改。状态在状态栏与胶囊上一直可见。
 		ui.Row().Style(rowSty).Children(func() {
-			ui.PrimaryButton("复制连接命令").OnClick(func() {
+			ui.Dynamic(func() {
+				if a.bridgePaused.Get() {
+					ui.PrimaryButton("恢复接收改动").
+						Tooltip("恢复后智能体可以继续提交事务").
+						OnClick(func() { a.toggleAgentPaused() })
+				} else {
+					ui.PrimaryButton("暂停接收改动").
+						Tooltip("暂停后智能体的 tx.apply 会被拒绝，读取与保存照常").
+						OnClick(func() { a.toggleAgentPaused() })
+				}
+			})
+			ui.Text(func() string {
+				if a.bridgePaused.Get() {
+					return "当前：已暂停"
+				}
+				return "当前：接收中"
+			}).Style(descHint)
+		})
+
+		a.agentChangesSection()
+
+		ui.Row().Style(rowSty).Children(func() {
+			ui.Button("复制连接命令").OnClick(func() {
 				ui.Current().WriteClipboard(a.bridgeCommand())
 				a.notifyOK("已复制命令：%s", a.bridgeCommand())
 			})
-			ui.Button("复制发现文件路径").OnClick(func() {
-				ui.Current().WriteClipboard(a.bridgeDiscAt)
-				a.notifyOK("已复制发现文件路径")
-			})
+			// C-210：没有发现文件时禁用，不能写空串还提示"已复制"。
+			ui.Button("复制发现文件路径").
+				Disabled(func() bool { return a.discPath.Get() == "" }).
+				Tooltip(func() string {
+					if path := a.discPath.Get(); path != "" {
+						return path
+					}
+					return "还没有发现文件：Bridge 可能未启动或已关闭"
+				}).
+				OnClick(func() {
+					path := a.discPath.Peek()
+					if path == "" {
+						a.notify("发现文件还没准备好，等 Bridge 启动后再复制")
+						return
+					}
+					ui.Current().WriteClipboard(path)
+					a.notifyOK("已复制发现文件路径")
+				})
 			ui.Button("关闭").OnClick(func() { a.agentOpen.Set(false) })
 		})
 	})
+
+	// 体检结果面板（P-106）：每条问题都能点着定位。
+	a.checkPanel()
+	// 页面状态的创建入口（C-301）。
+	a.pageStateDialog()
 
 	ui.Dialog(a.recentOpen, func(panel ui.Element) {
 		panel.Label("最近打开").
@@ -1829,6 +2006,7 @@ const (
 	errPadding = "padding"
 	errLayout  = "layout"
 	errRename  = "rename"
+	errPage    = "page"
 )
 
 // propErrorKey 是某个 props 字段的内联错误键。

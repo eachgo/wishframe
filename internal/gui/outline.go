@@ -16,10 +16,20 @@ func (a *App) outlinePane() {
 		Role(ui.RoleRegion).
 		Label(a11yOutline).
 		Children(func() {
+			// 页面区在最上面（N-102）：页面是比节点更高一层的结构。
+			ui.Dynamic(func() {
+				// 在 Dynamic 里读两个信号：切页与进入/退出改名都会重建这块。
+				renaming := a.pageRenaming.Get()
+				if snap := a.snap.Get(); snap != nil {
+					a.pageBar(snap, renaming)
+				}
+			})
+			ui.Divider()
 			ui.Text("大纲").Style(paneHeadSty)
 			ui.Text("点击选中，双击或 F2 改名，Delete 删除").Style(descHint)
 			ui.ScrollView().
 				Style(s.Of(s.Width(s.Fill), s.Grow(3), s.MinHeight(80))).
+				Label("大纲滚动区").
 				Ref(&a.outlineScroll).
 				Children(func() {
 					ui.Dynamic(func() { a.outlineRows(a.snap.Get()) })
@@ -133,6 +143,13 @@ func (a *App) outlineRow(n *document.Node, depth int, snap *WorkspaceSnapshot, r
 			a.startRename(n.ID)
 		}
 	})
+	// N-101：画布选中一个部件时把这一行滚进大纲视野。元素还没排布时
+	// ScrollIntoView 会等下一帧算好位置再滚，正好合"选中后被看见"的时机。
+	// （"自动展开父级"由这一栏始终展开整棵树满足——这里没有折叠态。）
+	if a.revealNode == n.ID {
+		a.revealNode = ""
+		row.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Center})
+	}
 	// 行首图标：未选中用次要前景色，选中随行文字一起提亮。
 	iconTint := s.Palette.TextMuted
 	if selected {

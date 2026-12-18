@@ -125,6 +125,13 @@ type Controller struct {
 	// preview 是动态状态的"视图预览"（不写文档、不进撤销栈、不标脏，U-201）。
 	preview map[string]previewState
 
+	// agentPaused 是 Bridge 写入开关（C-204）；agentLog 是最近的智能体变更（C-207）。
+	agentPaused bool
+	agentLog    []AgentChange
+
+	// savedAt 是最近一次成功写盘的时刻（状态栏的"已保存"指示用，C-112）。
+	savedAt time.Time
+
 	busSubs  map[int]func(command.Event)
 	busUnsub map[int]func()
 	nextSub  int
@@ -239,6 +246,13 @@ func (c *Controller) Path() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.path
+}
+
+// SavedAt 返回最近一次成功写盘的时刻（零值表示本次会话还没保存过）。
+func (c *Controller) SavedAt() time.Time {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.savedAt
 }
 
 // Dirty 报告是否有未保存改动。
@@ -613,6 +627,7 @@ func (c *Controller) onBusEvent(ev command.Event) {
 		c.lastAgentSummary = ev.Summary
 		// 智能体刚改过的部件全部高亮，人类一眼看出"哪里被改了"。
 		c.highlighted = append([]string(nil), ev.ChangedNodeIDs...)
+		c.recordAgentChange(ev, doc)
 	}
 	c.mu.Unlock()
 
@@ -1447,6 +1462,7 @@ func (c *Controller) writeTo(path string) error {
 	if revAfter == revBefore {
 		c.dirty = false
 	}
+	c.savedAt = time.Now()
 	c.mu.Unlock()
 
 	c.notify()

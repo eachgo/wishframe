@@ -36,7 +36,11 @@ var (
 	// 最近打开（与本套同风格：16×16、0.833 描边、圆头）
 	iconRecent = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><circle cx="8" cy="8" r="5.75"/><path d="M8 4.75 L8 8 L10.75 9.5"/></g></svg>`)
 	// 内联报错（与本套同风格：16×16、圆头）：圆圈感叹号，报错除颜色外还有形状线索。
-	iconError = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round"><g><circle cx="8" cy="8" r="6.1"/><line x1="8" y1="4.9" x2="8" y2="8.8"/><line x1="8" y1="10.85" x2="8" y2="11.05"/></g></svg>`)
+	// 体检（与本套同风格）：方框里一个对勾，检查通过的意思。
+	iconCheck = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2"/><path d="M5.1 8.2 7.1 10.1 10.9 5.9"/></g></svg>`)
+	// 定位变更（与本套同风格）：十字准星。
+	iconLocate = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><circle cx="8" cy="8" r="3.1"/><path d="M8 1.75V3.6M8 12.4v1.85M1.75 8H3.6M12.4 8h1.85"/></g></svg>`)
+	iconError  = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round"><g><circle cx="8" cy="8" r="6.1"/><line x1="8" y1="4.9" x2="8" y2="8.8"/><line x1="8" y1="10.85" x2="8" y2="11.05"/></g></svg>`)
 
 	// 21 种语义控件图标（用于左侧控件托盘与大纲树行首）。
 	// 容器（iconmcp: frame）

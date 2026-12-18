@@ -140,16 +140,17 @@ func TestGuardTabOrderBudget(t *testing.T) {
 		}
 		order = append(order, name)
 	}
-	// 35 → 28（工具栏两组 + 大纲 + 托盘各收成一个站点）。锁在 30 以内留点余量。
-	if len(order) > 30 {
+	// 35 → 31：工具栏两组、页面列表、页面按钮组、大纲、托盘各收成一个站点，
+	// 之后又加了"体检/定位变更"与"＋ 页面状态"入口。锁在 32 留点余量。
+	if len(order) > 32 {
 		t.Fatalf("tab ring is %d stops, want ≤ 30: %v", len(order), order)
 	}
 	// 面板之间必须是"一整块一块"地走：工具栏不超过 6 站（两组按钮 +
-	// 页面下拉 + 状态下拉 + 智能体状态）。
+	// 页面下拉 + 状态入口 + 智能体状态）。
 	toolbar := 0
 	for _, n := range order {
 		switch n {
-		case "新建", "页面", "撤销", "智能体状态", "页面状态":
+		case "新建", "页面", "撤销", "智能体状态", "页面状态", "＋ 页面状态":
 			toolbar++
 		}
 	}

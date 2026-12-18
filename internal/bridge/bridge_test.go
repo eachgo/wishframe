@@ -1497,3 +1497,57 @@ func TestCheckResultNormalizesShapes(t *testing.T) {
 		t.Fatal("empty payload decoded without an error")
 	}
 }
+
+// gatedBackend 在后端之上加一个"人类暂停接收"开关（C-204）。
+type gatedBackend struct {
+	*stubBackend
+	paused bool
+}
+
+func (b *gatedBackend) AgentPaused() bool { return b.paused }
+
+// TestApplyRefusedWhenAgentPaused 暂停期间 tx.apply 被拒绝并说明原因，
+// 其它写（save）与读接口不受影响。
+func TestApplyRefusedWhenAgentPaused(t *testing.T) {
+	base := newTestBackend(t)
+	backend := &gatedBackend{stubBackend: base}
+	h := NewHandler(backend)
+
+	ops := []command.Op{{Type: command.OpRename, PageID: "p_main", NodeID: "n_tree", Name: "renamed"}}
+	params := ApplyParams{Summary: "rename", Ops: ops}
+	// 直接调 Handle：这里要用到"失败"的响应，rpc 助手遇到错误会直接终止。
+	apply := func() Response {
+		raw, err := json.Marshal(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h.Handle(Request{JSONRPC: JSONRPCVersion, ID: json.RawMessage("1"),
+			Method: MethodApply, Params: raw})
+	}
+
+	// 未暂停：正常生效。
+	if resp := apply(); resp.Error != nil {
+		t.Fatalf("apply while running: %+v", resp.Error)
+	}
+
+	backend.paused = true
+	resp := apply()
+	if resp.Error == nil {
+		t.Fatal("a paused backend accepted an agent write")
+	}
+	if resp.Error.Code != CodeUnavailable {
+		t.Fatalf("code = %d, want %d", resp.Error.Code, CodeUnavailable)
+	}
+	if !strings.Contains(resp.Error.Message, "暂停") {
+		t.Fatalf("message = %q, want it to explain the pause", resp.Error.Message)
+	}
+	// 读取仍然可用：暂停不等于断线。
+	if resp, _ := rpc(t, h, MethodSummary, nil); resp.Error != nil {
+		t.Fatalf("reads broke while paused: %+v", resp.Error)
+	}
+	// 恢复后又能写。
+	backend.paused = false
+	if resp := apply(); resp.Error != nil {
+		t.Fatalf("apply after resuming: %+v", resp.Error)
+	}
+}
