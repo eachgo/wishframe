@@ -1551,3 +1551,79 @@ func TestApplyRefusedWhenAgentPaused(t *testing.T) {
 		t.Fatalf("apply after resuming: %+v", resp.Error)
 	}
 }
+
+// TestAddNodeDefaultsToTheOnlyPage 单页文档里省略 page_id 时落到唯一那一页；
+// 多页文档仍然必须显式指定（歧义不猜）。
+func TestAddNodeDefaultsToTheOnlyPage(t *testing.T) {
+	// 单页文档（注意 Bus.Document() 返回克隆体，构造时要先填好再交给 Bus）。
+	doc := document.NewDocument("blank")
+	doc.Pages = []document.Page{{
+		ID: "p_only", Name: "main", Viewport: document.Viewport{W: 800, H: 600},
+		Root: &document.Node{ID: "n_root", Name: "root", Kind: document.KindContainer,
+			Rect: document.Rect{W: 800, H: 600}},
+	}}
+	single := command.NewBus(doc)
+	h := NewHandler(&stubBackend{bus: single, store: storage.NewJSONFileStore()})
+
+	ops := []command.Op{{Type: command.OpAddNode, Node: &document.Node{
+		ID: "n_box", Name: "box", Kind: document.KindCard,
+		Rect: document.Rect{X: 10, Y: 10, W: 100, H: 80},
+	}}}
+	resp := h.Handle(mustRequest(t, MethodApply, ApplyParams{Summary: "add box", Ops: ops}))
+	if resp.Error != nil {
+		t.Fatalf("a single-page document should default the page: %+v", resp.Error)
+	}
+	if page, ok := single.Document().FindPage("p_only"); !ok {
+		t.Fatal("page vanished")
+	} else if _, found := page.FindNode("n_box"); !found {
+		t.Fatalf("the node did not land on the only page: %+v", page.Root.Children)
+	}
+
+	// 多页文档：同样的 op 仍然被拒。
+	two := command.NewBus(fixtureDoc(t))
+	h2 := NewHandler(&stubBackend{bus: two, store: storage.NewJSONFileStore()})
+	resp = h2.Handle(mustRequest(t, MethodApply, ApplyParams{Summary: "add box", Ops: ops}))
+	if resp.Error == nil {
+		t.Fatal("a multi-page document must not guess which page an op means")
+	}
+	if resp.Error.Code != CodeRollback {
+		t.Fatalf("code = %d, want a rollback", resp.Error.Code)
+	}
+	// 原因在 data.reason 里（Message 是给用户看的一句话概括）。
+	if resp.Error.Data == nil || !strings.Contains(resp.Error.Data.Reason, "page_id") {
+		t.Fatalf("error data = %+v, want it to name page_id", resp.Error.Data)
+	}
+
+	// 预检（tx.preview）走同一套默认：换一个还没被占用的节点 ID。
+	previewOps := []command.Op{{Type: command.OpAddNode, Node: &document.Node{
+		ID: "n_box2", Name: "box2", Kind: document.KindCard,
+		Rect: document.Rect{X: 10, Y: 10, W: 100, H: 80},
+	}}}
+	b, err := json.Marshal(PreviewParams{Summary: "add box", Ops: previewOps})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview := h.Handle(Request{JSONRPC: JSONRPCVersion, ID: json.RawMessage("2"),
+		Method: MethodPreview, Params: b})
+	if preview.Error != nil {
+		t.Fatalf("preview: %+v", preview.Error)
+	}
+	raw, _ := json.Marshal(preview.Result)
+	var pv PreviewResult
+	if err := json.Unmarshal(raw, &pv); err != nil {
+		t.Fatal(err)
+	}
+	if !pv.Valid {
+		t.Fatalf("preview rejected a single-page add_node: %+v", pv)
+	}
+}
+
+// mustRequest 组装一次 JSON-RPC 请求。
+func mustRequest(t *testing.T, method string, params any) Request {
+	t.Helper()
+	raw, err := json.Marshal(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Request{JSONRPC: JSONRPCVersion, ID: json.RawMessage("1"), Method: method, Params: raw}
+}

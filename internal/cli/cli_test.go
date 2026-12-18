@@ -165,12 +165,35 @@ func TestSplitArgs(t *testing.T) {
 		t.Fatalf("opts = %+v", opts)
 	}
 
-	// 全局选项可以出现在子命令之后？不行：它们属于子命令，原样下发。
+	// 全局选项写在子命令之后也要生效：`wf mcp --file x` 是人们（和照着
+	// 示例拼命令的智能体）最自然的写法，以前会被静默忽略、转身去找在线 GUI。
 	opts, err = splitArgs([]string{"tree", "--file", "x.json"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if opts.cmd != "tree" || opts.file != "" || len(opts.rest) != 2 {
+	if opts.cmd != "tree" || opts.file != "x.json" {
+		t.Fatalf("late --file was dropped: %+v", opts)
+	}
+	if len(opts.rest) != 0 {
+		t.Fatalf("late globals must not leak into the subcommand args: %v", opts.rest)
+	}
+
+	// 子命令自己的选项不受影响，前后混写也对。
+	opts, err = splitArgs([]string{"tree", "--page", "p_main", "--file", "y.json", "--depth", "2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.file != "y.json" || len(opts.rest) != 4 ||
+		opts.rest[0] != "--page" || opts.rest[2] != "--depth" {
+		t.Fatalf("mixed order broke the subcommand args: %+v / %v", opts, opts.rest)
+	}
+
+	// --flag=value 形式的后置全局选项同样有效。
+	opts, err = splitArgs([]string{"mcp", "--file=z.wfp", "--headless"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.file != "z.wfp" || !opts.headless || opts.cmd != "mcp" || len(opts.rest) != 0 {
 		t.Fatalf("opts = %+v", opts)
 	}
 
@@ -823,5 +846,35 @@ func TestCLIPatchPlacementAndReadBack(t *testing.T) {
 	node, _ := reloaded.FindNodeByID("p_main", "n_tree")
 	if node.Placement != nil {
 		t.Fatalf("placement persisted: %+v", node.Placement)
+	}
+}
+
+// TestMCPAcceptsLateFileFlag `wf mcp --file x`（MCP 配置里最常见的写法）必须
+// 真的进入无头模式，否则智能体拿到的是一句"没有可用的在线 GUI"。
+func TestMCPAcceptsLateFileFlag(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFixture(t, dir)
+
+	frames := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"probe","version":"1"}}}` + "\n" +
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"wishframe_summary","arguments":{}}}` + "\n"
+
+	// --file 放在子命令之后：与放在前面必须完全等价。
+	lateCode, late, lateErr := run(t, frames, "mcp", "--file", path)
+	earlyCode, early, earlyErr := run(t, frames, "--file", path, "mcp")
+	if lateCode != ExitOK {
+		t.Fatalf("wf mcp --file: exit %d, stderr %q", lateCode, lateErr)
+	}
+	if earlyCode != ExitOK {
+		t.Fatalf("wf --file … mcp: exit %d, stderr %q", earlyCode, earlyErr)
+	}
+	if lateErr != "" {
+		t.Fatalf("wf mcp --file wrote to stderr: %q", lateErr)
+	}
+
+	// 两次都要有 summary 结果（说明真的打开了那个文件）。
+	for _, out := range []string{early, late} {
+		if !strings.Contains(out, `page_count\":2`) {
+			t.Fatalf("summary did not come from the fixture file: %q", out)
+		}
 	}
 }

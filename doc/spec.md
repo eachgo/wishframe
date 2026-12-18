@@ -343,6 +343,9 @@ CLI 与 MCP 都只是薄壳，因此两者输出逐字节同源（护栏测试�
   最终位置见 `page.tree` / `node.inspect` 的 `abs_rect`（页面绝对矩形）与 `computed_rect`。
 - `page.tree` 的每个节点同时给出 `computed_rect`（与声明不同时）与 `layout_mode`，
   智能体一次读取即可确认实际落位。
+- **单页文档的 `page_id` 可以省略**：`tx.apply` / `tx.preview` 在文档恰好一页时，
+  给没写 `page_id` 的 op 补上那一页（此时"哪一页"没有歧义）。多页文档仍然必须显式指定，
+  命令层的校验不放宽。
 
 ## 7. 典型人机协作工作流
 

@@ -194,10 +194,55 @@ func splitArgs(args []string) (globalOptions, error) {
 			return opts, usagef("未知的全局选项 %q", arg)
 		}
 		opts.cmd = arg
-		opts.rest = args[i+1:]
+		rest, err := extractLateGlobals(args[i+1:], &opts)
+		if err != nil {
+			return opts, err
+		}
+		opts.rest = rest
 		return opts, nil
 	}
 	return opts, nil
+}
+
+// extractLateGlobals 允许全局选项写在子命令之后（`wf mcp --file x`）。
+//
+// 人们——尤其是照着示例拼命令的智能体——很自然会把 --file 放在最后；
+// 以前这样写会被静默忽略，于是 `wf mcp --file x` 转身去找在线 GUI，
+// 报出一句与真实问题无关的"没有可用的在线 GUI"。这里把已知的全局选项
+// 摘出来，其余原样留给子命令（子命令自己的 --page/--out 等不受影响）。
+func extractLateGlobals(args []string, opts *globalOptions) ([]string, error) {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		name, value, hasValue := strings.Cut(arg, "=")
+		switch name {
+		case "--headless", "-headless":
+			if hasValue {
+				return nil, usagef("%s 不接受取值", name)
+			}
+			opts.headless = true
+			continue
+		case "--file", "-file", "--bridge", "-bridge":
+			if !hasValue {
+				// 只有后面确实还有一个取值时才吞掉它；否则交给子命令按自己的
+				// 规则报错，避免把 "wf --file" 这种残缺写法变成别的样子。
+				if i+1 >= len(args) {
+					out = append(out, arg)
+					continue
+				}
+				i++
+				value = args[i]
+			}
+			if name == "--bridge" || name == "-bridge" {
+				opts.bridgePath = value
+			} else {
+				opts.file = value
+			}
+			continue
+		}
+		out = append(out, arg)
+	}
+	return out, nil
 }
 
 // ── 会话 ────────────────────────────────────────────────────────────────────

@@ -99,6 +99,27 @@ func (h *Handler) dispatch(req Request) (any, *RPCError) {
 	}
 }
 
+// defaultOpPage 给"没写 page_id"的 op 补上唯一的那一页。
+//
+// 只有文档**恰好一页**时才补：此时"哪一页"没有歧义，而智能体在空白原型上
+// 写第一条 add_node 时几乎总是忘掉 page_id——让它因为一个纯格式问题失败，
+// 是把人卡在第一步，学不到任何关于工具的东西。多页文档仍然必须显式指定
+// （引擎的校验不变，`command` 层的 add_node requires page_id 依旧生效）。
+func defaultOpPage(doc *document.Document, ops []command.Op) []command.Op {
+	if doc == nil || len(doc.Pages) != 1 {
+		return ops
+	}
+	id := doc.Pages[0].ID
+	filled := make([]command.Op, len(ops))
+	copy(filled, ops)
+	for i := range filled {
+		if filled[i].PageID == "" {
+			filled[i].PageID = id
+		}
+	}
+	return filled
+}
+
 // ── 各方法实现 ──────────────────────────────────────────────────────────────
 
 func (h *Handler) ping() (any, *RPCError) {
@@ -210,10 +231,11 @@ func (h *Handler) apply(raw json.RawMessage) (any, *RPCError) {
 		return nil, newError(CodeUnavailable, nil, ErrAgentPaused)
 	}
 	// 作者强制为 agent：智能体的每一次批量修改在人类撤销栈里都是可识别的原子条目。
+	ops := defaultOpPage(h.backend.Bus().Document(), p.Ops)
 	ev, err := h.backend.Bus().Apply(command.Transaction{
 		Author:  document.AuthorAgent,
 		Summary: p.Summary,
-		Ops:     p.Ops,
+		Ops:     ops,
 	})
 	if err != nil {
 		return nil, applyError(err)
@@ -347,7 +369,7 @@ func (h *Handler) preview(raw json.RawMessage) (any, *RPCError) {
 	ev, err := tmp.Apply(command.Transaction{
 		Author:  document.AuthorAgent,
 		Summary: p.Summary,
-		Ops:     p.Ops,
+		Ops:     defaultOpPage(tmp.Document(), p.Ops),
 	})
 	if err != nil {
 		// 预检的"失败"本身就是要报告的结果：用 Valid=false 说清楚，

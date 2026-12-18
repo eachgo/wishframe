@@ -207,6 +207,10 @@ wf --file scratch/app.wfp --headless snapshot --out preview.svg         # 5 出�
 `--dry-run` 在文档副本上跑完整校验与体检，`valid:false` 就是"这批会被整批回滚"；
 `--check` 会覆盖本次 ops 涉及的所有页面（含 `add_page` 新建的页）。
 
+单页文档里 op 的 `page_id` 可以省略（服务端补唯一那一页）；多页文档必须显式写。
+`wf` 的全局选项（`--file` / `--headless` / `--bridge`）写在子命令前后都认——
+`wf mcp --file x.wfp` 与 `wf --file x.wfp mcp` 等价。
+
 ### 连接与安全
 
 - Bridge 只监听 `127.0.0.1` 的**随机空闲端口**，每次启动生成新的 32 字节随机 token；
