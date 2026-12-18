@@ -247,7 +247,7 @@ func TestLoadErrors(t *testing.T) {
 		{"empty file", "", "decode"},
 		{"truncated json", `{"schema_version": "0.1",`, "decode"},
 		{"not json", "this is not json at all", "decode"},
-		{"trailing data", `{"schema_version":"0.1","pages":[],"annotations":[]} {"extra":1}`, "trailing data"},
+		{"trailing data", `{"schema_version":"0.1","pages":[],"annotations":[]} {"extra":1}`, "多余内容"},
 		{"unsupported schema", `{"schema_version":"9.9","pages":[],"annotations":[]}`, "invalid document"},
 		{"duplicate names", `{
 			"schema_version": "0.1",

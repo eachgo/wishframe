@@ -57,6 +57,8 @@ func TestGuardNonFiniteGeometryRejected(t *testing.T) {
 	}
 }
 
+// TestGuardGeometryMinSize 宽高低于最小可点尺寸时明确报错，而不是静默把
+// 用户的输入改写成 24×20（P-102）。
 func TestGuardGeometryMinSize(t *testing.T) {
 	a := newTestApp(t)
 	if _, err := a.ctl.AddWidget(document.KindButton); err != nil {
@@ -64,6 +66,7 @@ func TestGuardGeometryMinSize(t *testing.T) {
 	}
 	id := a.ctl.SelectedNodeID()
 	node := mustNodeIn(t, a.ctl, id)
+	before := node.Rect
 
 	a.geoDrafts[0].Set(FormatNumber(node.Rect.X))
 	a.geoDrafts[1].Set(FormatNumber(node.Rect.Y))
@@ -71,12 +74,32 @@ func TestGuardGeometryMinSize(t *testing.T) {
 	a.geoDrafts[3].Set("2")
 	a.commitGeometry()
 
-	got := mustNodeIn(t, a.ctl, id).Rect
-	if got.W < MinNodeWidth || got.H < MinNodeHeight {
-		t.Fatalf("geometry = %+v, want at least %gx%g", got, MinNodeWidth, MinNodeHeight)
+	// 没有提交：几何保持原样，用户还能接着改。
+	if got := mustNodeIn(t, a.ctl, id).Rect; !got.Equal(before) {
+		t.Fatalf("geometry = %+v, want the declared %+v unchanged", got, before)
 	}
-	if !nearly(got.W, MinNodeWidth) || !nearly(got.H, MinNodeHeight) {
-		t.Fatalf("geometry = %+v, want it clamped to exactly the minimum", got)
+	msg := a.fieldError(errW)
+	if !strings.Contains(msg, "宽不能小于") || !strings.Contains(msg, "24") {
+		t.Fatalf("width error = %q, want it to state the minimum", msg)
+	}
+	// 草稿不被改写（不是"悄悄夹到 24"）。
+	if got := a.geoDrafts[2].Peek(); got != "1" {
+		t.Fatalf("draft = %q, want the user's input kept", got)
+	}
+
+	// 改到合法值：错误消失，几何落地。
+	a.geoDrafts[2].Set("120")
+	a.geoDrafts[3].Set("40")
+	if a.errorLooksFixed(errW, "120") {
+		a.clearFieldError(errW)
+	}
+	a.commitGeometry()
+	got := mustNodeIn(t, a.ctl, id).Rect
+	if !nearly(got.W, 120) || !nearly(got.H, 40) {
+		t.Fatalf("geometry = %+v, want 120x40", got)
+	}
+	if a.fieldError(errW) != "" || a.fieldError(errH) != "" {
+		t.Fatalf("stale errors: %q / %q", a.fieldError(errW), a.fieldError(errH))
 	}
 }
 

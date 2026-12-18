@@ -122,6 +122,9 @@ type Controller struct {
 	// pageSelection 记住每页最后一次选中的节点，切页时恢复（N-105）。
 	pageSelection map[string]string
 
+	// preview 是动态状态的"视图预览"（不写文档、不进撤销栈、不标脏，U-201）。
+	preview map[string]previewState
+
 	busSubs  map[int]func(command.Event)
 	busUnsub map[int]func()
 	nextSub  int
@@ -1391,6 +1394,7 @@ func (c *Controller) replaceDocument(bus *command.Bus, path string) {
 	c.guides = nil
 	c.highlighted = nil
 	c.pageSelection = nil
+	c.preview = nil
 	subs := make(map[int]func(command.Event), len(c.busSubs))
 	for id, fn := range c.busSubs {
 		subs[id] = fn

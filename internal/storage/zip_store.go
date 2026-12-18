@@ -124,7 +124,7 @@ func (s *ZipStore) Load(path string) (*document.Document, error) {
 	}
 	var manifest ZipManifest
 	if err := json.Unmarshal(manifestData, &manifest); err != nil {
-		return nil, fmt.Errorf("storage: decode %s of %s: %w", ZipManifestName, path, err)
+		return nil, decodeError(ZipManifestName+" of "+path, err, manifestData)
 	}
 
 	doc := &document.Document{
@@ -146,7 +146,7 @@ func (s *ZipStore) Load(path string) (*document.Document, error) {
 		}
 		var page document.Page
 		if err := json.Unmarshal(data, &page); err != nil {
-			return nil, fmt.Errorf("storage: decode %s of %s: %w", name, path, err)
+			return nil, decodeError(name+" of "+path, err, data)
 		}
 		doc.Pages = append(doc.Pages, page)
 	}
@@ -158,7 +158,7 @@ func (s *ZipStore) Load(path string) (*document.Document, error) {
 		}
 		var anns annotationsFile
 		if err := json.Unmarshal(data, &anns); err != nil {
-			return nil, fmt.Errorf("storage: decode %s of %s: %w", ZipAnnotationsName, path, err)
+			return nil, decodeError(ZipAnnotationsName+" of "+path, err, data)
 		}
 		if anns.Annotations != nil {
 			doc.Annotations = anns.Annotations
@@ -189,7 +189,7 @@ func (s *ZipStore) Save(path string, doc *document.Document) (err error) {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".zip-*")
 	if err != nil {
-		return fmt.Errorf("storage: create temp archive in %s: %w", dir, err)
+		return fmt.Errorf("storage: create temp archive for %s: %w", path, err)
 	}
 	tmpName := tmp.Name()
 	defer func() {
@@ -203,16 +203,16 @@ func (s *ZipStore) Save(path string, doc *document.Document) (err error) {
 		return err
 	}
 	if err = tmp.Sync(); err != nil {
-		return fmt.Errorf("storage: sync temp archive %s: %w", tmpName, err)
+		return fmt.Errorf("storage: sync %s: %w", path, err)
 	}
 	if err = tmp.Close(); err != nil {
-		return fmt.Errorf("storage: close temp archive %s: %w", tmpName, err)
+		return fmt.Errorf("storage: close %s: %w", path, err)
 	}
 	if err = os.Chmod(tmpName, 0o644); err != nil {
-		return fmt.Errorf("storage: chmod temp archive %s: %w", tmpName, err)
+		return fmt.Errorf("storage: chmod %s: %w", path, err)
 	}
 	if err = os.Rename(tmpName, path); err != nil {
-		return fmt.Errorf("storage: rename %s to %s: %w", tmpName, path, err)
+		return fmt.Errorf("storage: replace %s: %w", path, renameCause(err))
 	}
 	return nil
 }

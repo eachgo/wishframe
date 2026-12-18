@@ -35,6 +35,8 @@ var (
 
 	// 最近打开（与本套同风格：16×16、0.833 描边、圆头）
 	iconRecent = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><circle cx="8" cy="8" r="5.75"/><path d="M8 4.75 L8 8 L10.75 9.5"/></g></svg>`)
+	// 内联报错（与本套同风格：16×16、圆头）：圆圈感叹号，报错除颜色外还有形状线索。
+	iconError = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round"><g><circle cx="8" cy="8" r="6.1"/><line x1="8" y1="4.9" x2="8" y2="8.8"/><line x1="8" y1="10.85" x2="8" y2="11.05"/></g></svg>`)
 
 	// 21 种语义控件图标（用于左侧控件托盘与大纲树行首）。
 	// 容器（iconmcp: frame）

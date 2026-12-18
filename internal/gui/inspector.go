@@ -37,12 +37,18 @@ func (a *App) inspectorBody(snap *WorkspaceSnapshot) {
 	}
 
 	ui.Column().Style(sectionSty).Children(func() {
-		// 语义名：回车提交，重名会原地报错且文档不变。
-		a.fieldKey("名称", errName, func() {
+		// 语义名（图层名）：回车提交，重名会原地报错且文档不变。
+		// 它不是画布上的文字——nameHint() 会说明画布显示的是哪个字段（C-111）。
+		a.fieldKeyHint("图层名（大纲与智能体引用）", errName, a.nameHint(n), func() ui.Element {
 			input := ui.TextInput(a.nameDraft)
 			// 聚焦即全选 + 失焦提交（C-102 / C-104）。
 			focusThen(input, a.nameDraft.Peek, a.commitName)
-			input.
+			input.OnChange(func() {
+				if a.errorLooksFixed(errName, a.nameDraft.Peek()) {
+					a.clearFieldError(errName)
+				}
+			})
+			return input.
 				OnSubmit(a.commitName).
 				Label("部件名称").
 				Style(s.Of(s.Width(s.Fill)))
@@ -86,24 +92,99 @@ func (a *App) section(title string) {
 	})
 }
 
-// field 渲染"标签在上、控件在下"的表单项。控件用闭包构造，
-// 这样输入框的 OnSubmit 之类的链式调用不会被 Element 的类型挡住。
-func (a *App) field(label string, control func()) {
-	ui.Column().Style(s.Of(fieldSty, s.Width(s.Fill))).Children(func() {
-		ui.Text(label).Style(descHint)
-		control()
+// fieldSpec 描述一个检查器字段：标签、内联错误键、常驻说明与控件。
+//
+// 会报错的字段高度恒定：标签 + 控件 + **错误槽**。错误槽无论有没有错误都占
+// 同样高度（没有错误时显示 Hint），因此校验失败不会把相邻字段与整列往下挤
+// （V-307 / U-306 / C-117 / P-202）。
+type fieldSpec struct {
+	Label string
+	// ErrKey 是这个字段的内联错误键；空串表示它不会报错。
+	ErrKey string
+	// Hint 是常驻说明：没有错误时显示在错误槽里，并参与 DescribedBy。
+	Hint string
+	// Narrow 为真时与同行字段等分宽度（几何、gap/padding、定位）。
+	Narrow  bool
+	Control func() ui.Element
+}
+
+// field 渲染"标签在上、控件在下"的表单项。
+//
+// 控件用闭包返回 Element：包装层要把 Invalid / ErrorMessage / DescribedBy
+// 挂到**控件本身**上，因此需要拿到它（V-306）。
+func (a *App) field(label string, control func() ui.Element) {
+	a.fieldWith(fieldSpec{Label: label, Control: control})
+}
+
+// fieldKey 是带内联校验的版本。
+func (a *App) fieldKey(label, errKey string, control func() ui.Element) {
+	a.fieldWith(fieldSpec{Label: label, ErrKey: errKey, Control: control})
+}
+
+// fieldKeyHint 除了校验，还带一句常驻说明（例如"画布上显示的是显示文本"）。
+func (a *App) fieldKeyHint(label, errKey, hint string, control func() ui.Element) {
+	a.fieldWith(fieldSpec{Label: label, ErrKey: errKey, Hint: hint, Control: control})
+}
+
+// fieldWith 是三个 field 助手的共同实现。
+func (a *App) fieldWith(spec fieldSpec) {
+	style := s.Of(fieldSty, s.Width(s.Fill))
+	if spec.Narrow {
+		style = s.Of(fieldSty, s.Grow(1), s.MinWidth(0))
+	}
+	ui.Column().Style(style).Children(func() {
+		ui.Text(spec.Label).Style(descHint)
+		control := spec.Control()
+		if !control.Valid() {
+			return
+		}
+		msg, hint := a.fieldSlot(spec.ErrKey, spec.Hint)
+		if hint.Valid() {
+			control.DescribedBy(hint)
+		}
+		if spec.ErrKey == "" {
+			return
+		}
+		errSig := a.errSignal(spec.ErrKey)
+		// 红框 + 错误消息 + 说明都挂在控件本身：辅助技术也能知道"哪个字段错了、
+		// 为什么错"，不只是肉眼看到一行 11px 红字（V-306）。
+		control.Invalid(func() bool { return errSig.Get() != "" })
+		if msg.Valid() {
+			control.ErrorMessage(msg)
+		}
 	})
 }
 
-// fieldKey 是同上的带内联错误版本：错误键为空时不显示任何提示。
-func (a *App) fieldKey(label, errKey string, control func()) {
-	ui.Column().Style(s.Of(fieldSty, s.Width(s.Fill))).Children(func() {
-		ui.Text(label).Style(descHint)
-		control()
-		if errKey != "" {
-			a.errorLine(errKey)
+// fieldSlot 渲染字段下方的固定高度区域，返回其中的错误文本与说明文本。
+//
+// 两个文本元素一直在（只切换可见性），所以槽的高度不随错误出现而变，
+// 触发校验时相邻字段不会跳动（P-202）。
+func (a *App) fieldSlot(errKey, hintText string) (msg, hint ui.Element) {
+	if errKey == "" && hintText == "" {
+		return msg, hint
+	}
+	var errSig *ui.Signal[string]
+	if errKey != "" {
+		errSig = a.errSignal(errKey)
+	}
+	hasErr := func() bool { return errSig != nil && errSig.Get() != "" }
+	ui.Row().Style(inlineSlotStyle).Children(func() {
+		// 错误图标：颜色之外再给一个形状线索（V-306）。
+		icon := ui.Icon(iconError).Style(inlineIconStyle)
+		icon.Hidden(func() bool { return !hasErr() })
+		msg = ui.Text(func() string {
+			if errSig == nil {
+				return ""
+			}
+			return errSig.Get()
+		}).Style(inlineErrorStyle)
+		msg.Hidden(func() bool { return !hasErr() })
+		if hintText != "" {
+			hint = ui.Text(hintText).Style(inlineHintStyle)
+			hint.Hidden(hasErr)
 		}
 	})
+	return msg, hint
 }
 
 // numField 渲染一个 x/y/w/h 数值输入，回车或失焦时一次性提交整个几何。
@@ -112,16 +193,10 @@ func (a *App) numField(label string, idx int) {
 	a.smallFieldKey(label, keys[idx], a.geoDrafts[idx], a.commitGeometry)
 }
 
-// smallField 渲染一个"标签在上、窄输入框在下"的等宽表单项（几何、gap、padding 共用）。
-func (a *App) smallField(label string, sig *ui.Signal[string], onSubmit func()) {
-	a.smallFieldKey(label, "", sig, onSubmit)
-}
-
 // smallFieldKey 带内联错误与失焦提交的窄输入框（C-104）。
 func (a *App) smallFieldKey(label, errKey string, sig *ui.Signal[string], onSubmit func()) {
-	ui.Column().Style(s.Of(fieldSty, s.Grow(1), s.MinWidth(0))).Children(func() {
-		ui.Text(label).Style(descHint)
-		ui.TextInput(sig).
+	a.fieldWith(fieldSpec{Label: label, ErrKey: errKey, Narrow: true, Control: func() ui.Element {
+		input := ui.TextInput(sig).
 			OnSubmit(onSubmit).
 			OnFocus(func(focused bool) {
 				if !focused {
@@ -130,10 +205,14 @@ func (a *App) smallFieldKey(label, errKey string, sig *ui.Signal[string], onSubm
 			}).
 			Label(label + " 输入").
 			Style(s.Of(s.Width(s.Fill)))
-		if errKey != "" {
-			a.errorLine(errKey)
-		}
-	})
+		// P-103：用户把值改回合法后，陈旧的红字立刻消失，不用等下一次失焦提交。
+		input.OnChange(func() {
+			if a.errorLooksFixed(errKey, sig.Peek()) {
+				a.clearFieldError(errKey)
+			}
+		})
+		return input
+	}})
 }
 
 // propFields 渲染整个属性区：短字段两两并排，避免检查器被单行字段撑太长。
@@ -214,8 +293,8 @@ func (a *App) propField(n *document.Node, field string) {
 	if sig == nil {
 		return
 	}
-	a.fieldKey(label, propErrorKey(field), func() {
-		ui.TextInput(sig).
+	a.fieldKeyHint(label, propErrorKey(field), a.propHint(n, field), func() ui.Element {
+		input := ui.TextInput(sig).
 			OnSubmit(func() { a.commitProp(field) }).
 			OnFocus(func(focused bool) {
 				if !focused {
@@ -224,6 +303,12 @@ func (a *App) propField(n *document.Node, field string) {
 			}).
 			Label(label + " 输入").
 			Style(s.Of(s.Width(s.Fill)))
+		input.OnChange(func() {
+			if key := propErrorKey(field); a.errorLooksFixed(key, sig.Peek()) {
+				a.clearFieldError(key)
+			}
+		})
+		return input
 	})
 }
 
@@ -234,8 +319,8 @@ func (a *App) selectPropField(field string, values []string, def func(string) st
 		return
 	}
 	key := propErrorKey(field)
-	a.fieldKey(fieldLabel(field), key, func() {
-		ui.SelectNamed(sig, values, func(v string) string {
+	a.fieldKey(fieldLabel(field), key, func() ui.Element {
+		return ui.SelectNamed(sig, values, func(v string) string {
 			if v == "" {
 				return def("") + "（默认）"
 			}
@@ -268,7 +353,7 @@ func fieldLabel(field string) string {
 	case propActiveIndex:
 		return "默认选中 active_index"
 	case propLabel:
-		return "名称 label"
+		return "显示文本 label"
 	case propText:
 		return "正文 text"
 	case propPlaceholder:
@@ -318,8 +403,8 @@ func (a *App) numericPropField(field string) {
 		}
 		a.clearFieldError(key)
 	}
-	a.fieldKey(label, key, func() {
-		ui.TextInput(sig).
+	a.fieldKey(label, key, func() ui.Element {
+		input := ui.TextInput(sig).
 			OnSubmit(commit).
 			OnFocus(func(focused bool) {
 				if !focused {
@@ -328,6 +413,12 @@ func (a *App) numericPropField(field string) {
 			}).
 			Label(field + " 数值").
 			Style(s.Of(s.Width(s.Fill)))
+		input.OnChange(func() {
+			if a.errorLooksFixed(key, sig.Peek()) {
+				a.clearFieldError(key)
+			}
+		})
+		return input
 	})
 }
 
@@ -416,18 +507,18 @@ var layoutAlignValues = []string{
 // layoutSection 渲染容器的排布参数编辑区。
 func (a *App) layoutSection(n *document.Node) {
 	a.section("布局")
-	a.field("mode", func() {
-		ui.Select(a.layoutMode, layoutModeValues).Label("布局模式").OnChange(a.commitLayout)
+	a.field("mode", func() ui.Element {
+		return ui.Select(a.layoutMode, layoutModeValues).Label("布局模式").OnChange(a.commitLayout)
 	})
 	ui.Row().Style(s.Of(rowSty, s.Width(s.Fill))).Children(func() {
 		a.smallFieldKey("gap", errGap, a.layoutGap, a.commitLayout)
 		a.smallFieldKey("padding", errPadding, a.layoutPadding, a.commitLayout)
 	})
-	a.field("align（跨轴对齐）", func() {
-		ui.Select(a.layoutAlign, layoutAlignValues).Label("跨轴对齐").OnChange(a.commitLayout)
+	a.field("align（跨轴对齐）", func() ui.Element {
+		return ui.Select(a.layoutAlign, layoutAlignValues).Label("跨轴对齐").OnChange(a.commitLayout)
 	})
-	a.field("justify（主轴分布）", func() {
-		ui.Select(a.layoutJustify, layoutJustifyValues).Label("主轴分布").OnChange(a.commitLayout)
+	a.field("justify（主轴分布）", func() ui.Element {
+		return ui.Select(a.layoutJustify, layoutJustifyValues).Label("主轴分布").OnChange(a.commitLayout)
 	})
 	ui.Checkbox(a.layoutClip, "clip（按容器边界裁剪子节点）").OnChange(a.commitLayout)
 }
@@ -486,6 +577,14 @@ func (a *App) stateSection(snap *WorkspaceSnapshot, n *document.Node) {
 	a.section("动态状态")
 
 	states, active := a.ctl.NodeStates(snap.PageID, n.ID)
+	// 预览优先：正在看的分支就是"激活"的那一行（U-201）。
+	if preview := a.ctl.PreviewNodeState(n.ID); preview != "" {
+		active = preview
+	} else if preview := a.ctl.PreviewNodeState(n.ID); preview == "" {
+		// 显式预览"默认"时也要能回到无状态：预览记录里存的是空串，
+		// 这里用文档值兜底即可（切回默认时 delete 掉记录，行为相同）。
+		_ = preview
+	}
 	if len(states) == 0 {
 		ui.Text("暂无状态（下方可新建）").Style(paneMutedSty)
 	}
@@ -493,14 +592,14 @@ func (a *App) stateSection(snap *WorkspaceSnapshot, n *document.Node) {
 		a.stateRow(snap, n, st, st.Name == active)
 	}
 
-	a.field("状态名 name", func() {
-		ui.TextInput(a.stateName).OnSubmit(a.commitState).Label("状态名称").Style(s.Of(s.Width(s.Fill)))
+	a.field("状态名 name", func() ui.Element {
+		return ui.TextInput(a.stateName).OnSubmit(a.commitState).Label("状态名称").Style(s.Of(s.Width(s.Fill)))
 	})
-	a.field("覆盖文案 text（留空则沿用默认）", func() {
-		ui.TextInput(a.stateText).Label("状态文案").Style(s.Of(s.Width(s.Fill)))
+	a.field("覆盖文案 text（留空则沿用默认）", func() ui.Element {
+		return ui.TextInput(a.stateText).Label("状态文案").Style(s.Of(s.Width(s.Fill)))
 	})
-	a.field("可见子节点 visible（名称或 ID，逗号分隔；留空=全部）", func() {
-		ui.TextInput(a.stateVisible).Label("状态可见子节点").Style(s.Of(s.Width(s.Fill)))
+	a.field("可见子节点 visible（名称或 ID，逗号分隔；留空=全部）", func() ui.Element {
+		return ui.TextInput(a.stateVisible).Label("状态可见子节点").Style(s.Of(s.Width(s.Fill)))
 	})
 	ui.Button("保存并激活状态").OnClick(a.commitState)
 }
@@ -516,11 +615,12 @@ func (a *App) stateRow(snap *WorkspaceSnapshot, n *document.Node, st document.No
 			ui.Text(strconv.Itoa(len(st.Visible)) + " 个子节点可见").Style(paneMutedSty)
 		}
 		ui.Spacer()
-		ui.Button("激活").
+		ui.Button("预览").
 			Disabled(func() bool { return active }).
 			Style(s.Of(s.Padding(4, 2), s.FontSize(11))).
 			OnClick(func() {
-				if _, err := a.ctl.SetActiveState(snap.PageID, n.ID, st.Name); err != nil && err != ErrNoChange {
+				// 同 U-201：看一个分支是视图操作，不进撤销栈、不标脏。
+				if err := a.ctl.SetPreviewNodeState(snap.PageID, n.ID, st.Name); err != nil && err != ErrNoChange {
 					a.notifyErr("切换状态失败：%s", humanError(err))
 				}
 			})
@@ -621,8 +721,8 @@ func (a *App) placementSection(n *document.Node) {
 
 // placementForm 是展开后的定位表单。
 func (a *App) placementForm(n *document.Node) {
-	a.field("position（flow 参与排布 / overlay 叠层）", func() {
-		ui.Select(a.placementPosition, placementPositionValues).
+	a.field("position（flow 参与排布 / overlay 叠层）", func() ui.Element {
+		return ui.Select(a.placementPosition, placementPositionValues).
 			Label("定位方式").
 			OnChange(a.commitPlacement)
 	})
@@ -644,8 +744,8 @@ func (a *App) placementForm(n *document.Node) {
 		a.smallFieldKey("w_pct %", pfWPct, a.placementDrafts[pfWPct], a.commitPlacement)
 		a.smallFieldKey("h_pct %", pfHPct, a.placementDrafts[pfHPct], a.commitPlacement)
 	})
-	a.field("anchor（相对父容器的 9 点锚点）", func() {
-		ui.SelectNamed(a.placementAnchor, placementAnchorValues, func(v string) string {
+	a.field("anchor（相对父容器的 9 点锚点）", func() ui.Element {
+		return ui.SelectNamed(a.placementAnchor, placementAnchorValues, func(v string) string {
 			if v == "" {
 				return "（不使用锚点）"
 			}
@@ -673,4 +773,96 @@ func (a *App) placementForm(n *document.Node) {
 		ui.Button("清除定位").OnClick(a.clearPlacementFromInspector)
 		ui.Button("收起").OnClick(func() { a.placementOpen.Set(false) })
 	})
+}
+
+// ── 名称与文案提示（C-111 / U-203） ─────────────────────────────────────────
+
+// displayTextField 返回这个 kind 在画布上真正显示文字的 prop 字段。
+//
+// 检查器里有两个"名字"：图层名（大纲 / 智能体引用，画布不显示）与显示文本
+// （画布上看到的那行字）。把它们分清，用户改上方名字却发现画布没变化时才不会
+// 困惑（C-111）。
+func displayTextField(kind document.NodeKind) string {
+	switch kind {
+	case document.KindButton, document.KindCard, document.KindModal,
+		document.KindPlaceholder, document.KindBreadcrumb:
+		return propLabel
+	case document.KindText, document.KindInput, document.KindTextarea:
+		return propText
+	}
+	return ""
+}
+
+// nameHint 是图层名下面的常驻说明：它告诉用户画布上显示的是哪一个字段。
+func (a *App) nameHint(n *document.Node) string {
+	if n == nil {
+		return ""
+	}
+	// 说明保持一行能放下（错误槽是单行、固定高度），因此只讲最关键的一句：
+	// 画布上显示的不是这个名字。
+	switch displayTextField(n.Kind) {
+	case propLabel:
+		return "画布显示「显示文本 label」，不是这个图层名"
+	case propText:
+		return "画布显示「正文 text」，不是这个图层名"
+	}
+	return "图层名只给大纲与智能体用，画布上不显示"
+}
+
+// propHint 是属性字段下面的常驻说明。文案字段要说明"改了会落到哪里"（U-203）。
+func (a *App) propHint(n *document.Node, field string) string {
+	if n == nil {
+		return ""
+	}
+	if field == propIcon {
+		// 图标字段是半宽窄栏，说明必须短到一行放得下。
+		return "名字见 wf schema icons"
+	}
+	if field != displayTextField(n.Kind) {
+		return ""
+	}
+	state, name, ok := a.activeStateOf(n)
+	if !ok || state.Text == "" {
+		return ""
+	}
+	// 状态覆盖了基础文案：画布上看不到对基础字段的修改，必须说清楚（U-203）。
+	return "状态「" + name + "」覆盖了文案，这里的修改会写进该状态"
+}
+
+// activeStateOf 返回选中部件当前生效的状态（预览优先，其次文档）。
+func (a *App) activeStateOf(n *document.Node) (document.NodeState, string, bool) {
+	snap := a.snap.Peek()
+	if snap == nil || n == nil {
+		return document.NodeState{}, "", false
+	}
+	return a.ctl.activeStateOf(snap.PageID, n.ID)
+}
+
+// commitTextToActiveState 把文案写进当前生效的状态覆盖。
+//
+// 状态用 Text 覆盖了基础文案时，改基础字段画布上不会变（U-203）。与其让用户
+// 对着"没反应"的输入框发呆，不如直接落到他正在看的那条分支上，并在字段旁
+// 说明"这次改动写进了状态"。返回 true 表示已经处理。
+func (a *App) commitTextToActiveState(n *document.Node, field, value string) bool {
+	if n == nil || field != displayTextField(n.Kind) {
+		return false
+	}
+	state, _, ok := a.activeStateOf(n)
+	if !ok || state.Text == "" {
+		return false
+	}
+	if state.Text == value {
+		return true
+	}
+	snap := a.snap.Peek()
+	if snap == nil {
+		return false
+	}
+	state.Text = value
+	if _, err := a.ctl.UpsertState(snap.PageID, n.ID, state, true); err != nil && err != ErrNoChange {
+		a.notifyErr("状态未更新：%s", humanError(err))
+		return true
+	}
+	a.notifyOK("已写入状态「%s」的覆盖文案", state.Name)
+	return true
 }

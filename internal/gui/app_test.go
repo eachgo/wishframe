@@ -271,6 +271,9 @@ func TestInspectorAnnotationToggle(t *testing.T) {
 	if !tt.HasText("要不要加确认弹窗？") {
 		t.Fatalf("annotation body missing from inspector, texts: %v", tt.Texts())
 	}
+	// 检查器比一屏长：先把批注区滚进视野再点。
+	tt.Scroll(ui.Point{X: 1260, Y: 500}, 0, 400)
+	tt.Frame()
 	if err := tt.Click("标记已解决"); err != nil {
 		t.Fatalf("click resolve: %v", err)
 	}
@@ -819,8 +822,8 @@ func inkExtent(img *image.RGBA, r ui.Rect) (int, int) {
 	return minX, maxX
 }
 
-// TestPageStateSelectorAppearsAndSwitches 页面定义状态后，工具栏出现"状态"下拉，
-// 切换它会提交一条 OpSetState 事务。
+// TestPageStateSelectorAppearsAndSwitches 页面定义状态后，工具栏出现"状态"下拉；
+// 切换它是**视图预览**：不提交事务、不进撤销栈、不标脏（U-201）。
 func TestPageStateSelectorAppearsAndSwitches(t *testing.T) {
 	a := newTestApp(t)
 	if _, err := a.ctl.UpsertState(a.ctl.PageID(), "",
@@ -837,6 +840,12 @@ func TestPageStateSelectorAppearsAndSwitches(t *testing.T) {
 		t.Fatalf("page state selector missing: %v", tt.Texts())
 	}
 
+	// 切换前记下文档状态：预览不得动它。
+	rev := a.ctl.Revision()
+	undoBefore := a.ctl.CanUndo()
+	dirtyBefore := a.ctl.Dirty() // 建状态本身是文档改动，脏是正常的
+	pageStateBefore := mustPage(t, a.ctl).ActiveState
+
 	if err := tt.Click("页面状态"); err != nil {
 		t.Fatalf("open page state select: %v", err)
 	}
@@ -845,12 +854,44 @@ func TestPageStateSelectorAppearsAndSwitches(t *testing.T) {
 	}
 	tt.Frame()
 
-	page := mustPage(t, a.ctl)
-	if page.ActiveState != "loading" {
-		t.Fatalf("active state = %q, want loading", page.ActiveState)
+	// 预览生效：快照与下拉框都按"正在看的分支"走。
+	if got := a.ctl.PreviewPageState(a.ctl.PageID()); got != "loading" {
+		t.Fatalf("preview state = %q, want loading", got)
 	}
-	if state, ok := document.ActivePageState(page); !ok || state.Text != "Loading…" {
-		t.Fatalf("resolved page state = %+v ok=%v", state, ok)
+	snap := a.snap.Peek()
+	if snap.PageState.Text != "Loading…" {
+		t.Fatalf("previewed state text = %q", snap.PageState.Text)
+	}
+	if got := a.pageStateChoice.Peek(); got != "loading" {
+		t.Fatalf("selector shows %q, want loading", got)
+	}
+	// 文档、撤销栈、脏标记都不许动（U-201）。
+	if a.ctl.Revision() != rev {
+		t.Fatalf("previewing a state bumped the revision %d → %d", rev, a.ctl.Revision())
+	}
+	if a.ctl.Dirty() != dirtyBefore {
+		t.Fatal("previewing a state changed the dirty flag")
+	}
+	if a.ctl.CanUndo() != undoBefore {
+		t.Fatal("previewing a state pushed an undo entry")
+	}
+	if got := mustPage(t, a.ctl).ActiveState; got != pageStateBefore {
+		t.Fatalf("document active state changed to %q", got)
+	}
+
+	// 切回"默认"：预览清空，画面回到无状态。
+	if err := tt.Click("页面状态"); err != nil {
+		t.Fatalf("open page state select again: %v", err)
+	}
+	if err := tt.Click("默认（无状态）"); err != nil {
+		t.Fatalf("choose default: %v", err)
+	}
+	tt.Frame()
+	if got := a.ctl.PreviewPageState(a.ctl.PageID()); got != "" {
+		t.Fatalf("preview state = %q, want cleared", got)
+	}
+	if a.ctl.Revision() != rev || a.ctl.Dirty() != dirtyBefore {
+		t.Fatal("clearing the preview touched the document")
 	}
 }
 

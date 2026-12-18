@@ -4,8 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/eachgo/wishframe/internal/storage"
 )
 
 // 用户可见的错误文案。
@@ -16,6 +19,10 @@ import (
 
 // quotedName 抓取错误里第一个双引号包裹的名字（重名/未知节点都会带）。
 var quotedName = regexp.MustCompile(`"([^"]+)"`)
+
+// tempSegment 匹配原子写盘用的临时文件名片段（".x.wfp.zip-18374" / ".y.json.tmp-9"）。
+// 随机后缀是实现细节，出现在给用户的报错里只会让人去找一个根本不存在的文件。
+var tempSegment = regexp.MustCompile(`\.[^\\/\s:]*\.(?:tmp|zip)-[0-9A-Za-z]+`)
 
 // humanError 把错误翻成一句中文。认不出的错误保留原文，但去掉层的英文前缀
 // （gui: / storage: / command: op N (xxx): ），保证仍有信息量。
@@ -35,6 +42,13 @@ func humanError(err error) string {
 			return fmt.Sprintf("目标已存在：%s", pathErr.Path)
 		}
 		return fmt.Sprintf("无法读写 %s：%v", pathErr.Path, pathErr.Err)
+	}
+
+	// 解码失败：Reason 是中文原因，别把 encoding/json 的英文原文贴给用户。
+	var decodeErr *storage.DecodeError
+	if errors.As(err, &decodeErr) {
+		return fmt.Sprintf("%s 读不出来：%s。%s",
+			filepath.Base(decodeErr.Source), decodeErr.Problem, openNextStep(decodeErr.Problem))
 	}
 
 	msg := err.Error()
@@ -96,9 +110,73 @@ func humanError(err error) string {
 		return "文档当前不合法，已拒绝写入"
 	case strings.Contains(msg, "unsupported schema_version"):
 		return "这个文件来自更新/更旧的版本，当前版本读不了"
+	// 文档校验失败：底层是英文机器消息，这里翻成"哪里不对 + 怎么办"。
+	case strings.Contains(msg, "invalid document in "):
+		return "文件结构不对：" + documentProblem(msg) +
+			"。请用备份恢复，或让文件里缺的字段补齐后重新打开"
+	case strings.Contains(msg, "has no "):
+		return "这个压缩包不像 Wishframe 原型（缺了内部清单），请确认选对了文件"
+	case strings.Contains(msg, "is missing "):
+		return "这个原型包不完整（少了页面数据），请重新导出或换一个备份"
+	case strings.Contains(msg, "not a zip"), strings.Contains(msg, "zip: not a valid"):
+		return "这个文件不是有效的原型包（可能是别的格式或已损坏）"
 	}
 
-	return cleanErrorPrefix(msg)
+	// 走到这里说明没认出来：至少别把临时文件名与英文 JSON 原文泄露出去。
+	clean := tempSegment.ReplaceAllString(cleanErrorPrefix(msg), "")
+	if jsonReason := jsonReasonOf(msg); jsonReason != "" {
+		return "文件内容不是有效的 JSON：" + jsonReason + "。可以用备份恢复，或修好后重新打开"
+	}
+	return clean
+}
+
+// openNextStep 给"文件读不出来"配一句明确的下一步，而不是只说失败。
+func openNextStep(problem string) string {
+	switch {
+	case strings.Contains(problem, "空的"), strings.Contains(problem, "断了"),
+		strings.Contains(problem, "截断"):
+		return "这个文件没有写完，请找备份或重新导出"
+	case strings.Contains(problem, "本来不是 JSON"), strings.Contains(problem, "非法字符"),
+		strings.Contains(problem, "不是 Wishframe"):
+		return "请确认选对了 .wfp / .wishframe.json 文件"
+	case strings.Contains(problem, "类型不对"):
+		return "可能是被手工改过，请对照 wf schema 修正后重新打开"
+	case strings.Contains(problem, "多余内容"):
+		return "删掉文档结束后那段多余内容再打开"
+	}
+	return "可以用备份恢复，或在编辑器里修好后重新打开"
+}
+
+// documentProblem 从校验错误里挑出"到底哪里不对"。
+func documentProblem(msg string) string {
+	switch {
+	case strings.Contains(msg, "duplicate page name"):
+		return "有重名的页面（页面名必须唯一）"
+	case strings.Contains(msg, "duplicate node name"):
+		return "同一页里有重名的部件（部件名在页内必须唯一）"
+	case strings.Contains(msg, "no pages"), strings.Contains(msg, "at least one page"):
+		return "一页都没有（原型至少需要一个页面）"
+	case strings.Contains(msg, "unknown node kind"), strings.Contains(msg, "invalid kind"):
+		return "有当前版本不认识的部件类型"
+	case strings.Contains(msg, "id is required"), strings.Contains(msg, "no id"):
+		return "有页面或部件缺少 id"
+	case strings.Contains(msg, "unsupported schema_version"):
+		return "schema 版本不被支持"
+	}
+	return "结构不符合当前版本的规范"
+}
+
+// jsonReasonOf 兜住"错误没被包装成 DecodeError"的情况（例如第三方调用路径）。
+func jsonReasonOf(msg string) string {
+	switch {
+	case strings.Contains(msg, "unexpected end of JSON input"):
+		return "内容在中途断了（文件被截断）"
+	case strings.Contains(msg, "invalid character"):
+		return "有非法字符（文件可能被别的程序改坏了）"
+	case strings.Contains(msg, "cannot unmarshal"):
+		return "有字段的类型不对"
+	}
+	return ""
 }
 
 // cleanErrorPrefix 去掉内部前缀，让认不出的错误至少还能读。

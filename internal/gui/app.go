@@ -140,12 +140,20 @@ func buildSnapshot(c *Controller) *WorkspaceSnapshot {
 		CanUndo:     c.CanUndo(),
 		CanRedo:     c.CanRedo(),
 	}
-	if page, ok := doc.FindPage(snap.PageID); ok {
+	if real, ok := doc.FindPage(snap.PageID); ok {
+		// 预览状态（U-201）叠在一份克隆页面上：画布、大纲、命中检测与布局
+		// 读到的都是"正在看的那个分支"，而文档本身没被改动。
+		page := previewPage(real, c.previewOf(snap.PageID))
 		snap.Page = page
 		snap.PageName = page.Name
 		snap.ComputedRects = document.ComputePageLayout(page)
-		if state, ok := document.ActivePageState(page); ok {
+		if state, ok := document.ActivePageState(real); ok {
 			snap.PageState = state
+		}
+		if name := c.PreviewPageState(snap.PageID); name != "" {
+			if state, ok := stateIn(page.States, name); ok {
+				snap.PageState = state
+			}
 		}
 		if snap.Selected != "" {
 			snap.SelectedNode, _ = page.FindNode(snap.Selected)
@@ -579,9 +587,14 @@ func (a *App) refresh() {
 	// 页面动态状态：只有定义了状态才让下拉框有意义。
 	pageState := stateNoneValue
 	if snap.Page != nil && len(snap.Page.States) > 0 {
-		// 真实态：没有激活状态时显示"默认（无状态）"，不拿 States[0] 顶替（U-202）。
-		if snap.Page.ActiveState != "" {
-			pageState = snap.Page.ActiveState
+		// 预览优先（U-201）：下拉框显示"正在看的分支"，而不是文档里那条。
+		// 没有激活状态时显示"默认（无状态）"，不拿 States[0] 顶替（U-202）。
+		active := a.ctl.PreviewPageState(snap.PageID)
+		if active == "" && snap.Page.ActiveState != "" {
+			active = snap.Page.ActiveState
+		}
+		if active != "" {
+			pageState = active
 		}
 	}
 	a.pageStateChoice.Set(pageState)
@@ -1094,15 +1107,24 @@ func (a *App) pageStateNames() []string {
 	return names
 }
 
-// switchPageState 切换页面级动态状态。
+// switchPageState 切换页面级动态状态的**预览**。
+//
+// 只换视图：不提交事务、不进撤销栈、不标脏（U-201）。人类想看的只是"这个
+// 分支长什么样"，那不该变成一条待撤销的文档修改。
 func (a *App) switchPageState() {
 	name := a.pageStateChoice.Peek()
 	if name == stateNoneValue {
-		name = "" // 回到默认：清空激活态
+		name = "" // 回到默认：清空预览
 	}
-	if _, err := a.ctl.SetActiveState(a.ctl.PageID(), "", name); err != nil && err != ErrNoChange {
+	if err := a.ctl.SetPreviewPageState(a.ctl.PageID(), name); err != nil && err != ErrNoChange {
 		a.notifyErr("切换状态失败：%s", humanError(err))
+		return
 	}
+	if name == "" {
+		a.notify("已回到默认状态（预览，不影响文档）")
+		return
+	}
+	a.notify("正在预览状态「%s」（不影响文档与撤销栈）", name)
 }
 
 func (a *App) switchPage() {
@@ -1331,6 +1353,17 @@ func (a *App) commitGeometry() {
 		return
 	}
 
+	// P-102：宽高小于画布最小可点尺寸时，之前会被静默改写成 24×20，用户
+	// 完全看不出自己的输入被改过。现在明确报错，让用户自己决定填多少。
+	if vals[2] < MinNodeWidth {
+		a.setFieldError(errW, fmt.Sprintf("宽不能小于 %g px（再小就点不中了）", MinNodeWidth))
+		return
+	}
+	if vals[3] < MinNodeHeight {
+		a.setFieldError(errH, fmt.Sprintf("高不能小于 %g px（再小就点不中了）", MinNodeHeight))
+		return
+	}
+
 	rect := document.Rect{X: vals[0], Y: vals[1], W: vals[2], H: vals[3]}
 	if _, err := a.ctl.UpdateSelectedGeometry(rect); err != nil {
 		if err == ErrNoChange {
@@ -1353,6 +1386,14 @@ func (a *App) commitProp(field string) {
 	sig := a.propDrafts[field]
 	if sig == nil {
 		return
+	}
+	// U-203：当前状态用覆盖文案时，改基础文案在画布上不可见。
+	// 直接写进那条状态，并在字段旁说明（propHint）。
+	if n, ok := a.ctl.SelectedNode(); ok {
+		if a.commitTextToActiveState(n, field, strings.TrimSpace(sig.Peek())) {
+			a.clearFieldError(propErrorKey(field))
+			return
+		}
 	}
 	key := propErrorKey(field)
 	if _, err := a.ctl.SetSelectedPropText(field, sig.Peek()); err != nil {
@@ -1749,15 +1790,84 @@ func focusThen(input *ui.TextInputElement, value func() string, onBlur func()) {
 // fieldError 返回某个字段当前的错误文案（空串表示没有错误）。
 func (a *App) fieldError(key string) string { return a.errSignal(key).Peek() }
 
-// inlineErrorStyle 是字段下方的报错样式：危险色、小字号、可换行。
-var inlineErrorStyle = s.Of(s.FontSize(11), s.TextColor(s.Palette.Danger))
+// inlineErrorStyle 是字段下方的报错样式：危险色、小字号、单行裁切。
+var inlineErrorStyle = s.Of(
+	s.FontSize(11), s.TextColor(s.Palette.Danger), s.LineHeight(1.2), s.SingleLine(true),
+)
 
-// errorLine 渲染字段下方的内联错误（没有错误时不占位不显示）。
+// inlineHintStyle 是常驻说明：与报错共用同一个槽位，颜色更淡。
+var inlineHintStyle = s.Of(
+	s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.2), s.SingleLine(true),
+)
+
+// inlineIconStyle 是报错槽里的小图标（形状线索，不只有颜色）。
+var inlineIconStyle = s.Of(
+	s.Width(11), s.Height(11), s.TextColor(s.Palette.Danger),
+)
+
+// inlineSlotHeight 是内联错误槽的固定高度。写成常量是为了让"字段高度不随
+// 错误状态变化"这件事可被断言：出现错误前后相邻字段的 y 必须一致（P-202）。
+const inlineSlotHeight float32 = 14
+
+// inlineSlotStyle 是错误槽的布局：单行、固定高、不换行。
+//
+// 固定高度是关键：错误出现/消失都不改变字段总高度，因此整列不会下移
+// （V-307 / U-306 / C-117 / P-202）。
+var inlineSlotStyle = s.Of(
+	s.Direction(s.Horizontal), s.Gap(3), s.Align(s.Center),
+	s.Height(inlineSlotHeight), s.Width(s.Fill),
+	s.Overflow(s.Clip),
+)
+
+// errorLine 是单行内联错误（大纲里内联改名用；检查器字段走固定高度的
+// fieldSlot，高度恒定不跳动）。
 func (a *App) errorLine(key string) {
 	sig := a.errSignal(key)
 	ui.Show(func() bool { return sig.Get() != "" }, func() {
 		ui.Text(func() string { return sig.Get() }).Style(inlineErrorStyle)
 	})
+}
+
+// errorLooksFixed 报告"当前草稿是否已经不会再触发这条错误"（P-103）。
+//
+// 它只判定**输入层面**能判定的那部分（是不是数字、够不够大、是不是空的）；
+// 语义校验（重名、状态引用）仍然留给提交时的命令层，失败会立刻重新写回
+// 同一条内联错误。这样用户改对了字，红字就消失，不用再点一次输入框。
+func (a *App) errorLooksFixed(key, draft string) bool {
+	if key == "" || a.fieldError(key) == "" {
+		return false
+	}
+	text := strings.TrimSpace(draft)
+	switch key {
+	case errName:
+		// 空名肯定是错的；另一个部件占用了这个名字也仍然错。
+		if text == "" {
+			return false
+		}
+		snap := a.snap.Peek()
+		if snap == nil || snap.Page == nil {
+			return true
+		}
+		if other, ok := snap.Page.FindNodeByName(text); ok && other.ID != snap.Selected {
+			return false
+		}
+		return true
+	case errW, errH:
+		v, err := ParseNumber(text)
+		if err != nil {
+			return false
+		}
+		if key == errW {
+			return v >= MinNodeWidth
+		}
+		return v >= MinNodeHeight
+	case errGap, errPadding:
+		v, err := ParseNumber(text)
+		return err == nil && v >= 0
+	}
+	// 其余（x/y、定位数值、数值属性）：能解析成有限数就算改对了。
+	_, err := ParseNumber(text)
+	return err == nil
 }
 
 // ── 大纲键盘导航 ────────────────────────────────────────────────────────────
