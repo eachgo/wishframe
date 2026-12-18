@@ -34,17 +34,16 @@ const (
 // 让注意力留在画布上。
 var (
 	rootStyle  = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Direction(s.Vertical), s.Background(s.Palette.Background))
-	toolbarSty = s.Of(s.Width(s.Fill), s.Padding(8, 6), s.Gap(8), s.Align(s.Center), s.Background(s.Palette.Surface))
+	toolbarSty = s.Of(s.Width(s.Fill), s.Padding(gapField), s.Gap(gapField), s.Align(s.Center), s.Background(s.Palette.Surface))
 	bodySty    = s.Of(s.Grow(1), s.Width(s.Fill), s.Direction(s.Horizontal), s.MinHeight(0))
 
-	paneSty      = s.Of(s.Height(s.Fill), s.Direction(s.Vertical), s.Padding(10), s.Gap(6), s.Background(s.Palette.Surface))
-	paneHeadSty  = s.Of(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
-	paneMutedSty = s.Of(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-	sectionSty   = s.Of(s.Direction(s.Vertical), s.Gap(6))
-	fieldSty     = s.Of(s.Direction(s.Vertical), s.Gap(3))
-	rowSty       = s.Of(s.Direction(s.Horizontal), s.Gap(6), s.Align(s.Center))
+	paneSty      = s.Of(s.Height(s.Fill), s.Direction(s.Vertical), s.Padding(gapSection), s.Gap(gapField), s.Background(s.Palette.Surface))
+	paneMutedSty = s.Of(s.FontSize(fontCaption), s.TextColor(s.Palette.TextMuted))
+	sectionSty   = s.Of(s.Direction(s.Vertical), s.Gap(gapField))
+	fieldSty     = s.Of(s.Direction(s.Vertical), s.Gap(gapTight))
+	rowSty       = s.Of(s.Direction(s.Horizontal), s.Gap(gapField), s.Align(s.Center))
 	scrollSty    = s.Of(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
-	outlineRowOK = s.Of(s.Padding(2, 3), s.Radius(4), s.Cursor(s.CursorPointer))
+	outlineRowOK = s.Of(s.Padding(gapTight, gapTight), s.Radius(4), s.Cursor(s.CursorPointer))
 )
 
 // WorkspaceSnapshot 是三栏工作区一次重绘所需的全部状态的不可变快照。
@@ -736,7 +735,15 @@ func (a *App) View() {
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyS, a.chooseSaveAs)
 	ui.Shortcut(0, ui.KeyF2, a.renameSelected)
 	ui.Shortcut(0, ui.KeyDelete, a.deleteSelected)
-	ui.Shortcut(ui.Cmd, ui.KeyG, func() { a.ctl.ToggleGrid() })
+	ui.Shortcut(ui.Cmd, ui.KeyG, a.toggleGrid)
+	// 键盘缩放（U-303）：Ctrl+= 放大、Ctrl+- 缩小、Ctrl+0 适应窗口。
+	// 滚轮缩放只对鼠标可用，纯键盘用户此前没有缩放手段。
+	ui.Shortcut(ui.Cmd, ui.KeyEqual, func() { a.zoomBy(1.2) })
+	ui.Shortcut(ui.Cmd, ui.KeyMinus, func() { a.zoomBy(1 / 1.2) })
+	ui.Shortcut(ui.Cmd, ui.Key0, func() {
+		a.fitNow()
+		a.notifyOK("%s", a.fitMessage())
+	})
 }
 
 // toolbar 是顶部工具栏：以图标为主，文字只留给"选择器"与状态指示。
@@ -749,16 +756,26 @@ func (a *App) toolbar() {
 		Role(ui.RoleToolbar).
 		Label(a11yToolbar).
 		Children(func() {
-			a.iconButton("新建", "新建空白 main_window 文档", iconNew, a.newDocument)
-			a.iconButton("打开…", "打开原型文件 (Ctrl+O)", iconOpen, a.chooseOpen)
-			a.iconButton("保存", "保存当前文档 (Ctrl+S)", iconSave, a.save)
-			a.iconButton("另存为…", "另存为新的路径 (Ctrl+Shift+S)", iconSaveAs, a.chooseSaveAs)
-			a.iconButton("最近打开", "最近打开的原型文件", iconRecent, a.showRecents)
+			// 工具栏按钮按"文件 / 编辑与视图"分成两个 FocusGroup（U-303）：
+			// Tab 进组一次，组内用左右方向键漫游、回车触发；Tab 再按一次直接
+			// 离开整组。两个下拉框留给 Tab——它们自己要用方向键改值。
+			a.toolbarGroup(func() {
+				a.iconButton("新建", "新建空白 main_window 文档", iconNew, a.newDocument)
+				a.iconButton("打开…", "打开原型文件 (Ctrl+O)", iconOpen, a.chooseOpen)
+				a.iconButton("保存", "保存当前文档 (Ctrl+S)", iconSave, a.save)
+				a.iconButton("另存为…", "另存为新的路径 (Ctrl+Shift+S)", iconSaveAs, a.chooseSaveAs)
+				a.iconButton("最近打开", "最近打开的原型文件", iconRecent, a.showRecents)
+			})
 
 			ui.Divider()
 
 			ui.Text("页面").Style(descHint)
-			ui.Select(a.pageChoice, a.pageNames).Label("页面").OnChange(a.switchPage)
+			// 长页名不能把右侧按钮挤出视口（U-106）：限制宽度 + 截断显示，
+			// 完整名字留给悬浮提示与无障碍名。
+			ui.SelectNamed(a.pageChoice, a.pageNames, shortPageName).
+				Label("页面").
+				Style(s.Of(s.MaxWidth(180))).
+				OnChange(a.switchPage)
 
 			// 页面级动态状态：没有状态时禁用并显示"默认（无状态）"，但不整块消失，
 			// 否则切页时右侧控件会横向跳动（C-105）。
@@ -774,27 +791,28 @@ func (a *App) toolbar() {
 
 			ui.Divider()
 
-			undo := a.iconButton("撤销", "撤销 (Ctrl+Z)", iconUndo, a.undo)
-			undo.Disabled(func() bool {
-				snap := a.snap.Get()
-				return snap == nil || !snap.CanUndo
-			})
-			redo := a.iconButton("重做", "重做 (Ctrl+Y)", iconRedo, a.redo)
-			redo.Disabled(func() bool {
-				snap := a.snap.Get()
-				return snap == nil || !snap.CanRedo
-			})
+			a.toolbarGroup(func() {
+				undo := a.iconButton("撤销", "撤销 (Ctrl+Z)", iconUndo, a.undo)
+				undo.Disabled(func() bool {
+					snap := a.snap.Get()
+					return snap == nil || !snap.CanUndo
+				})
+				redo := a.iconButton("重做", "重做 (Ctrl+Y)", iconRedo, a.redo)
+				redo.Disabled(func() bool {
+					snap := a.snap.Get()
+					return snap == nil || !snap.CanRedo
+				})
 
-			ui.Divider()
+				ui.Divider()
 
-			a.gridButton()
-			a.iconButton("适应窗口", "把整页缩放居中放进窗口", iconFit, func() {
-				a.fitNow()
-				a.notifyOK("%s", a.fitMessage())
-			})
-			a.iconButton("100%", "缩放复位为 100%", iconZoom, func() {
-				a.ctl.SetViewport(IdentityTransform())
-				a.notifyOK("缩放已复位为 100%%")
+				a.gridButton()
+				a.iconButton("适应窗口", "把整页缩放居中放进窗口 (Ctrl+0)", iconFit, func() {
+					a.fitNow()
+					a.notifyOK("%s", a.fitMessage())
+				})
+				a.iconButton("100%", "缩放复位为 100%", iconZoom, func() {
+					a.setZoom(1)
+				})
 			})
 
 			// 只在画布上确实有智能体变更高亮时才出现，点一下确认已知悉。
@@ -874,7 +892,7 @@ func (a *App) agentButton() {
 		Label("智能体状态").
 		Tooltip("查看 Bridge 状态与 wf 连接命令").
 		Style(s.Of(
-			s.Padding(4, 8), s.Radius(6), s.Gap(6),
+			s.Padding(gapTight, gapField), s.MinHeight(24), s.Radius(6), s.Gap(gapField),
 			s.Background(s.Palette.Surface),
 			s.Hover(s.Background(s.Palette.SurfaceHover)),
 			s.Pressed(s.Background(s.Palette.SurfacePressed)),
@@ -955,6 +973,59 @@ func (a *App) gridButton() {
 	})
 }
 
+// toolbarGroup 是工具栏里的一组按钮：一个 Tab 站点，组内左右键漫游。
+func (a *App) toolbarGroup(children func()) {
+	ui.Row().
+		Style(s.Of(s.Direction(s.Horizontal), s.Gap(gapTight), s.Align(s.Center))).
+		FocusGroup(ui.Horizontal).
+		Children(children)
+}
+
+// shortPageName 把过长的页面名压成"开头…结尾"，给工具栏的下拉框用（U-106）。
+//
+// 只是显示层：无障碍名与悬浮提示仍是完整名字，切换页面也照旧按全名匹配。
+func shortPageName(name string) string {
+	const limit = 18
+	runes := []rune(name)
+	if len(runes) <= limit {
+		return name
+	}
+	head := limit * 2 / 3
+	tail := limit - head - 1
+	return string(runes[:head]) + "…" + string(runes[len(runes)-tail:])
+}
+
+// toggleGrid 切换网格并播报新状态（V-107 / U-204：快捷键也要有反馈）。
+func (a *App) toggleGrid() {
+	on := a.ctl.ToggleGrid()
+	a.refresh()
+	if on {
+		a.notifyOK("网格已开启（%gpx）", a.ctl.GridSize())
+		return
+	}
+	a.notify("网格已关闭")
+}
+
+// setZoom 把缩放设到指定倍数并播报结果（键盘快捷键与工具栏按钮共用）。
+func (a *App) setZoom(zoom float64) {
+	vp := a.ctl.Viewport()
+	vp.Zoom = zoom
+	a.ctl.SetViewport(vp.Normalized())
+	msg := "缩放已复位为 100%"
+	if zoom != 1 {
+		msg = fmt.Sprintf("缩放 %d%%", int(zoom*100+0.5))
+	}
+	a.notifyOK("%s", msg)
+}
+
+// zoomBy 以画布中心为锚点步进缩放（U-303：Ctrl+= / Ctrl+-）。
+func (a *App) zoomBy(factor float64) {
+	vp := a.ctl.Viewport()
+	vp.Zoom *= factor
+	a.ctl.SetViewport(vp.Normalized())
+	a.notifyOK("缩放 %d%%", int(vp.Normalized().Zoom*100+0.5))
+}
+
 // headline 组装右侧状态指示：修订号、脏标记与智能体连接占位。
 // 作为绑定使用，必须用 Get 订阅快照信号。
 func (a *App) headline() string {
@@ -991,28 +1062,46 @@ func (a *App) pageNames() []string {
 }
 
 func (a *App) statusline() {
+	// 语义拆分（V-107 / V-302）：整条状态栏不都是 aria-live。文件路径、缩放、
+	// 智能体摘要这些"随时可读的上下文"只是普通文本，把整条栏标成 RoleStatus
+	// 会让读屏软件在每次缩放时都念一遍路径。
 	ui.Row().
-		Style(s.Of(s.Width(s.Fill), s.Padding(8, 4), s.Gap(12), s.Background(s.Palette.Surface))).
-		Role(ui.RoleStatus).
+		Style(s.Of(s.Width(s.Fill), s.Padding(gapField, gapTight), s.Gap(gapSection), s.Background(s.Palette.Surface))).
 		Label(a11yStatus).
 		Children(func() {
 			ui.Text(a.statusText).Style(s.Of(descHint, s.SingleLine(true)))
 			ui.Spacer()
 			ui.Text(a.agentSummary).Style(s.Of(descHint, s.SingleLine(true)))
-			// 反馈区自己的名字会随消息变化，读屏软件在 RoleStatus（aria-live）
-			// 下会把它念出来；颜色随级别变（普通/成功/失败）。
-			ui.Text(a.message).
-				Label(a.message).
-				Style(s.Of(descBody, s.SingleLine(true), s.Dynamic(func() s.Attr {
-					switch a.msgLevel.Get() {
-					case msgOK:
-						return s.TextColor(s.Palette.Success)
-					case msgError:
-						return s.TextColor(s.Palette.Danger)
-					}
-					return s.TextColor(s.Palette.TextMuted)
-				})))
+
+			// 只有反馈消息本身是实时区域：普通/成功走 RoleStatus（aria-live
+			// polite），失败走 RoleAlert（assertive，读屏会打断当前朗读）。
+			// 两条分支互斥显示，切换级别时元素重建，正好触发一次播报。
+			ui.Show(func() bool { return a.msgLevel.Get() == msgError }, func() {
+				ui.Text(a.message).
+					Label(a.message).
+					Role(ui.RoleAlert).
+					Style(a.statusMessageStyle())
+			})
+			ui.Show(func() bool { return a.msgLevel.Get() != msgError }, func() {
+				ui.Text(a.message).
+					Label(a.message).
+					Role(ui.RoleStatus).
+					Style(a.statusMessageStyle())
+			})
 		})
+}
+
+// statusMessageStyle 是状态栏反馈消息的样式：级别决定颜色（V-107）。
+func (a *App) statusMessageStyle() s.Attr {
+	return s.Of(descBody, s.SingleLine(true), s.Dynamic(func() s.Attr {
+		switch a.msgLevel.Get() {
+		case msgOK:
+			return s.TextColor(s.Palette.Success)
+		case msgError:
+			return s.TextColor(s.Palette.Danger)
+		}
+		return s.TextColor(s.Palette.TextMuted)
+	}))
 }
 
 func (a *App) statusText() string {
@@ -1470,9 +1559,10 @@ func (a *App) dialogs() {
 	}
 
 	ui.Dialog(a.pathOpen, func(panel ui.Element) {
-		panel.Style(s.Of(s.Padding(16), s.Gap(10), s.Direction(s.Vertical), s.Width(520)))
-		ui.Text(a.pathTitle).Style(descTitle)
-		ui.Text("选择文件位置：默认存成 .wfp 原型包；也可以写 .wishframe.json 存成单个 JSON（便于 review）。").Style(descHint)
+		panel.Label("选择文件位置").
+			Style(s.Of(s.Padding(gapSection), s.Gap(gapField), s.Direction(s.Vertical), s.Width(520)))
+		ui.Text(a.pathTitle).Style(dialogTitleSty)
+		ui.Text("选择文件位置：默认存成 .wfp 原型包；也可以写 .wishframe.json 存成单个 JSON（便于 review）。").Style(descHintProse)
 		pathInput := ui.TextInput(a.pathDraft)
 		selectAllOnFocus(pathInput, a.pathDraft.Peek)
 		pathInput.
@@ -1497,8 +1587,9 @@ func (a *App) dialogs() {
 	})
 
 	ui.Dialog(a.agentOpen, func(panel ui.Element) {
-		panel.Style(s.Of(s.Padding(16), s.Gap(gapField), s.Direction(s.Vertical), s.Width(560)))
-		ui.Text("智能体连接").Style(descTitle)
+		panel.Label("智能体连接").
+			Style(s.Of(s.Padding(gapSection), s.Gap(gapField), s.Direction(s.Vertical), s.Width(560)))
+		ui.Text("智能体连接").Style(dialogTitleSty)
 		// 这几行都随 Bridge 状态变化，交给绑定（函数）而不是在视图体里读一次。
 		ui.Text(a.agentStatusText).Style(descBody)
 		ui.Text(func() string { return "发现文件：" + a.agentDiscoveryText() }).Style(descHint)
@@ -1519,10 +1610,11 @@ func (a *App) dialogs() {
 	})
 
 	ui.Dialog(a.recentOpen, func(panel ui.Element) {
-		panel.Style(s.Of(s.Padding(16), s.Gap(gapField), s.Direction(s.Vertical), s.Width(600)))
-		ui.Text("最近打开").Style(descTitle)
+		panel.Label("最近打开").
+			Style(s.Of(s.Padding(gapSection), s.Gap(gapField), s.Direction(s.Vertical), s.Width(600)))
+		ui.Text("最近打开").Style(dialogTitleSty)
 		ui.Text("最多保留 8 个文件，点一项直接打开；不存在的项可以清理掉。").Style(descHint)
-		ui.Column().Style(s.Of(s.Direction(s.Vertical), s.Gap(4), s.Width(s.Fill))).Children(func() {
+		ui.Column().Style(s.Of(s.Direction(s.Vertical), s.Gap(gapTight), s.Width(s.Fill))).Children(func() {
 			ui.Dynamic(func() {
 				a.recentsVersion.Get()
 				a.recentRows(0, true)
@@ -1539,8 +1631,9 @@ func (a *App) dialogs() {
 	})
 
 	ui.Dialog(a.confirmOpen, func(panel ui.Element) {
-		panel.Style(s.Of(s.Padding(16), s.Gap(10), s.Direction(s.Vertical), s.Width(520)))
-		ui.Text("有未保存的改动").Style(paneHeadSty)
+		panel.Label("有未保存的改动").
+			Style(s.Of(s.Padding(gapSection), s.Gap(gapField), s.Direction(s.Vertical), s.Width(520)))
+		ui.Text("有未保存的改动").Style(dialogTitleSty)
 		ui.Text(a.confirmQuestion).Style(paneMutedSty)
 		ui.Row().Style(rowSty).Children(func() {
 			ui.PrimaryButton("保存并继续").OnClick(a.confirmSaveAndContinue)
@@ -1550,8 +1643,9 @@ func (a *App) dialogs() {
 	})
 
 	ui.Dialog(a.pinOpen, func(panel ui.Element) {
-		panel.Style(s.Of(s.Padding(16), s.Gap(10), s.Direction(s.Vertical), s.Width(480)))
-		ui.Text("钉一条批注").Style(paneHeadSty)
+		panel.Label("钉一条批注").
+			Style(s.Of(s.Padding(gapSection), s.Gap(gapField), s.Direction(s.Vertical), s.Width(480)))
+		ui.Text("钉一条批注").Style(dialogTitleSty)
 		ui.Row().Style(rowSty).Children(func() {
 			ui.Text("类型").Style(descHint)
 			ui.Select(a.pinKind, annotationKindValues()).Label("批注类型")
@@ -1792,12 +1886,12 @@ func (a *App) fieldError(key string) string { return a.errSignal(key).Peek() }
 
 // inlineErrorStyle 是字段下方的报错样式：危险色、小字号、单行裁切。
 var inlineErrorStyle = s.Of(
-	s.FontSize(11), s.TextColor(s.Palette.Danger), s.LineHeight(1.2), s.SingleLine(true),
+	s.FontSize(fontCaption), s.TextColor(s.Palette.Danger), s.LineHeight(1.2), s.SingleLine(true),
 )
 
 // inlineHintStyle 是常驻说明：与报错共用同一个槽位，颜色更淡。
 var inlineHintStyle = s.Of(
-	s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.2), s.SingleLine(true),
+	s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.2), s.SingleLine(true),
 )
 
 // inlineIconStyle 是报错槽里的小图标（形状线索，不只有颜色）。
@@ -1814,7 +1908,7 @@ const inlineSlotHeight float32 = 14
 // 固定高度是关键：错误出现/消失都不改变字段总高度，因此整列不会下移
 // （V-307 / U-306 / C-117 / P-202）。
 var inlineSlotStyle = s.Of(
-	s.Direction(s.Horizontal), s.Gap(3), s.Align(s.Center),
+	s.Direction(s.Horizontal), s.Gap(gapTight), s.Align(s.Center),
 	s.Height(inlineSlotHeight), s.Width(s.Fill),
 	s.Overflow(s.Clip),
 )
@@ -2149,12 +2243,12 @@ func (a *App) recentRows(limit int, withRemove bool) {
 		path := p
 		name, dir := recentLabel(path)
 		missing := !fileExists(path)
-		ui.Row().Style(s.Of(rowSty, s.Width(s.Fill), s.Gap(6))).Children(func() {
+		ui.Row().Style(s.Of(rowSty, s.Width(s.Fill), s.Gap(gapField))).Children(func() {
 			link := ui.ButtonBase().
 				Label("打开 " + name).
 				Tooltip(path).
 				Style(s.Of(
-					s.Grow(1), s.MinWidth(0), s.Padding(3, 6), s.Radius(5),
+					s.Grow(1), s.MinWidth(0), s.Padding(gapTight, gapField), s.MinHeight(24), s.Radius(5),
 					s.Background(s.Palette.Surface),
 					s.Hover(s.Background(s.Palette.SurfaceHover)),
 					s.Pressed(s.Background(s.Palette.SurfacePressed)),
@@ -2162,7 +2256,7 @@ func (a *App) recentRows(limit int, withRemove bool) {
 				)).
 				OnClick(func() { a.openRecent(path) })
 			link.Children(func() {
-				ui.Column().Style(s.Of(s.Direction(s.Vertical), s.Gap(1), s.Grow(1), s.MinWidth(0))).Children(func() {
+				ui.Column().Style(s.Of(s.Direction(s.Vertical), s.Grow(1), s.MinWidth(0))).Children(func() {
 					ui.Text(name).Style(s.Of(descBody, s.SingleLine(true)))
 					label := dir
 					if missing {
@@ -2173,7 +2267,7 @@ func (a *App) recentRows(limit int, withRemove bool) {
 			})
 			if withRemove {
 				ui.Button("移除").
-					Style(s.Of(s.Padding(4, 2), s.FontSize(11))).
+					Style(compactButtonSty).
 					OnClick(func() {
 						a.forgetRecent(path)
 						a.notifyOK("已从最近打开移除 %s", name)

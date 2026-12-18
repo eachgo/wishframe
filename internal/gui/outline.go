@@ -1,7 +1,6 @@
 package gui
 
 import (
-	"fmt"
 	"strconv"
 
 	s "github.com/egoist/mygo/style"
@@ -44,10 +43,13 @@ func (a *App) outlineRows(snap *WorkspaceSnapshot) {
 	}
 	// 在 Dynamic 的追踪作用域里用 Get 订阅改名状态，改名态切换才会重建这一栏。
 	renaming := a.renaming.Get()
+	// FocusGroup（U-303 的 Tab 顺序）：整棵大纲是**一个** Tab 站点，进去以后
+	// 用方向键在行间移动（行自己已经处理 Up/Down/Home/End，因此仍然按树走）。
 	ui.Column().
-		Style(s.Of(s.Direction(s.Vertical), s.Gap(1), s.Width(s.Fill))).
+		Style(s.Of(s.Direction(s.Vertical), s.Gap(gapTight), s.Width(s.Fill))).
 		Role(ui.RoleTree).
 		Label("语义节点").
+		FocusGroup(ui.Vertical).
 		Children(func() {
 			var walk func(n *document.Node, depth int)
 			walk = func(n *document.Node, depth int) {
@@ -64,7 +66,8 @@ func (a *App) outlineRows(snap *WorkspaceSnapshot) {
 }
 
 func (a *App) outlineRow(n *document.Node, depth int, snap *WorkspaceSnapshot, renaming string) {
-	indent := s.Padding(3, 4+float32(depth)*14)
+	// 缩进按 4px 网格走：每层 16px，行首 4px（P-204）。
+	indent := s.Padding(gapTight, gapTight+float32(depth)*16)
 
 	// 改名态：把这一行换成输入框，回车或失焦提交、Esc 放弃。
 	if renaming == n.ID {
@@ -96,11 +99,20 @@ func (a *App) outlineRow(n *document.Node, depth int, snap *WorkspaceSnapshot, r
 	if selected {
 		style = s.Of(style, s.Background(s.Palette.Selection), s.Radius(4))
 	}
+	// 层级给真实值（U-301 / C-118）：之前只有一句"第 N 层"的 role
+	// description，读屏软件拿不到树的 aria-level，只能念那句话。
+	//
+	// 有子节点的行再标 Expanded(true)——它确实一直展开着（这一栏没有折叠）。
+	// 刻意**不**标 Expandable：mygo v1.0.0-beta.13 没有给自定义元素设置该
+	// 状态的公开 API，而且这一栏目前不能折叠，声称"可展开"会让读屏软件
+	// 提示一个不存在的展开操作（宁可少说，也不说错）。
+	children := document.VisibleChildren(n)
 	row := ui.Row().
 		Style(style).
 		Role(ui.RoleTreeItem).
 		Label(n.Name).
-		RoleDescription(fmt.Sprintf("第 %d 层", depth+1)).
+		Level(depth + 1).
+		Expanded(len(children) > 0).
 		AccessSelected(selected).
 		Focusable().
 		OnClick(func() { a.ctl.Select(n.ID) })
@@ -129,7 +141,8 @@ func (a *App) outlineRow(n *document.Node, depth int, snap *WorkspaceSnapshot, r
 	row.Children(func() {
 		ui.Icon(KindIcon(n.Kind)).
 			Style(s.Of(s.Width(14), s.Height(14), s.TextColor(iconTint)))
-		ui.Text(n.Name).Style(s.Of(s.FontSize(12), s.FontWeight(weightOf(n.Kind == document.KindContainer))))
+		ui.Text(n.Name).Style(s.Of(descBody, s.LineHeight(lineBody),
+			s.FontWeight(weightOf(n.Kind == document.KindContainer))))
 		if count := snap.OpenCounts[n.ID]; count > 0 {
 			ui.Badge(strconv.Itoa(count))
 		}
@@ -137,11 +150,15 @@ func (a *App) outlineRow(n *document.Node, depth int, snap *WorkspaceSnapshot, r
 }
 
 // widgetTray 是 21 种语义控件的插入托盘，按类别每行三个。
+//
+// 托盘是**一个** Tab 站点（FocusGroup）：Tab 进来后用方向键在控件间漫游，
+// 回车插入。之前 21 个格子各占一个 Tab 站点，键盘用户要按二十多次才能
+// 走到检查器（U-303）。
 func (a *App) widgetTray() {
-	ui.Column().Style(sectionSty).Children(func() {
+	ui.Column().Style(sectionSty).FocusGroup(ui.Horizontal | ui.Vertical).Children(func() {
 		kinds := document.AllNodeKinds
 		for i := 0; i < len(kinds); i += 3 {
-			ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Gap(4))).Children(func() {
+			ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Gap(gapTight))).Children(func() {
 				for j := i; j < i+3 && j < len(kinds); j++ {
 					a.trayButton(kinds[j])
 				}
@@ -161,7 +178,7 @@ func (a *App) trayButton(kind document.NodeKind) {
 		Tooltip("插入 " + label).
 		Style(s.Of(
 			s.Grow(1), s.MinWidth(0),
-			s.Padding(3, 4), s.Radius(5), s.Gap(4),
+			s.Padding(gapTight), s.MinHeight(24), s.Radius(5), s.Gap(gapTight),
 			s.Background(s.Palette.Surface),
 			s.Hover(s.Background(s.Palette.SurfaceHover)),
 			s.Pressed(s.Background(s.Palette.SurfacePressed)),
@@ -170,7 +187,7 @@ func (a *App) trayButton(kind document.NodeKind) {
 		OnClick(func() { a.addWidget(kind) })
 	el.Children(func() {
 		ui.Icon(KindIcon(kind)).Style(s.Of(s.Width(15), s.Height(15)))
-		ui.Text(label).Style(s.Of(s.FontSize(11)))
+		ui.Text(label).Style(s.Of(s.FontSize(fontCaption)))
 	})
 }
 

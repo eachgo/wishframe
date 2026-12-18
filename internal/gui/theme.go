@@ -17,25 +17,56 @@ import (
 //
 // 具体比值由 theme_test.go 直接计算锁定。
 
-// 字号阶梯（V-201 / V-202）。
+// 字号阶梯（V-201 / V-202 / P-204）。
 //
-// 之前所有标签都在 11/12px 之间打转，差 1px 看不出层级。现在分三层：
-//   - 小节标题 13px 半粗主色（descTitle）
-//   - 正文与输入 12px 主色（descBody）
-//   - 辅助提示 11px 次色（descHint）
+// 一屏里只允许这五档字号，全部从这里取；internal/gui 里不再出现零散的
+// FontSize(11/12) 字面量。层级是"越大越粗越靠上"：
 //
-// 面板标题（大纲/检查器）与小节标题同号但更靠上，靠留白拉开层级。
-var (
-	descTitle   = s.Of(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
-	descBody    = s.Of(s.FontSize(12), s.TextColor(s.Palette.Text))
-	descHint    = s.Of(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-	descEyebrow = s.Of(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted))
+//	fontPane     14px 半粗  面板标题、弹窗标题（同位级，同一号）
+//	fontSection  13px 半粗  小节标题
+//	fontBody     12px 常规  正文、输入、列表项名称
+//	fontCaption  11px 常规  辅助提示、小按钮文字
+//	fontMicro    10.5px 常规 内联报错/说明槽、角标
+//
+// 面板标题原本是 12px、小节标题 13px——层级是反的，这里一并纠正。
+const (
+	fontPane    float32 = 14
+	fontSection float32 = 13
+	fontBody    float32 = 12
+	fontCaption float32 = 11
+	fontMicro   float32 = 10.5
 )
 
-// 间距节奏（V-205 / P-204）：小节之间 14px，小节内字段 8px，标签与控件 4px。
+// 正文行高：1.5 倍。默认行高约 1.08em，中文多行文本会挤成一坨（N-201）。
+const lineBody float32 = 1.5
+
+var (
+	// 面板标题与弹窗标题同一号（V-202 / N-206）：两者都是"这一块的标题"，
+	// 没有理由一大一小。
+	paneHeadSty    = s.Of(s.FontSize(fontPane), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+	dialogTitleSty = paneHeadSty
+	descTitle      = s.Of(s.FontSize(fontSection), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+	descBody       = s.Of(s.FontSize(fontBody), s.TextColor(s.Palette.Text))
+	descProse      = s.Of(descBody, s.LineHeight(lineBody))
+	descHint       = s.Of(s.FontSize(fontCaption), s.TextColor(s.Palette.TextMuted))
+	descHintProse  = s.Of(descHint, s.LineHeight(lineBody))
+	descEyebrow    = s.Of(s.FontSize(fontCaption), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted))
+
+	// compactButtonSty 是小尺寸操作按钮（批注行、状态行、定位按钮）：
+	// 文字可以小，但点击目标按无障碍下限 ≥24×24 保证（U-304 / C-119）。
+	compactButtonSty = s.Of(
+		s.Padding(gapTight), s.MinHeight(24), s.MinWidth(24),
+		s.FontSize(fontCaption), s.Radius(4),
+	)
+)
+
+// 间距节奏（V-205 / P-204）：全部落在 4px 网格上。
+//
+//	小节之间 12px，小节内字段 8px，标签与控件 4px，控件内边距 4/8px。
 const (
-	gapSection = 14.0
+	gapSection = 12.0
 	gapField   = 8.0
+	gapTight   = 4.0
 )
 
 // LightTheme 返回调优过的浅色主题。
@@ -49,6 +80,10 @@ func LightTheme() *ui.Theme {
 	t.Success = s.RGB(0x16, 0x65, 0x34)
 	t.Danger = s.RGB(0xb9, 0x1c, 0x1c)
 	t.Warning = s.RGB(0xb4, 0x53, 0x09)
+	// 焦点环（V-101 / U-308）：默认是 55% 透明度的强调色，压在面板上合成出
+	// #82A4F0，对 #F4F4F5 只有 2.24:1——键盘用户几乎看不见。改成不透明的
+	// 强调色：对面板 4.70:1、对纸面 5.17:1、对画布底 4.04:1（WCAG 3:1）。
+	t.Focus = t.Accent
 	return t
 }
 
@@ -62,6 +97,13 @@ func DarkTheme() *ui.Theme {
 	t.Success = s.RGB(0x4a, 0xde, 0x80)
 	t.Danger = s.RGB(0xf8, 0x71, 0x71)
 	t.Warning = s.RGB(0xfb, 0xbf, 0x24)
+	// 主按钮与强调色（V-100 / U-308）：默认 #3B82F6 上的白字只有 3.68:1，
+	// 不够正文 4.5:1。压深到 #2563EB（白字 5.17:1），悬停/按下仍保持 ≥4.5。
+	t.Accent = s.RGB(0x25, 0x63, 0xeb)
+	t.AccentHover = s.RGB(0x2f, 0x6c, 0xf0)
+	t.AccentPressed = s.RGB(0x1d, 0x4e, 0xd8)
+	// 焦点环同样换成不透明色：合成后的浅蓝在深底上只剩 3.0 上下。
+	t.Focus = s.RGB(0x60, 0xa5, 0xfa)
 	return t
 }
 

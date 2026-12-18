@@ -459,12 +459,12 @@ func (a *App) annotationSection(snap *WorkspaceSnapshot, nodeID string) {
 func (a *App) annotationRow(ann document.Annotation) {
 	resolved := ann.Status == document.StatusResolved
 	row := ui.Column().Style(s.Of(
-		s.Padding(6), s.Radius(4), s.Gap(2),
+		s.Padding(gapField), s.Radius(4), s.Gap(gapTight),
 		s.Background(s.Palette.Surface),
 	))
 	row.Children(func() {
 		ui.Row().Style(rowSty).Children(func() {
-			ui.Text(AnnotationKindLabel(ann.Kind)).Style(s.Of(s.FontSize(11), s.FontWeight(s.Semibold)))
+			ui.Text(AnnotationKindLabel(ann.Kind)).Style(s.Of(s.FontSize(fontCaption), s.FontWeight(s.Semibold)))
 			ui.Text(AnnotationStatusLabel(ann.Status)).Style(paneMutedSty)
 			ui.Spacer()
 			label := "标记已解决"
@@ -472,7 +472,7 @@ func (a *App) annotationRow(ann document.Annotation) {
 				label = "重新打开"
 			}
 			ui.Button(label).
-				Style(s.Of(s.Padding(4, 2), s.FontSize(11))).
+				Style(compactButtonSty).
 				OnClick(func() { a.toggleAnnotation(ann.ID) })
 		})
 		ui.Text(ann.Body).Style(s.Of(descBody, s.LineHeight(1.5)))
@@ -610,14 +610,14 @@ func (a *App) stateRow(snap *WorkspaceSnapshot, n *document.Node, st document.No
 		if active {
 			name += " ●"
 		}
-		ui.Text(name).Style(s.Of(s.FontSize(12), s.FontWeight(weightOf(active))))
+		ui.Text(name).Style(s.Of(descBody, s.FontWeight(weightOf(active))))
 		if len(st.Visible) > 0 {
 			ui.Text(strconv.Itoa(len(st.Visible)) + " 个子节点可见").Style(paneMutedSty)
 		}
 		ui.Spacer()
 		ui.Button("预览").
 			Disabled(func() bool { return active }).
-			Style(s.Of(s.Padding(4, 2), s.FontSize(11))).
+			Style(compactButtonSty).
 			OnClick(func() {
 				// 同 U-201：看一个分支是视图操作，不进撤销栈、不标脏。
 				if err := a.ctl.SetPreviewNodeState(snap.PageID, n.ID, st.Name); err != nil && err != ErrNoChange {
@@ -625,7 +625,7 @@ func (a *App) stateRow(snap *WorkspaceSnapshot, n *document.Node, st document.No
 				}
 			})
 		ui.Button("删除").
-			Style(s.Of(s.Padding(4, 2), s.FontSize(11))).
+			Style(compactButtonSty).
 			OnClick(func() {
 				if _, err := a.ctl.DeleteState(snap.PageID, n.ID, st.Name); err != nil {
 					a.notifyErr("删除状态失败：%s", humanError(err))

@@ -23,6 +23,9 @@ func (a *App) canvasPane() {
 	box := ui.Box().
 		Style(s.Of(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0))).
 		Role(ui.RoleRegion).
+		// 区域必须有名字（U-301 / C-118）：空标签的地标在读屏里只是一串
+		// "region"，用户不知道自己在哪。页面上下文放在 RoleDescription 里，
+		// 名字保持稳定（"画布"），测试与快捷键提示都按这个名字找。
 		Label(a11yCanvas).
 		RoleDescription("线框画布：方向键微调选中部件（Shift 十像素），空格或中键平移").
 		Focusable()
@@ -274,23 +277,26 @@ func (a *App) emptyGuide() {
 		Style(s.Of(
 			s.Width(s.Fill), s.Height(s.Fill),
 			s.Align(s.Center), s.Justify(s.Center),
-			s.Direction(s.Vertical), s.Padding(24),
+			s.Direction(s.Vertical), s.Padding(gapSection*2),
 		)).
 		PassThrough(true).
 		Children(func() {
 			ui.Column().
 				Style(s.Of(
-					s.Width(440), s.Padding(20), s.Gap(gapField), s.Direction(s.Vertical),
+					s.Width(440), s.Padding(gapSection*2), s.Gap(gapSection), s.Direction(s.Vertical),
 					s.Radius(10), s.Background(s.Palette.Background),
 					s.BorderWidth(1), s.BorderColor(s.Palette.Border),
 				)).
 				Children(func() {
+					// 首屏引导卡的层级：卡片标题 13px 半粗、小标题同号、
+					// 正文 12px/1.5 倍行高（V-203 / N-201）——之前正文是 11px
+					// 提示色，比按钮文字还小，看着像脚注。
 					ui.Text("从这里开始搭第一张线框").Style(descTitle)
 					ui.Text("点左侧「控件」托盘里的任一控件，它会插入到当前选中的容器或页面根。").
-						Style(descHint)
+						Style(descProse)
 					ui.Text("也可以交给智能体").Style(descTitle)
 					ui.Text("在终端运行 wf（或接入 MCP），智能体就能读画布、按事务改布局。").
-						Style(descHint)
+						Style(descProse)
 					ui.Row().Style(rowSty).Children(func() {
 						ui.PrimaryButton("打开示例").OnClick(a.openSample)
 						ui.Button("打开文件…").OnClick(a.chooseOpen)

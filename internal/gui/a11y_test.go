@@ -59,10 +59,35 @@ func TestGuardThemeContrast(t *testing.T) {
 		if r := contrastRatio(th.Border, th.Surface); r < 3 {
 			t.Errorf("%s: Border on Surface = %.2f:1, want ≥ 3", tc.name, r)
 		}
-		// 强调色上的文字：这一对来自 mygo 的主题（深色 #3B82F6 上的白字只有
-		// 3.68:1），我们不改主题的强调色，只要求它至少达到大字号门槛 3:1。
-		if r := contrastRatio(th.AccentText, th.Accent); r < 3 {
-			t.Errorf("%s: AccentText on Accent = %.2f:1, want ≥ 3", tc.name, r)
+		// 主按钮（V-100 / U-308）：强调色上的文字是**正文**，必须 4.5:1。
+		// 深色主题默认的 #3B82F6 只有 3.68:1，这里锁住我们调深后的值，
+		// 顺带管住悬停/按下两档（它们同样是白字）。
+		for _, fg := range []struct {
+			name string
+			c    s.Color
+		}{
+			{"Accent", th.Accent},
+			{"AccentHover", th.AccentHover},
+			{"AccentPressed", th.AccentPressed},
+		} {
+			if r := contrastRatio(th.AccentText, fg.c); r < 4.5 {
+				t.Errorf("%s: AccentText on %s = %.2f:1, want ≥ 4.5", tc.name, fg.name, r)
+			}
+		}
+		// 焦点环（V-101 / U-308）：非文本对比度 ≥ 3:1，且必须对**两种**底色
+		// 都成立——环会落在面板上，也会落在画布底上。
+		for _, bg := range []struct {
+			name string
+			c    s.Color
+		}{{"background", th.Background}, {"surface", th.Surface}} {
+			if r := contrastRatio(th.Focus, bg.c); r < 3 {
+				t.Errorf("%s: Focus on %s = %.2f:1, want ≥ 3", tc.name, bg.name, r)
+			}
+		}
+		// 强调色作为**填充**（主按钮底色、选中态）也要从底色里跳出来，
+		// 否则按钮的边界就只剩文字本身（WCAG 1.4.11 的 3:1）。
+		if r := contrastRatio(th.Accent, th.Background); r < 3 {
+			t.Errorf("%s: Accent on Background = %.2f:1, want ≥ 3", tc.name, r)
 		}
 	}
 }
