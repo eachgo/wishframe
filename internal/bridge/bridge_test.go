@@ -1441,3 +1441,59 @@ func TestAnnotationsResultShapeStable(t *testing.T) {
 		t.Fatalf("unfiltered page_id = %q (%v)", empty, err)
 	}
 }
+
+// TestCheckResultNormalizesShapes doc.check 的两种返回形态都归约成确定的形状，
+// 客户端不再依据"我请求了几页"去猜服务端回了什么。
+func TestCheckResultNormalizesShapes(t *testing.T) {
+	single := json.RawMessage(`{"revision":4,"page_id":"p_main","page_name":"main",
+		"issues":[{"kind":"overlaps","severity":"warning","node_id":"n1","message":"m"}],
+		"counts":{"overlaps":1},"errors":0,"warnings":1}`)
+	grouped := json.RawMessage(`{"revision":4,"pages":[{"revision":4,"page_id":"p_main",
+		"issues":[{"kind":"overlaps","severity":"warning","node_id":"n1","message":"m"}],
+		"counts":{"overlaps":1},"warnings":1},{"page_id":"p_dlg","issues":[],"counts":{}}],
+		"errors":0,"warnings":1}`)
+
+	// 单页请求 + 单页返回 → 单页报告（既有输出结构不变）。
+	out, err := CheckResult(single, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, ok := out.(document.CheckReport)
+	if !ok {
+		t.Fatalf("single result = %T, want document.CheckReport", out)
+	}
+	if report.PageID != "p_main" || report.Warnings != 1 || len(report.Issues) != 1 {
+		t.Fatalf("report = %+v", report)
+	}
+
+	// 单页请求但服务端回了多页集合 → 保持集合（不丢页、也不假装只有一页）。
+	out, err = CheckResult(grouped, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, ok := out.(document.CheckSet)
+	if !ok {
+		t.Fatalf("two-page result = %T, want document.CheckSet", out)
+	}
+	if len(kept.Pages) != 2 || kept.Pages[1].PageID != "p_dlg" {
+		t.Fatalf("pages lost: %+v", kept.Pages)
+	}
+
+	// 多页请求 + 单页返回 → 包成一个一页的集合。
+	out, err = CheckResult(single, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, ok := out.(document.CheckSet)
+	if !ok {
+		t.Fatalf("multi result = %T, want document.CheckSet", out)
+	}
+	if len(set.Pages) != 1 || set.Pages[0].PageID != "p_main" || set.Warnings != 1 {
+		t.Fatalf("normalized = %+v", set)
+	}
+
+	// 空入参：明确报错，而不是悄悄返回空报告。
+	if _, err := CheckResult(nil, false); err == nil {
+		t.Fatal("empty payload decoded without an error")
+	}
+}

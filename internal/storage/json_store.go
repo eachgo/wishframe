@@ -28,16 +28,25 @@ func (s *JSONFileStore) Load(path string) (*document.Document, error) {
 	if err != nil {
 		return nil, fmt.Errorf("storage: read %s: %w", path, err)
 	}
+	return DecodeJSON(data, path)
+}
+
+// DecodeJSON 从内存里的单文件 JSON 解出一份校验过的文档。
+//
+// source 只用于错误信息（可以是路径或"内置示例"这样的标签）。
+// Load 与内嵌示例共用这一份解码逻辑：两条路都必须拒绝损坏、尾随数据与
+// 校验不通过的文档。
+func DecodeJSON(data []byte, source string) (*document.Document, error) {
 	doc := &document.Document{}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	if err := dec.Decode(doc); err != nil {
-		return nil, fmt.Errorf("storage: decode %s: %w", path, err)
+		return nil, fmt.Errorf("storage: decode %s: %w", source, err)
 	}
 	if err := dec.Decode(new(struct{})); !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("storage: %s has trailing data after the JSON document", path)
+		return nil, fmt.Errorf("storage: %s has trailing data after the JSON document", source)
 	}
 	if err := doc.Validate(); err != nil {
-		return nil, fmt.Errorf("storage: invalid document in %s: %w", path, err)
+		return nil, fmt.Errorf("storage: invalid document in %s: %w", source, err)
 	}
 	return doc, nil
 }

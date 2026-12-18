@@ -675,3 +675,323 @@ func TestGuardLayoutEditPreservesJustifyAndClip(t *testing.T) {
 		t.Fatalf("align = %q, want center", got.Align)
 	}
 }
+
+// ── 0.4.0：挂起动作不得残留（U-102 / U-205 / U-302 / P-107） ────────────────
+
+// TestGuardEscClosingPathDialogDropsPending Esc 关掉的另存为对话框必须丢掉挂起的关窗，
+// 之后一次正常另存为不能把窗口关掉。
+func TestGuardEscClosingPathDialogDropsPending(t *testing.T) {
+	dir := t.TempDir()
+	a, tt := dirtyApp(t)
+	id := a.ctl.SelectedNodeID()
+
+	closed := false
+	if a.RequestClose(func() { closed = true }) {
+		t.Fatal("a dirty document must not close silently")
+	}
+	tt.Frame()
+	if err := tt.Click("保存并继续"); err != nil {
+		t.Fatalf("save and continue: %v", err)
+	}
+	tt.Frame()
+	if !a.pathOpen.Peek() {
+		t.Fatal("saving without a path should ask for one")
+	}
+	if a.pendingAfterSave == nil {
+		t.Fatal("the pending close should be held while the dialog is open")
+	}
+
+	// Esc 关闭：Dialog 只把 pathOpen 置 false，不走"取消"按钮。
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if a.pathOpen.Peek() {
+		t.Fatal("Escape did not close the dialog")
+	}
+	if a.pendingAfterSave != nil {
+		t.Fatal("Escape closed the dialog but kept the pending close")
+	}
+
+	// 之后手动另存为：保存成功，但绝不能替用户关窗。
+	if err := tt.Click("另存为…"); err != nil {
+		t.Fatalf("open save as: %v", err)
+	}
+	tt.Frame()
+	if a.pendingAfterSave != nil {
+		t.Fatal("opening the dialog by hand must not resurrect a pending action")
+	}
+	target := filepath.Join(dir, "after-esc.wishframe.json")
+	if err := tt.Focus("文件路径"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type(target)
+	if err := tt.Click("确定"); err != nil {
+		t.Fatalf("confirm save as: %v", err)
+	}
+	tt.Frame()
+	if closed {
+		t.Fatal("the Esc-cancelled close ran during a manual save")
+	}
+	if a.ctl.Dirty() {
+		t.Fatal("the manual save should have written the file")
+	}
+	if _, ok := mustPage(t, a.ctl).FindNode(id); !ok {
+		t.Fatal("the document was replaced by a stale pending action")
+	}
+}
+
+// TestGuardBackdropCloseDropsPending 点遮罩关闭同样要清算挂起动作。
+func TestGuardBackdropCloseDropsPending(t *testing.T) {
+	a, tt := dirtyApp(t)
+	closed := false
+	if a.RequestClose(func() { closed = true }) {
+		t.Fatal("a dirty document must not close silently")
+	}
+	tt.Frame()
+	if err := tt.Click("保存并继续"); err != nil {
+		t.Fatalf("save and continue: %v", err)
+	}
+	tt.Frame()
+	if !a.pathOpen.Peek() {
+		t.Fatal("path dialog did not open")
+	}
+
+	// 点面板之外（左上角）就是遮罩。
+	tt.ClickAt(ui.Point{X: 4, Y: 4})
+	tt.Frame()
+	if a.pathOpen.Peek() {
+		t.Fatal("pressing the backdrop did not close the dialog")
+	}
+	if a.pendingAfterSave != nil {
+		t.Fatal("the backdrop closed the dialog but kept the pending close")
+	}
+
+	// 再走一次"保存并继续"，这次老老实实保存：挂起动作必须照常执行一次。
+	if a.RequestClose(func() { closed = true }) {
+		t.Fatal("still dirty")
+	}
+	tt.Frame()
+	if err := tt.Click("保存并继续"); err != nil {
+		t.Fatalf("save and continue again: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Focus("文件路径"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type(filepath.Join(t.TempDir(), "real.wishframe.json"))
+	if err := tt.Click("确定"); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	tt.Frame()
+	if !closed {
+		t.Fatal("a successful save-and-continue should have run the pending close")
+	}
+}
+
+// TestGuardSaveAsFailureDropsPending 另存为写盘失败后必须清零挂起动作。
+func TestGuardSaveAsFailureDropsPending(t *testing.T) {
+	a, tt := dirtyApp(t)
+	// 系统对话框"选"了一个父目录不存在的路径：写盘必然失败。
+	bad := filepath.Join(t.TempDir(), "no-such-dir", "x.wishframe.json")
+	a.pickSave = func(string) (string, error) { return bad, nil }
+	closed := false
+	if a.RequestClose(func() { closed = true }) {
+		t.Fatal("dirty document must not close")
+	}
+	tt.Frame()
+	if err := tt.Click("保存并继续"); err != nil {
+		t.Fatalf("save and continue: %v", err)
+	}
+	tt.Frame()
+	// 系统对话框在协程里返回；结果可能已经落地（失败 → 清掉挂起动作）。
+	// 先直接验证同步失败分支，避免依赖协程时序。
+	waitFor(t, tt, func() bool {
+		return strings.Contains(a.msg.Peek(), "保存失败")
+	})
+	if a.pendingAfterSave != nil {
+		t.Fatal("a failed save must drop the pending action")
+	}
+	if closed {
+		t.Fatal("a failed save ran the pending close")
+	}
+	if _, err := os.Stat(bad); err == nil {
+		t.Fatal("the failing save created a file after all")
+	}
+
+	// 之后正常保存不能替用户关窗。
+	target := filepath.Join(t.TempDir(), "later.wishframe.json")
+	a.saveAsPicked(target)
+	if closed {
+		t.Fatal("the stale pending close survived a failed save")
+	}
+	if a.ctl.Dirty() {
+		t.Fatal("the later save should have written the file")
+	}
+}
+
+// TestGuardSampleOpensFromAnyWorkingDir 内置示例走 //go:embed：与工作目录无关。
+func TestGuardSampleOpensFromAnyWorkingDir(t *testing.T) {
+	dir := t.TempDir()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(wd) })
+
+	a := newTestApp(t)
+	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
+	tt.Frame()
+	a.openSample()
+	tt.Frame()
+
+	page, ok := a.ctl.Page()
+	if !ok {
+		t.Fatal("no page after opening the sample")
+	}
+	if len(page.Root.Children) == 0 {
+		t.Fatal("the embedded sample came back empty")
+	}
+	// 示例是"未命名文档"：没有路径，第一次保存会询问位置。
+	if a.ctl.Path() != "" {
+		t.Fatalf("sample should open untitled, path = %q", a.ctl.Path())
+	}
+	if a.ctl.Dirty() {
+		t.Fatal("a freshly opened sample must not be dirty")
+	}
+	if !tt.HasText("已打开内置示例") {
+		t.Fatalf("no confirmation shown: %v", tt.Texts())
+	}
+
+	// 切到不存在 testdata/ 的目录也照样能打开：再打开一次做保证。
+	a.openSample()
+	tt.Frame()
+	if p2, ok := a.ctl.Page(); !ok || len(p2.Root.Children) == 0 {
+		t.Fatal("reopening the sample from another directory failed")
+	}
+}
+
+// TestGuardSaveAsPickedFailureClearsPending 同步失败分支：SaveAs 报错时
+// 必须立刻丢掉挂起动作，且绝不执行它（U-102 / U-205）。
+func TestGuardSaveAsPickedFailureClearsPending(t *testing.T) {
+	a, tt := dirtyApp(t)
+	closed := false
+	if a.RequestClose(func() { closed = true }) {
+		t.Fatal("dirty document must not close")
+	}
+	tt.Frame()
+	if err := tt.Click("保存并继续"); err != nil {
+		t.Fatalf("save and continue: %v", err)
+	}
+	tt.Frame()
+	if a.pendingAfterSave == nil {
+		t.Fatal("pending action missing while the dialog is open")
+	}
+
+	bad := filepath.Join(t.TempDir(), "no-such-dir", "x.wishframe.json")
+	a.saveAsPicked(bad)
+	if a.pendingAfterSave != nil {
+		t.Fatal("a failed save must drop the pending action")
+	}
+	if closed {
+		t.Fatal("a failed save ran the pending close")
+	}
+	if !strings.Contains(a.msg.Peek(), "保存失败") {
+		t.Fatalf("no failure feedback: %q", a.msg.Peek())
+	}
+	if !a.ctl.Dirty() {
+		t.Fatal("a failed save must leave the document dirty")
+	}
+}
+
+// ── 0.4.0：人类正在输入的草稿不被智能体刷新冲掉（P-303） ────────────────────
+
+// TestGuardAgentRefreshKeepsTyping 人类正在改名字/几何时，智能体提交事务并触发
+// refresh()，草稿区不能把人类已经敲进去的字冲回文档值。
+func TestGuardAgentRefreshKeepsTyping(t *testing.T) {
+	a, tt := dirtyApp(t)
+	id := a.ctl.SelectedNodeID()
+	tt.Frame()
+
+	// 人类在"名称"框里打字，还没回车提交。
+	if err := tt.Focus("部件名称"); err != nil {
+		t.Fatalf("focus name: %v", err)
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("human_typing")
+	if got := a.nameDraft.Peek(); got != "human_typing" {
+		t.Fatalf("draft = %q", got)
+	}
+	// 几何框也留一个未提交的草稿（窄输入框没有独立无障碍名，
+	// 这里按输入框实际写信号的方式模拟键入）。
+	a.geoDrafts[0].Set("321")
+
+	// 智能体改同一个部件的名字与位置（AuthorAgent → refresh 会跑）。
+	if _, err := a.ctl.Bus().Apply(command.Transaction{
+		Author:  document.AuthorAgent,
+		Summary: "agent renames and moves the node",
+		Ops: []command.Op{
+			{Type: command.OpRename, PageID: a.ctl.PageID(), NodeID: id, Name: "agent_name"},
+			{Type: command.OpMoveResize, PageID: a.ctl.PageID(), NodeID: id,
+				Rect: &document.Rect{X: 777, Y: 88, W: 120, H: 40}},
+		},
+	}); err != nil {
+		t.Fatalf("agent transaction: %v", err)
+	}
+	tt.Frame()
+
+	// 草稿仍然是人类敲的字（智能体的值没有覆盖它）。
+	if got := a.nameDraft.Peek(); got != "human_typing" {
+		t.Fatalf("name draft was clobbered by the agent refresh: %q", got)
+	}
+	if got := a.geoDrafts[0].Peek(); got != "321" {
+		t.Fatalf("x draft was clobbered by the agent refresh: %q", got)
+	}
+	// 文档里已经是智能体的值：草稿没被冲掉，但也没假装文档变了。
+	if got := mustNode(t, a.ctl, id).Name; got != "agent_name" {
+		t.Fatalf("document name = %q", got)
+	}
+
+	// 人类提交：文档接受人类的输入。
+	a.commitName()
+	if got := mustNode(t, a.ctl, id).Name; got != "human_typing" {
+		t.Fatalf("committing the draft did not win: %q", got)
+	}
+}
+
+// TestGuardAgentRefreshSyncsUntouchedDrafts 人类没有动过的字段照常跟随文档。
+func TestGuardAgentRefreshSyncsUntouchedDrafts(t *testing.T) {
+	a, tt := dirtyApp(t)
+	id := a.ctl.SelectedNodeID()
+	tt.Frame()
+
+	if _, err := a.ctl.Bus().Apply(command.Transaction{
+		Author:  document.AuthorAgent,
+		Summary: "agent renames the node",
+		Ops: []command.Op{
+			{Type: command.OpRename, PageID: a.ctl.PageID(), NodeID: id, Name: "agent_only"},
+			{Type: command.OpMoveResize, PageID: a.ctl.PageID(), NodeID: id,
+				Rect: &document.Rect{X: 64, Y: 48, W: 90, H: 30}},
+		},
+	}); err != nil {
+		t.Fatalf("agent transaction: %v", err)
+	}
+	a.refresh()
+
+	if got := a.nameDraft.Peek(); got != "agent_only" {
+		t.Fatalf("untouched name draft = %q, want the agent value", got)
+	}
+	if got := a.geoDrafts[0].Peek(); got != "64" {
+		t.Fatalf("untouched x draft = %q, want 64", got)
+	}
+
+	// 切换选中部件后，草稿必须整体跟随新部件（不做"保留人类输入"的判断）。
+	a.ctl.Select(mustPage(t, a.ctl).Root.ID)
+	a.refresh()
+	if got := a.geoDrafts[2].Peek(); got != FormatNumber(mustPage(t, a.ctl).Root.Rect.W) {
+		t.Fatalf("after switching selection the draft did not follow: %q", got)
+	}
+}

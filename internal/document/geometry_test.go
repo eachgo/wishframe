@@ -1,6 +1,7 @@
 package document
 
 import (
+	"encoding/json"
 	"math"
 	"strings"
 	"testing"
@@ -359,5 +360,58 @@ func TestTableRowCells(t *testing.T) {
 	// 列数非法时不崩。
 	if got := TableRowCells("a|b", 0); got != nil {
 		t.Fatalf("zero columns = %v", got)
+	}
+}
+
+// TestCheckSetUnmarshalToleratesSingleReport 解码层同时吃两种返回形态：
+// 按页分组的 CheckSet，以及只有一页时的 CheckReport。
+func TestCheckSetUnmarshalToleratesSingleReport(t *testing.T) {
+	single := `{"revision":7,"page_id":"p_a","page_name":"a","viewport":{"w":100,"h":100},
+		"issues":[{"kind":"out_of_viewport","severity":"warning","node_id":"n1","message":"m"}],
+		"counts":{"out_of_viewport":1},"errors":0,"warnings":1}`
+	var set CheckSet
+	if err := json.Unmarshal([]byte(single), &set); err != nil {
+		t.Fatalf("single report: %v", err)
+	}
+	if set.Revision != 7 || len(set.Pages) != 1 || set.Pages[0].PageID != "p_a" {
+		t.Fatalf("wrapped = %+v", set)
+	}
+	if set.Warnings != 1 || set.Errors != 0 {
+		t.Fatalf("aggregates = errors %d warnings %d", set.Errors, set.Warnings)
+	}
+	if set.Pages[0].Counts[IssueOutOfViewport] != 1 {
+		t.Fatalf("counts lost: %v", set.Pages[0].Counts)
+	}
+
+	// 本来就是集合：原样解出，不重复包裹。
+	grouped := `{"revision":9,"pages":[{"page_id":"p_a","issues":[],"counts":{}},
+		{"page_id":"p_b","issues":[],"counts":{}}],"errors":0,"warnings":0}`
+	var two CheckSet
+	if err := json.Unmarshal([]byte(grouped), &two); err != nil {
+		t.Fatalf("grouped: %v", err)
+	}
+	if len(two.Pages) != 2 || two.Pages[1].PageID != "p_b" || two.Revision != 9 {
+		t.Fatalf("grouped = %+v", two)
+	}
+
+	// 空集合：pages 保持空切片（不是 nil），输出永远是 [] 而不是 null。
+	var empty CheckSet
+	if err := json.Unmarshal([]byte(`{"revision":1,"pages":[]}`), &empty); err != nil {
+		t.Fatal(err)
+	}
+	if empty.Pages == nil {
+		t.Fatal("pages decoded as nil, want an empty slice")
+	}
+
+	// 往返：编码回来仍是 CheckSet 形态。
+	raw, err := json.Marshal(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"pages"`) {
+		t.Fatalf("re-encoded set has no pages: %s", raw)
+	}
+	if err := json.Unmarshal([]byte(`not json`), &set); err == nil {
+		t.Fatal("garbage decoded without an error")
 	}
 }

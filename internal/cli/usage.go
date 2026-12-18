@@ -97,9 +97,9 @@ layout 语义、批注分类、placement 字段、全部事务原语与字段形
 `,
 	"check": `wf check — 页面几何与文本体检
 
-用法: wf check [--page <id|name>] [--all] [--pages a,b]
+用法: wf check [--page <id|name>] [--all] [--pages a,b] [--strict]
 
-输出四类诊断（每条带 node_id、severity、说明）：
+输出五类诊断（每条带 node_id、severity、说明）：
   overlaps           同级兄弟重叠（排除 overlay/百分比锚点定位的浮动节点）
   out_of_parent      子节点超出父容器
   out_of_viewport    节点超出页面视口
@@ -111,6 +111,10 @@ layout 语义、批注分类、placement 字段、全部事务原语与字段形
   --pages a,b 查列举的页面，返回按页分组的结果
   --all       查全部页面
   省略 --page 时等价于 --all（多页文档按页分组返回）
+  --strict    有任何诊断时以退出码 1 结束（报告照常打印，供 CI / 自检脚本）
+
+未指定 --page 时一律返回按页分组的 {"revision","pages":[...],"errors","warnings"}；
+--page 且只有一页时返回单页 {"revision","page_id","issues",...}。
 
 推荐闭环（盲测智能体照此走即可自检）：
   wf new scratch/app.wfp --page p_main

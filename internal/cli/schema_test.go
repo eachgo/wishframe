@@ -1000,3 +1000,127 @@ func TestAnnotationsShapeStable(t *testing.T) {
 		t.Fatalf("unfiltered page_id = %q (%v)", pageID, err)
 	}
 }
+
+// TestCheckMultiPageDefault 省略 --page 时返回按页分组的报告：两页都在，
+// issues/counts 不为 null，errors/warnings 是真实汇总（曾经是 0 与 null）。
+func TestCheckMultiPageDefault(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFixture(t, dir)
+
+	// 先给第二页加一个越界节点，让报告里有内容可查。
+	ops := `[{"type":"add_node","page_id":"p_dlg","node":{"id":"n_far","name":"far_away",` +
+		`"kind":"text","rect":{"x":900,"y":700,"w":80,"h":20},"props":{"text":"off"}}}]`
+	if code, _, errOut := run(t, ops, "--file", path, "--headless", "patch", "--summary", "add far"); code != ExitOK {
+		t.Fatalf("patch: %d %q", code, errOut)
+	}
+
+	code, out, errOut := run(t, "", "--file", path, "--headless", "check")
+	if code != ExitOK {
+		t.Fatalf("check: %d %q", code, errOut)
+	}
+
+	// 顶层必须是 CheckSet 的形状，而不是一份空报告。
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(out), &raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"revision", "pages", "errors", "warnings"} {
+		if _, ok := raw[key]; !ok {
+			t.Fatalf("top-level keys %v lack %q", raw, key)
+		}
+	}
+	if string(raw["pages"]) == "null" {
+		t.Fatal("pages is null")
+	}
+	if string(raw["errors"]) == "null" || string(raw["warnings"]) == "null" {
+		t.Fatalf("aggregates are null: %s / %s", raw["errors"], raw["warnings"])
+	}
+
+	var set document.CheckSet
+	if err := json.Unmarshal([]byte(out), &set); err != nil {
+		t.Fatal(err)
+	}
+	if len(set.Pages) != 2 {
+		t.Fatalf("pages = %d, want both fixture pages", len(set.Pages))
+	}
+	ids := []string{set.Pages[0].PageID, set.Pages[1].PageID}
+	if ids[0] != "p_main" || ids[1] != "p_dlg" {
+		t.Fatalf("page ids = %v", ids)
+	}
+	for _, p := range set.Pages {
+		if p.Issues == nil {
+			t.Fatalf("page %s has null issues", p.PageID)
+		}
+		if p.Counts == nil {
+			t.Fatalf("page %s has null counts", p.PageID)
+		}
+	}
+	// 第二页那个越界节点必须被检查到，并且汇总计数对得上。
+	var dlg *document.CheckReport
+	for i := range set.Pages {
+		if set.Pages[i].PageID == "p_dlg" {
+			dlg = &set.Pages[i]
+		}
+	}
+	if dlg == nil || dlg.Counts[document.IssueOutOfViewport] == 0 {
+		t.Fatalf("p_dlg report = %+v, want an out_of_viewport issue", dlg)
+	}
+	sum := 0
+	for _, p := range set.Pages {
+		sum += p.Errors + p.Warnings
+	}
+	if set.Errors+set.Warnings != sum {
+		t.Fatalf("aggregates %d/%d != per-page sum %d", set.Errors, set.Warnings, sum)
+	}
+
+	// --page 仍然给单页报告（既有输出结构）。
+	code, out, errOut = run(t, "", "--file", path, "--headless", "check", "--page", "main_window")
+	if code != ExitOK {
+		t.Fatalf("check --page: %d %q", code, errOut)
+	}
+	var single document.CheckReport
+	if err := json.Unmarshal([]byte(out), &single); err != nil {
+		t.Fatalf("single page report: %v", err)
+	}
+	if single.PageID != "p_main" || single.Issues == nil {
+		t.Fatalf("single report = %+v", single)
+	}
+}
+
+// TestCheckStrictExitCode --strict 在有诊断时以 1 结束，干净文档仍是 0。
+func TestCheckStrictExitCode(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFixture(t, dir)
+
+	// 干净文档：--strict 也应当成功。
+	if code, _, errOut := run(t, "", "--file", path, "--headless", "check", "--strict"); code != ExitOK {
+		t.Fatalf("clean doc with --strict: %d %q", code, errOut)
+	}
+
+	ops := `[{"type":"add_node","page_id":"p_main","node":{"id":"n_far","name":"far",` +
+		`"kind":"text","rect":{"x":2000,"y":50,"w":80,"h":20},"props":{"text":"off"}}}]`
+	if code, _, errOut := run(t, ops, "--file", path, "--headless", "patch", "--summary", "add far"); code != ExitOK {
+		t.Fatalf("patch: %d %q", code, errOut)
+	}
+
+	// 有问题：--strict 退出 1，但报告照常打到 stdout。
+	code, out, errOut := run(t, "", "--file", path, "--headless", "check", "--strict")
+	if code != ExitError {
+		t.Fatalf("code = %d, want ExitError; stderr = %q", code, errOut)
+	}
+	if !strings.Contains(errOut, "体检发现问题") {
+		t.Fatalf("stderr = %q", errOut)
+	}
+	var set document.CheckSet
+	if err := json.Unmarshal([]byte(out), &set); err != nil {
+		t.Fatalf("stdout must still carry the report: %v", err)
+	}
+	if set.Warnings == 0 {
+		t.Fatalf("report has no warnings: %+v", set)
+	}
+
+	// 不带 --strict：同样的文档仍然退出 0（体检跑完就算成功）。
+	if code, _, _ := run(t, "", "--file", path, "--headless", "check"); code != ExitOK {
+		t.Fatalf("plain check: code = %d", code)
+	}
+}

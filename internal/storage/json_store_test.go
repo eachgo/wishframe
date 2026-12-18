@@ -290,3 +290,43 @@ func TestInterfaceCompliance(t *testing.T) {
 		t.Fatal("NewJSONFileStore must return a *JSONFileStore")
 	}
 }
+
+// TestDecodeJSONMatchesLoad DecodeJSON 与 Load 必须完全等价：
+// 内嵌示例走前者，磁盘文件走后者，两条路不能有校验宽严差异。
+func TestDecodeJSONMatchesLoad(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "doc.wishframe.json")
+	doc := document.NewDocument("Decode")
+	if err := NewJSONFileStore().Save(path, doc); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromDisk, err := NewJSONFileStore().Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromBytes, err := DecodeJSON(data, "mem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fromDisk.Meta.Title != fromBytes.Meta.Title || len(fromDisk.Pages) != len(fromBytes.Pages) {
+		t.Fatalf("decoded docs differ: %+v vs %+v", fromDisk, fromBytes)
+	}
+
+	// 坏数据与尾随内容都必须被拒绝（错误信息里带 source）。
+	if _, err := DecodeJSON([]byte("{"), "mem"); err == nil {
+		t.Fatal("truncated JSON accepted")
+	} else if !strings.Contains(err.Error(), "mem") {
+		t.Fatalf("error lacks the source: %v", err)
+	}
+	if _, err := DecodeJSON(append(data, []byte("{}")...), "mem"); err == nil {
+		t.Fatal("trailing data accepted")
+	}
+	// 校验失败：没有任何页面。
+	if _, err := DecodeJSON([]byte(`{"schema_version":"1","pages":[]}`), "mem"); err == nil {
+		t.Fatal("invalid document accepted")
+	}
+}

@@ -98,7 +98,7 @@ GUI 与 CLI 共用一套 JSON-RPC 2.0 方法与同一份命令总线：智能体
 | `wf schema` | **离线自描述** | 全部 kind 与 props（键/类型/枚举）、坐标空间约定、批注分类、placement 字段、全部原语与字段形状 |
 | `wf new <path>` | **离线新建** | `--title`、`--page`、`--viewport WxH`、`--layout free\|column\|row\|grid`；按后缀写 JSON 或 `.wfp` 归档；返回带 `page_id` / `root_node_id` |
 | `wf annotations [--page] [--kind] [--status]` | 批注列表 | 完整批注（id/target/author/kind/body/status）与总数，可按页/分类/状态过滤 |
-| `wf check [--page <p>] [--all]` | **几何与文本体检** | `overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` / `caption_collision` 五类诊断，每条带 `node_id`、`severity` 与中文说明 |
+| `wf check [--page <p>] [--all] [--strict]` | **几何与文本体检** | `overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` / `caption_collision` 五类诊断，每条带 `node_id`、`severity` 与中文说明 |
 | `wf snapshot [--page] [--out f.svg] [--annotations]` | **SVG 视觉快照** | 纯 Go 渲染整页线框；传 `--out` 写文件并输出元信息 JSON，省略则直接把 SVG 打到 stdout |
 
 全局选项：`--file <path>`（无头模式必需）、`--bridge <discovery.json>`、`--headless`。
@@ -128,6 +128,9 @@ wf --file proto.wfp --headless snapshot | head -c 200             # 直接看 SV
 wf --file proto.wfp --headless check                              # 四类几何/文本体检
 wf --file proto.wfp --headless annotations --status open          # 未解决批注
 ```
+
+`wf check` 默认以退出码 `0` 结束（体检跑完就算成功，问题写在报告里）；
+加 `--strict` 则在有任何诊断时以 `1` 退出，方便 CI 与自检脚本直接判断。
 
 `page.snapshot` / `doc.check` / `doc.annotations` 在 Bridge 与 MCP（`wishframe_snapshot`、
 `wishframe_check`、`wishframe_annotations`）上都有对应原语，Live 与 Headless 共用同一套实现。

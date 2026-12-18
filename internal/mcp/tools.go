@@ -387,18 +387,15 @@ func (s *Server) toolCheck(ctx context.Context, raw json.RawMessage) (any, error
 		return nil, err
 	}
 	params := bridge.CheckParams{Page: args.Page, Pages: args.Pages, All: args.All}
-	if args.Page != "" && !args.All && len(args.Pages) == 0 {
-		var single document.CheckReport
-		if err := s.caller.Call(ctx, bridge.MethodCheck, params, &single); err != nil {
-			return nil, err
-		}
-		return single, nil
-	}
-	var set document.CheckSet
-	if err := s.caller.Call(ctx, bridge.MethodCheck, params, &set); err != nil {
+	single := args.Page != "" && !args.All && len(args.Pages) == 0
+	// 按原始字节接收：服务端可能回单页 CheckReport，也可能回多页 CheckSet
+	// （省略 page 的默认调用在多页文档上就是后者）。统一归约后再返回，
+	// 否则多页调用会得到一份 issues 为空的报告。
+	var report json.RawMessage
+	if err := s.caller.Call(ctx, bridge.MethodCheck, params, &report); err != nil {
 		return nil, err
 	}
-	return set, nil
+	return bridge.CheckResult(report, single)
 }
 
 func (s *Server) toolSnapshot(ctx context.Context, raw json.RawMessage) (any, error) {

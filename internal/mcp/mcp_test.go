@@ -838,3 +838,88 @@ func TestCheckToolGroupedShape(t *testing.T) {
 		t.Fatalf("single = %+v", single)
 	}
 }
+
+// TestToolCheckShapes wishframe_check 在默认（多页）与单页调用下都返回完整报告。
+// 回归点：多页文档下默认调用曾返回 {"issues":null,"counts":null}，把问题藏起来。
+func TestToolCheckShapes(t *testing.T) {
+	dir := t.TempDir()
+	backend := newTestBackend(t, dir)
+	h := newHarness(t, Config{
+		Caller:   handlerCaller{h: bridge.NewHandler(backend)},
+		Autosave: func(ctx context.Context) error { return backend.Save("") },
+	})
+
+	// 造出第二页，并让它在视口外有一个节点。
+	ops := []map[string]any{
+		{"type": "add_page", "page": map[string]any{
+			"name": "settings", "viewport": map[string]any{"w": 480, "h": 320},
+			"root_layout": map[string]any{"mode": "free"},
+		}},
+	}
+	res := h.callTool(1, ToolPatch, map[string]any{"summary": "add page", "ops": ops})
+	if res.IsError {
+		t.Fatalf("add_page = %s", res.text(t))
+	}
+	ops = []map[string]any{{
+		"type": "add_node", "page_id": "settings",
+		"node": map[string]any{
+			"id": "n_far", "name": "far", "kind": "text",
+			"rect":  map[string]any{"x": 900, "y": 700, "w": 80, "h": 20},
+			"props": map[string]any{"text": "off"},
+		},
+	}}
+	if res := h.callTool(2, ToolPatch, map[string]any{"summary": "add far", "ops": ops}); res.IsError {
+		t.Fatalf("add_node = %s", res.text(t))
+	}
+
+	// 默认调用（不带 page/pages/all）：按页分组的集合，两页都在。
+	res = h.callTool(3, ToolCheck, map[string]any{})
+	if res.IsError {
+		t.Fatalf("check = %s", res.text(t))
+	}
+	body := res.text(t)
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body), &raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"pages", "errors", "warnings"} {
+		if _, ok := raw[key]; !ok {
+			t.Fatalf("keys %v lack %q (body = %s)", raw, key, body)
+		}
+	}
+	if string(raw["pages"]) == "null" {
+		t.Fatalf("pages is null: %s", body)
+	}
+	var set document.CheckSet
+	if err := json.Unmarshal([]byte(body), &set); err != nil {
+		t.Fatal(err)
+	}
+	if len(set.Pages) < 2 {
+		t.Fatalf("pages = %d, want every page", len(set.Pages))
+	}
+	found := false
+	for _, p := range set.Pages {
+		if p.Issues == nil || p.Counts == nil {
+			t.Fatalf("page %q has null issues/counts", p.PageID)
+		}
+		if p.PageName == "settings" && p.Counts[document.IssueOutOfViewport] > 0 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the out-of-viewport node on the new page was not reported: %+v", set.Pages)
+	}
+
+	// 单页调用：返回单页报告（既有形状）。
+	res = h.callTool(4, ToolCheck, map[string]any{"page": "main_window"})
+	if res.IsError {
+		t.Fatalf("check single = %s", res.text(t))
+	}
+	var report document.CheckReport
+	if err := json.Unmarshal([]byte(res.text(t)), &report); err != nil {
+		t.Fatalf("single report: %v", err)
+	}
+	if report.PageID != "p_main" || report.Issues == nil || report.Counts == nil {
+		t.Fatalf("single report = %+v", report)
+	}
+}

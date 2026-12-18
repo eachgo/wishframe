@@ -505,6 +505,7 @@ func (a *app) runCheck(sess *session) error {
 	page := fs.String("page", "", "页面 ID 或语义名")
 	all := fs.Bool("all", false, "检查全部页面（按页分组返回）")
 	pages := fs.String("pages", "", "逗号分隔的页面清单（与 --all 二选一）")
+	strict := fs.Bool("strict", false, "有诊断（error 或 warning）就以退出码 1 结束（供脚本 / CI 自检）")
 	if err := parseFlags(fs, a.opts.rest); err != nil {
 		return usagef("check: %v", err)
 	}
@@ -513,19 +514,46 @@ func (a *app) runCheck(sess *session) error {
 	}
 	ids := splitList(*pages)
 	params := bridge.CheckParams{Page: *page, All: *all, Pages: ids}
-	if *page != "" && !*all && len(ids) == 0 {
-		// 只查一页：保持旧的单页结构。
-		var out document.CheckReport
-		if err := sess.call(bridge.MethodCheck, params, &out); err != nil {
-			return err
-		}
-		return a.printJSON(out)
-	}
-	var set document.CheckSet
-	if err := sess.call(bridge.MethodCheck, params, &set); err != nil {
+	single := *page != "" && !*all && len(ids) == 0
+
+	// 只查一页时希望拿回单页报告（保持既有输出结构），但形状由**服务端**决定：
+	// 省略 --page、多页文档、或对面是旧版 bridge 时都可能回来一份 CheckSet。
+	// 所以这里按原始字节接收，再统一归约，不按自己的参数去猜。
+	var raw json.RawMessage
+	if err := sess.call(bridge.MethodCheck, params, &raw); err != nil {
 		return err
 	}
-	return a.printJSON(set)
+	out, err := bridge.CheckResult(raw, single)
+	if err != nil {
+		return fmt.Errorf("解析体检报告: %w", err)
+	}
+	if err := a.printJSON(out); err != nil {
+		return err
+	}
+	// --strict：报告已经打印（数据优先），再按诊断数决定退出码。
+	// 默认仍以 0 退出：体检"跑完了"就是成功，问题写在报告里。
+	if *strict {
+		if n := checkIssueCount(out); n > 0 {
+			return fmt.Errorf("%w（%d 条诊断）", errCheckFailed, n)
+		}
+	}
+	return nil
+}
+
+// checkIssueCount 从单页报告或按页分组的报告里取诊断总数。
+func checkIssueCount(out any) int {
+	switch v := out.(type) {
+	case document.CheckReport:
+		return v.Errors + v.Warnings
+	case document.CheckSet:
+		return v.Errors + v.Warnings
+	case *document.CheckSet:
+		if v == nil {
+			return 0
+		}
+		return v.Errors + v.Warnings
+	}
+	return 0
 }
 
 // runSnapshot 渲染 SVG 快照：传 --out 写文件并输出元信息，否则把 SVG 打到 stdout。
@@ -660,9 +688,18 @@ func (a *app) runPatch(sess *session) error {
 	}
 	if *withCheck {
 		ids := affectedPages(ops, defaultPage)
-		var set document.CheckSet
-		if err := sess.call(bridge.MethodCheck, bridge.CheckParams{Pages: ids, All: len(ids) == 0}, &set); err != nil {
+		// 同理：这里一律要完整集合（可能跨多页），单页也要包成集合再挂上去。
+		var raw json.RawMessage
+		if err := sess.call(bridge.MethodCheck, bridge.CheckParams{Pages: ids, All: len(ids) == 0}, &raw); err != nil {
 			return fmt.Errorf("事务已生效但体检失败: %w", err)
+		}
+		normalized, err := bridge.CheckResult(raw, false)
+		if err != nil {
+			return fmt.Errorf("解析体检报告: %w", err)
+		}
+		set, ok := normalized.(document.CheckSet)
+		if !ok {
+			return fmt.Errorf("解析体检报告: 期望按页分组的报告")
 		}
 		return a.printJSON(patchWithCheck{Event: ev, Check: &set})
 	}
@@ -766,6 +803,9 @@ type patchWithCheck struct {
 	command.Event
 	Check *document.CheckSet `json:"check,omitempty"`
 }
+
+// errCheckFailed 表示 --strict 体检发现了诊断（报告已经打印过）。
+var errCheckFailed = errors.New("体检发现问题")
 
 // errDryRunRejected 表示预检判定这批事务会被拒绝（已经打印过结构化结果）。
 var errDryRunRejected = errors.New("dry run rejected the transaction")

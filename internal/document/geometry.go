@@ -1,6 +1,7 @@
 package document
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
@@ -615,6 +616,44 @@ type CheckSet struct {
 
 // IsClean 报告所有页面都没有问题。
 func (s CheckSet) IsClean() bool { return s.Errors == 0 && s.Warnings == 0 }
+
+// UnmarshalJSON 同时接受两种返回形态：按页分组的 CheckSet（{"pages":[…]}"）
+// 与单页 CheckReport（顶层就是 issues/counts 的那一版）。
+//
+// 为什么要在解码层兼容：doc.check 的形状取决于**服务端**的判断（有没有指定
+// 单页、bridge 版本、是否多页文档），而客户端往往按自己的请求参数去挑结构。
+// 两者一旦错位，解出来的是一份"字段全是 null"的集合——看不出报错，却把问题
+// 藏了起来（退出码还照样是 0）。这里把单页报告包成只有一页的集合，任何调用
+// 方都能拿到完整数据。
+func (s *CheckSet) UnmarshalJSON(data []byte) error {
+	var probe struct {
+		Pages json.RawMessage `json:"pages"`
+	}
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return err
+	}
+	if probe.Pages != nil {
+		type plain CheckSet
+		var out plain
+		if err := json.Unmarshal(data, &out); err != nil {
+			return err
+		}
+		*s = CheckSet(out)
+		if s.Pages == nil {
+			s.Pages = []CheckReport{}
+		}
+		return nil
+	}
+
+	// 没有 pages：按单页报告解，再包成一页的集合。
+	var report CheckReport
+	if err := json.Unmarshal(data, &report); err != nil {
+		return err
+	}
+	*s = CheckSet{Revision: report.Revision, Pages: []CheckReport{report},
+		Errors: report.Errors, Warnings: report.Warnings}
+	return nil
+}
 
 // CheckPages 对若干页面做体检。ids 为空时检查全部页面（按文档顺序）。
 // 未知页面名会返回错误，便于调用方区分"没检查"和"检查干净"。

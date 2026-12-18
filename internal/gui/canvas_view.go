@@ -6,7 +6,9 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	wishframe "github.com/eachgo/wishframe"
 	"github.com/eachgo/wishframe/internal/document"
+	"github.com/eachgo/wishframe/internal/storage"
 )
 
 // canvasPane 是中央画布：一块自绘的 Box，Draw 画线框，OnPointer 做直接操纵。
@@ -304,30 +306,30 @@ func (a *App) emptyGuide() {
 		})
 }
 
-// sampleCandidates 是「打开示例」会依次尝试的内置原型（相对当前工作目录）。
-var sampleCandidates = []string{
-	"testdata/sample.wishframe.json",
-	"testdata/hmi_cards.wishframe.json",
-}
-
-// openSample 打开仓库内置示例；找不到就退回到"选择文件"（N-205）。
+// openSample 打开编进二进制的示例原型（U-101 / C-113）。
+//
+// 示例来自 //go:embed（见模块根 sample.go），因此与当前工作目录无关：
+// 发行版把 exe 放在 dist/ 或任意目录下运行都能打开。示例以"未命名文档"
+// 的样子落到画布上，第一次保存会照常询问路径，不会偷偷写进安装目录。
 func (a *App) openSample() {
-	for _, cand := range sampleCandidates {
-		if !fileExists(cand) {
-			continue
-		}
-		path := cand
-		a.guardUnsaved(confirmOpen, func() {
-			if err := a.openFile(path); err != nil {
-				a.notifyErr("打开示例失败：%s", humanError(err))
-				return
-			}
-			a.notifyOK("已打开示例 %s", path)
-		})
+	a.pendingAfterSave = nil
+	doc, err := storage.DecodeJSON(wishframe.SampleDocument(), wishframe.SampleLabel)
+	if err != nil {
+		// 内嵌数据坏了说明构建有问题：别假装能打开，直接说清楚。
+		a.notifyErr("内置示例无法解析：%s", humanError(err))
 		return
 	}
-	a.notify("没找到内置示例，请手动选择一个原型文件")
-	a.guardUnsaved(confirmOpen, func() { a.openPathDialog(pathModeOpen) })
+	a.guardUnsaved(confirmOpen, func() { a.openLoadedDocument(doc, wishframe.SampleLabel) })
+}
+
+// openLoadedDocument 把一份已经解码好的文档放到画布上（示例走这条路）。
+//
+// 与 openFile 的区别：没有磁盘路径，所以不进"最近打开"，也不会在未保存
+// 的情况下把改动写回某个安装目录。
+func (a *App) openLoadedDocument(doc *document.Document, label string) {
+	a.ctl.Reset(doc)
+	a.fitNow()
+	a.notifyOK("已打开%s", label)
 }
 
 // openFile 打开一份文档并把视图调整到整页可见，同时记入"最近打开"。

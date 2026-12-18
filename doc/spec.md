@@ -235,6 +235,9 @@ annotations.json      {annotations[]}
 
 - **智能体变更高亮**：当智能体通过 DevTools 新增或修改部件时，画布毫秒级刷新，并在受影响部件外缘显示可识别的变更高亮框与角标（支持一键确认清除高亮）。
 - **共享撤销栈**：智能体每一次事务提交（`tx.apply`）在撤销栈中记为一个原子条目；人类若对智能体的调整不满意，按 `Ctrl+Z` / `Cmd+Z` 即可一键回退，无需在对话里反复纠偏。
+- **草稿优先于刷新**：智能体的事务触发画布重建时，检查器**不覆写人类正在输入、尚未提交的草稿**（名称、x/y/w/h、属性、定位、gap/padding）。同步只在草稿仍等于上次写入的文档值时进行；切换选中部件才整体重置草稿。人类提交时以人类输入为准。
+- **未保存把关不留残影**：「保存并继续」在还没有落地路径时会挂起后续动作（新建 / 打开 / 关窗），先弹路径对话框。该挂起动作在对话框以**任何方式**关闭——保存成功、点取消、按 Esc、点遮罩——以及另存为写盘失败时都必须丢弃，避免之后一次普通保存替用户关窗或重建文档。
+- **示例随二进制发布**：「打开示例」读 `//go:embed` 编译进程序的原型，与当前工作目录无关；它以未命名文档的形式落到画布上，第一次保存照常询问路径。
 
 ## 6. 智能体交互平面（DevTools 协议规格）
 
@@ -258,6 +261,15 @@ annotations.json      {annotations[]}
 | `page.snapshot` | 按需导出线框快照 | 纯 Go 渲染的自包含 SVG（`wf snapshot` 与 MCP `wishframe_snapshot` 共用），返回 SVG 文本与宽高元数据 |
 | `doc.annotations` | 列出批注 | 可按页面 / 分类 / 状态过滤（`wf annotations`） |
 | `doc.check` | 几何与文本体检 | `overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` / `caption_collision` 五类诊断（`wf check`、`wf patch --check`）；`button` 的 `arrange=icon_only` 不参与文字检查 |
+
+`doc.check` 的**返回形态由请求决定，并由客户端归一化**：指定单页（`page`，且没有
+`all` / `pages`）时返回单页 `CheckReport`（顶层 `page_id` / `issues` / `counts`），
+其余情况（`--all`、`--pages`、省略 `--page`）返回按页分组的 `CheckSet`
+（`{"revision","pages":[…],"errors","warnings"}`）。
+`document.CheckSet` 的解码对两种形态都成立——单页报告会被包成一页的集合，
+因此 `wf check`、`wf patch --check`、`wishframe_check` 共用 `bridge.CheckResult`
+归一化，不按自己的参数去猜服务端回了哪种形状（否则多页文档会解出一份
+`issues:null` 的空报告，问题与退出码一起被藏起来）。
 
 ### 6.3 核心写入原语（Transactional Write）
 

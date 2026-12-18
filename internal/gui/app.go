@@ -234,7 +234,19 @@ type App struct {
 	// pending 是"用户确认后要执行的动作"，只在主线程上读写。
 	pending func()
 	// pendingAfterSave 在"保存并继续"还需要先选路径时挂起。
+	//
+	// 它只在「保存并继续 → 先选路径」这一段里有效：对话框一旦以任何方式
+	// 关闭（提交成功、点取消、Esc、点遮罩），挂起动作就必须丢弃，否则之后
+	// 一次普通另存为会替用户关窗或新建（U-102 / U-205）。
 	pendingAfterSave func()
+	// pathCommitted 标记"这次路径对话框是提交成功的"，供关闭时的清理放行。
+	pathCommitted bool
+	// pathWatchCtx 记住已为哪个视图上下文注册过路径对话框的观察者（P-107）。
+	pathWatchCtx *ui.Context
+	// draftBase 记住上次写进检查器草稿区的文档取值（键见 draftKey*）。
+	// refresh() 只在草稿仍等于基线时才覆写，人类正在敲的字因此不会被
+	// 智能体提交的事务冲掉（P-303）。node 切换时整体清空。
+	draftBase map[string]string
 	// 智能体状态面板（C-203）：地址、发现文件、失败原因。
 	agentOpen     *ui.Signal[bool]
 	bridgeDisc    bridge.Discovery
@@ -578,15 +590,17 @@ func (a *App) refresh() {
 		// 换选中部件时不该继续显示上一个部件的报错。
 		a.clearFieldErrors()
 		a.lastChosen = snap.Selected
+		// 新部件的草稿一律以文档为准，不做"保留人类输入"的判断。
+		a.draftBase = nil
 	}
 	if n := snap.SelectedNode; n != nil {
-		a.nameDraft.Set(n.Name)
-		a.geoDrafts[0].Set(FormatNumber(n.Rect.X))
-		a.geoDrafts[1].Set(FormatNumber(n.Rect.Y))
-		a.geoDrafts[2].Set(FormatNumber(n.Rect.W))
-		a.geoDrafts[3].Set(FormatNumber(n.Rect.H))
+		a.syncDraft(draftKeyName, a.nameDraft, n.Name)
+		a.syncDraft(draftKeyGeo+"x", a.geoDrafts[0], FormatNumber(n.Rect.X))
+		a.syncDraft(draftKeyGeo+"y", a.geoDrafts[1], FormatNumber(n.Rect.Y))
+		a.syncDraft(draftKeyGeo+"w", a.geoDrafts[2], FormatNumber(n.Rect.W))
+		a.syncDraft(draftKeyGeo+"h", a.geoDrafts[3], FormatNumber(n.Rect.H))
 		for f, sig := range a.propDrafts {
-			sig.Set(PropTextValue(n, f))
+			a.syncDraft(draftKeyProp+f, sig, PropTextValue(n, f))
 		}
 		a.propDisabled.Set(n.Props != nil && n.Props.Disabled)
 		a.propChecked.Set(n.Props != nil && n.Props.Checked)
@@ -602,17 +616,17 @@ func (a *App) refresh() {
 		a.placementAnchor.Set(pl.Anchor)
 		// 只有真的设了定位才展开表单，否则检查器默认保持紧凑。
 		a.placementOpen.Set(n.Placement != nil)
-		a.placementDrafts[pfWPct].Set(pctText(pl.WPct))
-		a.placementDrafts[pfHPct].Set(pctText(pl.HPct))
-		a.placementDrafts[pfWeight].Set(FormatNumber(pl.Weight))
-		a.placementDrafts[pfXPct].Set(pctText(pl.XPct))
-		a.placementDrafts[pfYPct].Set(pctText(pl.YPct))
-		a.placementDrafts[pfOffsetX].Set(FormatNumber(pl.OffsetX))
-		a.placementDrafts[pfOffsetY].Set(FormatNumber(pl.OffsetY))
-		a.placementDrafts[pfMinW].Set(FormatNumber(pl.MinW))
-		a.placementDrafts[pfMinH].Set(FormatNumber(pl.MinH))
-		a.placementDrafts[pfMaxW].Set(FormatNumber(pl.MaxW))
-		a.placementDrafts[pfMaxH].Set(FormatNumber(pl.MaxH))
+		a.syncDraft(draftKeyPlacement+pfWPct, a.placementDrafts[pfWPct], pctText(pl.WPct))
+		a.syncDraft(draftKeyPlacement+pfHPct, a.placementDrafts[pfHPct], pctText(pl.HPct))
+		a.syncDraft(draftKeyPlacement+pfWeight, a.placementDrafts[pfWeight], FormatNumber(pl.Weight))
+		a.syncDraft(draftKeyPlacement+pfXPct, a.placementDrafts[pfXPct], pctText(pl.XPct))
+		a.syncDraft(draftKeyPlacement+pfYPct, a.placementDrafts[pfYPct], pctText(pl.YPct))
+		a.syncDraft(draftKeyPlacement+pfOffsetX, a.placementDrafts[pfOffsetX], FormatNumber(pl.OffsetX))
+		a.syncDraft(draftKeyPlacement+pfOffsetY, a.placementDrafts[pfOffsetY], FormatNumber(pl.OffsetY))
+		a.syncDraft(draftKeyPlacement+pfMinW, a.placementDrafts[pfMinW], FormatNumber(pl.MinW))
+		a.syncDraft(draftKeyPlacement+pfMinH, a.placementDrafts[pfMinH], FormatNumber(pl.MinH))
+		a.syncDraft(draftKeyPlacement+pfMaxW, a.placementDrafts[pfMaxW], FormatNumber(pl.MaxW))
+		a.syncDraft(draftKeyPlacement+pfMaxH, a.placementDrafts[pfMaxH], FormatNumber(pl.MaxH))
 
 		// 布局草稿：nil 视为 free + 0。
 		layout := document.Layout{Mode: document.LayoutFree}
@@ -623,12 +637,38 @@ func (a *App) refresh() {
 			}
 		}
 		a.layoutMode.Set(string(layout.Mode))
-		a.layoutGap.Set(FormatNumber(layout.Gap))
-		a.layoutPadding.Set(FormatNumber(layout.Padding))
+		a.syncDraft(draftKeyLayout+"gap", a.layoutGap, FormatNumber(layout.Gap))
+		a.syncDraft(draftKeyLayout+"padding", a.layoutPadding, FormatNumber(layout.Padding))
 		a.layoutAlign.Set(firstNonEmpty(layout.Align, document.AlignStart))
 		a.layoutJustify.Set(firstNonEmpty(layout.Justify, document.JustifyStart))
 		a.layoutClip.Set(layout.Clip)
 	}
+}
+
+// 检查器草稿的键前缀（与 syncDraft 的基线表共用）。
+const (
+	draftKeyName      = "name"
+	draftKeyGeo       = "geo:"
+	draftKeyProp      = "prop:"
+	draftKeyPlacement = "placement:"
+	draftKeyLayout    = "layout:"
+)
+
+// syncDraft 把文档取值同步进草稿信号，但**不冲掉人类未提交的输入**。
+//
+// 规则很短：只有当草稿仍等于上次同步进去的基线（说明用户没有动过它）时才覆写。
+// 一旦草稿偏离基线——用户正在敲字、还没回车/失焦提交——就保留用户输入，
+// 只把基线推进到新的文档取值；等到这次编辑提交（或用户切走选中部件，
+// 基线整体清空）之后，草稿才重新跟随文档（P-303）。
+func (a *App) syncDraft(key string, sig *ui.Signal[string], value string) {
+	prev, seen := a.draftBase[key]
+	if !seen || sig.Peek() == prev {
+		sig.Set(value)
+	}
+	if a.draftBase == nil {
+		a.draftBase = make(map[string]string, 16)
+	}
+	a.draftBase[key] = value
 }
 
 // 状态栏消息的级别（V-107）。
@@ -1126,6 +1166,10 @@ func (a *App) save() {
 	a.notifyOK("已保存到 %s", a.ctl.Path())
 }
 
+// openPathDialog 打开发/存路径对话框（纯 UI 状态，不动挂起动作）。
+//
+// 挂起动作的清理放在**用户主动发起**的入口（chooseOpen / chooseSaveAs）：
+// "保存并继续"也会打开同一个对话框，那时挂起动作必须留着。
 func (a *App) openPathDialog(mode string) {
 	a.pathMode.Set(mode)
 	a.pathDraft.Set(a.ctl.Path())
@@ -1149,6 +1193,10 @@ func (a *App) commitPathDialog() {
 			return
 		}
 		a.pathErr.Set("")
+		// 打开是"保存并继续"的另一种结局：文件已经落地成另一份文档，
+		// 挂起动作（新建/打开/关窗）不再有意义，丢弃。
+		a.pendingAfterSave = nil
+		a.pathCommitted = true
 		a.pathOpen.Set(false)
 		a.notifyOK("已打开 %s", path)
 		return
@@ -1167,12 +1215,14 @@ func (a *App) commitPathDialog() {
 		return
 	}
 	a.pathErr.Set("")
+	// 提交成功：先取走挂起动作再关对话框，关窗清理因此看到的是"已消费"（U-102）。
+	a.pathCommitted = true
+	a.runPendingAfterSave()
 	a.pathOpen.Set(false)
 	a.overwriteOK.Set(false)
 	a.rememberRecent(path)
 	a.notifyOK("%s %s", savedPrefix, path)
 	a.migrateDiscovery(path)
-	a.runPendingAfterSave()
 }
 
 func (a *App) renameSelected() {
@@ -1342,9 +1392,42 @@ func (a *App) toggleAnnotation(id string) {
 	}
 }
 
+// cancelPathDialog 放弃这次"另存为/打开"：关掉对话框并丢掉背后的挂起动作。
+func (a *App) cancelPathDialog() {
+	a.pendingAfterSave = nil
+	a.overwriteOK.Set(false)
+	a.pathErr.Set("")
+	a.pathOpen.Set(false)
+}
+
+// onPathDialogClosed 是对话框关闭后的统一清算（任何关闭方式都会经过它）。
+//
+// 只有提交成功的路径（pathCommitted）才允许保留已消费的状态；其余关闭
+// ——点取消、Esc、点遮罩——一律丢弃挂起的"新建/打开/关窗"（U-102 / U-205）。
+func (a *App) onPathDialogClosed() {
+	if !a.pathCommitted {
+		a.pendingAfterSave = nil
+	}
+	a.pathCommitted = false
+	a.overwriteOK.Set(false)
+}
+
 // ── 对话框 ──────────────────────────────────────────────────────────────────
 
 func (a *App) dialogs() {
+	// 盯住路径对话框的开/关：Esc 与"点遮罩"只把 pathOpen 置 false，
+	// 不会经过"取消"按钮，取消清理只能靠观察信号（P-107）。
+	//
+	// 每个视图上下文只注册一次：Watch 跟着创建它的组件活，重复注册会叠加回调。
+	if a.pathWatchCtx != ui.Current() {
+		a.pathWatchCtx = ui.Current()
+		ui.Watch(a.pathOpen.Get, func(open, prev bool) {
+			if prev && !open {
+				a.onPathDialogClosed()
+			}
+		})
+	}
+
 	ui.Dialog(a.pathOpen, func(panel ui.Element) {
 		panel.Style(s.Of(s.Padding(16), s.Gap(10), s.Direction(s.Vertical), s.Width(520)))
 		ui.Text(a.pathTitle).Style(descTitle)
@@ -1368,13 +1451,7 @@ func (a *App) dialogs() {
 		})
 		ui.Row().Style(rowSty).Children(func() {
 			ui.PrimaryButton(a.pathPrimaryLabel).OnClick(a.commitPathDialog)
-			ui.Button("取消").OnClick(func() {
-				a.pathOpen.Set(false)
-				a.overwriteOK.Set(false)
-				// 放弃这次保存也就放弃了它背后的"新建/打开/关窗"，
-				// 否则之后手动另存为会意外触发早先取消的动作。
-				a.pendingAfterSave = nil
-			})
+			ui.Button("取消").OnClick(a.cancelPathDialog)
 		})
 	})
 
@@ -1528,8 +1605,10 @@ func (a *App) confirmSaveAndContinue() {
 	if err := a.ctl.Save(); err != nil {
 		if err == ErrNoPath {
 			// 还没有落地路径：先让用户选路径，保存成功后再执行挂起的动作。
+			// 注意这里走 saveAsDialog 而不是 chooseSaveAs——后者会当作
+			// "用户主动另存为"把挂起动作清掉。
 			a.pendingAfterSave = a.takePending()
-			a.chooseSaveAs()
+			a.saveAsDialog()
 			return
 		}
 		a.notifyErr("保存失败：%s", humanError(err))
@@ -1772,7 +1851,11 @@ func (a *App) bumpRecents() {
 func (a *App) RecentFiles() []string { return append([]string(nil), a.recentFiles...) }
 
 // chooseOpen 打开文件：优先用系统对话框，拿不到就退回手动输入路径。
+//
+// 与 chooseSaveAs 同理：用户主动打开文件，早先"保存并继续"留下的挂起动作
+// 一律作废（U-102）。
 func (a *App) chooseOpen() {
+	a.pendingAfterSave = nil
 	pick := a.pickOpen
 	if pick == nil {
 		a.guardUnsaved(confirmOpen, func() { a.openPathDialog(pathModeOpen) })
@@ -1809,8 +1892,18 @@ func (a *App) openPickedFile(path string) {
 	a.notifyOK("已打开 %s", filepath.Base(path))
 }
 
-// chooseSaveAs 另存为：优先用系统对话框，取消时静默返回。
+// chooseSaveAs 是用户主动"另存为"（工具栏、菜单、快捷键）。
+//
+// 主动另存为不属于任何"保存并继续"，所以先丢掉可能残留的挂起动作：
+// 否则上一次被 Esc 关掉的保存流程会借这一次保存复活（U-102 / U-205）。
 func (a *App) chooseSaveAs() {
+	a.pendingAfterSave = nil
+	a.saveAsDialog()
+}
+
+// saveAsDialog 只负责弹"另存为"（系统对话框，失败则退回手动路径框），
+// 不动挂起动作——"保存并继续"依赖这一点。
+func (a *App) saveAsDialog() {
 	pick := a.pickSave
 	if pick == nil {
 		a.openPathDialog(pathModeSave)
@@ -1847,6 +1940,9 @@ func (a *App) chooseSaveAs() {
 func (a *App) saveAsPicked(path string) {
 	path = normalizeDocPath(path)
 	if err := a.ctl.SaveAs(path); err != nil {
+		// 写盘失败：这次"保存并继续"到此为止，挂起动作必须丢掉，
+		// 否则下一次正常保存会替用户关窗/新建（U-102 / U-205）。
+		a.pendingAfterSave = nil
 		a.notifyErr("保存失败：%s", humanError(err))
 		return
 	}
