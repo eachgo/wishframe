@@ -175,6 +175,9 @@ func validateNodeLayout(n *Node) error {
 	if l.Gap < 0 || l.Padding < 0 {
 		return fmt.Errorf("document: node %q has negative layout gap/padding %g/%g", n.ID, l.Gap, l.Padding)
 	}
+	if l.Columns < 0 {
+		return fmt.Errorf("document: node %q has negative layout columns %d", n.ID, l.Columns)
+	}
 	return nil
 }
 

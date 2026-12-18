@@ -469,3 +469,83 @@ func TestDrawCanvasClipCutsBleed(t *testing.T) {
 		t.Fatal("without clip the bleed should be visible outside the container")
 	}
 }
+
+// TestDrawCanvasContainerNameHiddenWithChildren 纯布局容器有子节点时不再画内部名字；
+// 空容器仍保留淡灰占位名（与 SVG 快照一致）。
+func TestDrawCanvasContainerNameHiddenWithChildren(t *testing.T) {
+	render := func(children []*document.Node) (*image.RGBA, ui.Rect) {
+		page := &document.Page{ID: "p", Name: "p", Viewport: document.Viewport{W: 400, H: 300},
+			Root: &document.Node{ID: "root", Name: "root", Kind: document.KindContainer,
+				Rect: document.Rect{W: 400, H: 300}, Children: children}}
+		return renderCanvas(t, RenderState{
+			Page: page, Viewport: IdentityTransform(),
+			ComputedRects: document.ComputePageLayout(page),
+		})
+	}
+	box := func(b ui.Rect, r document.Rect) ui.Rect {
+		return ui.Rect{
+			X: b.X + float32(r.X) + 3, Y: b.Y + float32(r.Y) + 1,
+			W: float32(r.W) - 6, H: 11,
+		}
+	}
+
+	rect := document.Rect{X: 20, Y: 20, W: 220, H: 120}
+	emptyImg, b1 := render([]*document.Node{{ID: "box", Name: "named_box", Kind: document.KindContainer,
+		Rect: rect}})
+	filledImg, b2 := render([]*document.Node{{ID: "box", Name: "named_box", Kind: document.KindContainer,
+		Rect: rect,
+		Children: []*document.Node{{ID: "kid", Name: "kid", Kind: document.KindButton,
+			Rect: document.Rect{X: 30, Y: 90, W: 100, H: 30}}}}})
+
+	emptyInk := inkIn(emptyImg, box(b1, rect))
+	filledInk := inkIn(filledImg, box(b2, rect))
+	if emptyInk < 10 {
+		t.Fatalf("empty container drew %d ink pixels in the name band, want the placeholder name", emptyInk)
+	}
+	if filledInk >= emptyInk {
+		t.Fatalf("container with children still draws its name: %d vs %d ink", filledInk, emptyInk)
+	}
+}
+
+// TestDrawCanvasTableMultiColumnCells 表格行用 "|" 分列绘制（无分隔符时保持单列）。
+func TestDrawCanvasTableMultiColumnCells(t *testing.T) {
+	renderTable := func(items []string) (*image.RGBA, ui.Rect) {
+		r := document.Rect{X: 20, Y: 20, W: 330, H: 140}
+		page := &document.Page{ID: "p", Name: "p", Viewport: document.Viewport{W: 400, H: 200},
+			Root: &document.Node{ID: "root", Name: "root", Kind: document.KindContainer,
+				Rect: document.Rect{W: 400, H: 200},
+				Children: []*document.Node{{ID: "tbl", Name: "tbl", Kind: document.KindTable,
+					Rect: r,
+					Props: &document.NodeProps{
+						Columns: []string{"Version", "Status", "Owner"},
+						Items:   items,
+					}}}}}
+		img, b := renderCanvas(t, RenderState{
+			Page: page, Viewport: IdentityTransform(),
+			ComputedRects: document.ComputePageLayout(page),
+		})
+		return img, b
+	}
+
+	piped, box1 := renderTable([]string{"v2.4.1|已发布|张三"})
+	single, box2 := renderTable([]string{"v2.4.1"})
+
+	// 列宽 = 330/3 = 110；第二、三列的数据行区域。
+	colRegion := func(b ui.Rect, col int) ui.Rect {
+		return ui.Rect{
+			X: b.X + 20 + float32(col)*110 + 6,
+			Y: b.Y + 20 + 26 + 2, // 表头之下
+			W: 110 - 12, H: 20,
+		}
+	}
+	if ink := inkIn(piped, colRegion(box1, 1)); ink < 3 {
+		t.Fatalf("second column cell drew %d ink pixels, want the piped cell", ink)
+	}
+	if ink := inkIn(piped, colRegion(box1, 2)); ink < 3 {
+		t.Fatalf("third column cell drew %d ink pixels, want the piped cell", ink)
+	}
+	// 没有 "|" 的行不往第二、三列写字。
+	if ink := inkIn(single, colRegion(box2, 1)); ink != 0 {
+		t.Fatalf("single-column row leaked into column 2 (%d ink)", ink)
+	}
+}

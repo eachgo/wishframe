@@ -8,6 +8,7 @@ import (
 	"github.com/eachgo/wishframe/internal/bridge"
 	"github.com/eachgo/wishframe/internal/command"
 	"github.com/eachgo/wishframe/internal/document"
+	"github.com/eachgo/wishframe/internal/render"
 )
 
 // wf schema：离线自描述。
@@ -37,17 +38,34 @@ type schemaLayout struct {
 
 // Schema 是 `wf schema` 输出的完整结构。
 type Schema struct {
-	SchemaVersion   string                        `json:"schema_version"`
-	Tool            string                        `json:"tool"`
-	BridgeVersion   string                        `json:"bridge_version"`
-	CoordinateSpace string                        `json:"coordinate_space"`
-	NodeIDRule      string                        `json:"node_id_rule"`
-	AddNodeExample  string                        `json:"add_node_example"`
-	Kinds           []schemaKind                  `json:"kinds"`
-	Layouts         []schemaLayout                `json:"layouts"`
-	Annotations     []document.AnnotationKindInfo `json:"annotations"`
-	Placements      []schemaPlacement             `json:"placement"`
-	Ops             []command.OpShape             `json:"ops"`
+	SchemaVersion   string `json:"schema_version"`
+	Tool            string `json:"tool"`
+	BridgeVersion   string `json:"bridge_version"`
+	CoordinateSpace string `json:"coordinate_space"`
+	NodeIDRule      string `json:"node_id_rule"`
+	AddNodeExample  string `json:"add_node_example"`
+
+	// Layout 展开 Layout 的完整字段（含 padding 是标量、columns 只对 grid 有效）。
+	Layout           schemaLayoutSpec              `json:"layout"`
+	AnnotationTarget string                        `json:"annotation_target_rule"`
+	AddAnnotationEx  string                        `json:"add_annotation_example"`
+	RectOutput       string                        `json:"rect_output_rule"`
+	Icons            []string                      `json:"icons"`
+	Kinds            []schemaKind                  `json:"kinds"`
+	Layouts          []schemaLayout                `json:"layouts"`
+	Annotations      []document.AnnotationKindInfo `json:"annotations"`
+	Placements       []schemaPlacement             `json:"placement"`
+	// OverlayExample 是一段可直接抄的 overlay 定位（含偏移方向）。
+	OverlayExample string            `json:"overlay_example"`
+	Ops            []command.OpShape `json:"ops"`
+}
+
+// schemaLayoutSpec 是 layout 的完整类型说明。
+type schemaLayoutSpec struct {
+	Fields   []document.LayoutField `json:"fields"`
+	Examples []string               `json:"examples"`
+	// RootLayoutNote 说明 add_page.page.root_layout 收的是同一个 Layout 对象。
+	RootLayoutNote string `json:"add_page_root_layout"`
 }
 
 // schemaPlacement 描述 placement 的字段集合（智能体最常写错的地方）。
@@ -84,12 +102,22 @@ func BuildSchema() Schema {
 		CoordinateSpace: document.CoordinateSpace,
 		NodeIDRule:      document.NodeIDRule,
 		AddNodeExample:  document.AddNodeExample,
-		Kinds:           kinds,
-		Layouts:         layouts,
-		Annotations:     document.AnnotationKinds,
+		Layout: schemaLayoutSpec{
+			Fields:   document.LayoutFields(),
+			Examples: document.LayoutExamples,
+			RootLayoutNote: `add_page 的 page.root_layout 收的就是这个 Layout 对象（不是字符串）：` +
+				`{"type":"add_page","page":{"name":"settings","root_layout":{"mode":"column","gap":12,"padding":16}}}`,
+		},
+		AnnotationTarget: document.AnnotationTargetRule,
+		AddAnnotationEx:  document.AddAnnotationExample,
+		RectOutput:       document.RectOutputRule,
+		Icons:            render.IconNames(),
+		Kinds:            kinds,
+		Layouts:          layouts,
+		Annotations:      document.AnnotationKinds,
 		Placements: []schemaPlacement{
 			{Field: "position", Type: "string", Enum: []string{"flow", "overlay"},
-				Desc: "flow 参与父容器排布；overlay 按父矩形定位"},
+				Desc: "flow 参与父容器排布；overlay 脱离流式、按父矩形定位（悬浮 Dock、角标、出血图形）"},
 			{Field: "w_mode", Type: "string", Enum: []string{"fixed", "fill", "percent"},
 				Desc: "宽度策略；h_mode 同义"},
 			{Field: "w_pct", Type: "number", Desc: "相对父容器的宽度百分比，可 >100 出血"},
@@ -100,12 +128,19 @@ func BuildSchema() Schema {
 			{Field: "max_w", Type: "number", Desc: "宽度上限（0 不限）"},
 			{Field: "max_h", Type: "number", Desc: "高度上限（0 不限）"},
 			{Field: "anchor", Type: "string", Enum: document.AllAnchors,
-				Desc: "9 点锚点对齐父容器"},
+				Desc: "9 点锚点：先把子项对齐到父容器对应的边/角，再叠加 offset_x / offset_y。" +
+					"例如 overlay + bottom-center + offset_y:-16 = 贴父容器底边上浮 16px"},
 			{Field: "x_pct", Type: "number", Desc: "父容器宽度百分比定位，优先于 anchor"},
 			{Field: "y_pct", Type: "number", Desc: "父容器高度百分比定位"},
-			{Field: "offset_x", Type: "number", Desc: "叠加的像素偏移，可为负"},
-			{Field: "offset_y", Type: "number", Desc: "叠加的像素偏移，可为负"},
+			{Field: "offset_x", Type: "number",
+				Desc: "锚定之后的水平偏移：向右为正、向左为负（可负值实现向左上角微调）"},
+			{Field: "offset_y", Type: "number",
+				Desc: "锚定之后的垂直偏移：向下为正、向上为负（负值常用于悬浮在容器下沿之外）"},
 		},
+		// overlay 的完整写法示例（方向约定最容易写反）。
+		OverlayExample: `{"type":"update_props","page_id":"p_main","node_id":"n_dock",` +
+			`"placement":{"position":"overlay","anchor":"bottom-center",` +
+			`"w_mode":"percent","w_pct":60,"offset_y":-16}}`,
 		Ops: command.OpShapes(),
 	}
 }

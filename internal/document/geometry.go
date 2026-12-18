@@ -28,7 +28,67 @@ const (
 	IssueOutOfParent   = "out_of_parent"
 	IssueOutOfViewport = "out_of_viewport"
 	IssueTextOverflow  = "text_overflow"
+	// IssueCaptionCollision 表示容器内部的标题带被直接子节点压住。
+	IssueCaptionCollision = "caption_collision"
 )
+
+// 标题带的固定高度（与渲染层一致）。
+const (
+	captionBarCard  = 26.0
+	captionBarModal = 28.0
+	// captionMinBar 是绘制标题带的最小高度：比它更矮就不画，也就不会有碰撞。
+	captionMinBar = 8.0
+)
+
+// CaptionHeight 返回容器内部标题带的高度（0 表示没有标题带）。
+//
+// card 用 props.label（缺省用节点名）当标题，高度 min(26, 0.3*h)；
+// modal 一定有标题栏，高度 min(28, h)。其它 kind 不画标题带。
+// 渲染层（GUI 线框与 SVG 快照）用同一函数决定画不画、画多高，检查层用它在
+// 几何上判断"标题带有没有被孩子压住"。
+func CaptionHeight(n *Node) float64 {
+	if n == nil {
+		return 0
+	}
+	h := n.Rect.H
+	switch n.Kind {
+	case KindCard:
+		if captionTitle(n) == "" {
+			return 0
+		}
+		bar := math.Min(captionBarCard, h*0.3)
+		if bar < captionMinBar {
+			return 0
+		}
+		return bar
+	case KindModal:
+		bar := math.Min(captionBarModal, h)
+		if bar <= 0 {
+			return 0
+		}
+		return bar
+	}
+	return 0
+}
+
+// captionTitle 返回标题带上要写的文字（空表示不画标题带）。
+func captionTitle(n *Node) string {
+	if n == nil {
+		return ""
+	}
+	props := n.Props
+	if props == nil {
+		props = &NodeProps{}
+	}
+	override := EffectiveText(n)
+	switch n.Kind {
+	case KindCard:
+		return firstNonEmptyStr(override, props.Label, n.Name)
+	case KindModal:
+		return firstNonEmptyStr(override, props.Label, n.Name, "Dialog")
+	}
+	return ""
+}
 
 // OverlapPair 是一对重叠的兄弟节点。Area 是重叠面积（平方像素）。
 type OverlapPair struct {
@@ -142,6 +202,12 @@ func CheckPage(page *Page) CheckReport {
 			}
 		}
 
+		// caption_collision：容器内部的标题带有没有被直接子节点压住。
+		for _, issue := range checkCaptionCollision(n, abs) {
+			issue.PageID = page.ID
+			add(issue)
+		}
+
 		// text_overflow：按真实字宽估算文字是否会被裁剪或高度不够。
 		for _, issue := range checkTextOverflow(n, r) {
 			issue.PageID = page.ID
@@ -182,6 +248,51 @@ func CheckPage(page *Page) CheckReport {
 	}
 	walk(page.Root, nil)
 	return report
+}
+
+// checkCaptionCollision 检查容器内部的标题带是否被直接子节点压住。
+//
+// 只有"真的会画标题带"的容器（见 CaptionHeight）参与检查：标题带是容器顶部
+// 的一条矩形，任何直接子节点的绝对矩形与它相交都算碰撞，并给出需要多少顶部
+// 留白才能让出标题带。
+func checkCaptionCollision(n *Node, abs func(*Node) Rect) []Issue {
+	bar := CaptionHeight(n)
+	if bar <= 0 {
+		return nil
+	}
+	parent := abs(n)
+	band := Rect{X: parent.X, Y: parent.Y, W: parent.W, H: bar}
+	var out []Issue
+	for _, c := range VisibleChildren(n) {
+		cr := abs(c)
+		area := rectOverlapArea(cr, band)
+		if area <= 0.5 {
+			continue
+		}
+		// 需要多少顶部留白：子节点压进标题带的深度。
+		intrusion := math.Min(cr.Y+cr.H, band.Y+band.H) - max64(cr.Y, band.Y)
+		need := math.Max(0, math.Ceil(intrusion))
+		rr := cr
+		bb := band
+		detail := sprintf("caption_height=%.0f intrusion=%.0f needed_top_padding=%.0f",
+			bar, intrusion, need)
+		out = append(out, Issue{
+			Kind: IssueCaptionCollision, Severity: SeverityWarning,
+			NodeID: c.ID, NodeName: c.Name,
+			Message: sprintf("「%s」压住了「%s」的标题带（需 %.0f px 顶部留白）",
+				c.Name, n.Name, need),
+			Overflow: intrusion, Area: area, Pair: n.ID,
+			Rect: &rr, Bounds: &bb, Detail: detail,
+		})
+	}
+	return out
+}
+
+func max64(a, b float64) float64 {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 // isFloating 报告节点是否脱离流式布局（overlay，或自由布局下按百分比/锚点定位）。
@@ -339,6 +450,10 @@ func checkTextOverflow(n *Node, r Rect) []Issue {
 		}
 
 	case KindButton:
+		// icon_only 的按钮不画文案，量它的文字宽度只会误报。
+		if props.Arrange == ArrangeIconOnly {
+			return out
+		}
 		single(firstNonEmptyStr(override, props.Label, n.Name), 12, 6, "按钮文案")
 
 	case KindInput, KindSelect:

@@ -253,7 +253,12 @@ func drawKind(p *ui.Painter, n *document.Node, r ui.Rect, zoom float32, override
 	case document.KindContainer:
 		p.Fill(r, wireFillSoft, 0)
 		p.Border(r, wireInk, 1, 0)
-		drawNameTag(p, name, r, zoom)
+		// 纯布局容器一旦有了子节点就不再在内部画名字：那 9px 小字会和真正的
+		// 内容抢空间（在 800px 页面上尤其明显）。空容器仍留一个淡灰占位名，
+		// 方便在画布上认出它；带标题带的控件（card / modal）照常画标题。
+		if len(document.VisibleChildren(n)) == 0 {
+			drawNameTag(p, name, r, zoom)
+		}
 
 	case document.KindSplitPane:
 		p.Fill(r, wireFillSoft, 0)
@@ -606,7 +611,8 @@ func drawTable(p *ui.Painter, props *document.NodeProps, r ui.Rect, zoom float32
 		p.Line(x, header.Y, x, header.Y+headerH, 1, wireFillFirm)
 	}
 
-	// 数据行：props.Items 的每一项占一行，第一列显示文字，其余列留空。
+	// 数据行：props.Items 的每一项占一行。用 "|" 分隔单元格（"v2.4.1|已发布"），
+	// 没有 "|" 时整行只画在第一列，保持旧的单列写法兼容。
 	rowH := maxf(10, float32(wireRowHeight)*zoom)
 	y := r.Y + headerH
 	for _, item := range props.Items {
@@ -614,8 +620,14 @@ func drawTable(p *ui.Painter, props *document.NodeProps, r ui.Rect, zoom float32
 			break
 		}
 		p.Line(r.X, y, r.X+r.W, y, 1, wireFill)
-		cell := ui.Rect{X: r.X, Y: y, W: colW, H: rowH}
-		paintText(p, item, inset(cell, 6*zoom, 0), 11, zoom, s.Regular, wireText, false, false)
+		cells := document.TableRowCells(item, len(cols))
+		for i, text := range cells {
+			if i >= len(cols) {
+				break
+			}
+			cell := ui.Rect{X: r.X + colW*float32(i), Y: y, W: colW, H: rowH}
+			paintText(p, text, inset(cell, 6*zoom, 0), 11, zoom, s.Regular, wireText, false, false)
+		}
 		y += rowH
 	}
 	// 没有数据时只画网格线，保持"空表"的读法。

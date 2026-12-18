@@ -137,12 +137,19 @@ func ValidAlign(v string) bool {
 // v2 增补：Justify 控制主轴分布（start/center/end/space-between/space-evenly），
 // Align 支持 stretch，Clip 表示容器按自身矩形裁剪超出部分。
 type Layout struct {
-	Mode    LayoutMode `json:"mode"`
-	Gap     float64    `json:"gap,omitempty"`
-	Padding float64    `json:"padding,omitempty"`
-	Align   string     `json:"align,omitempty"`
-	Justify string     `json:"justify,omitempty"`
-	Clip    bool       `json:"clip,omitempty"`
+	Mode LayoutMode `json:"mode"`
+	// Gap 是子节点之间的间距，标量像素。
+	Gap float64 `json:"gap,omitempty"`
+	// Padding 是容器四边的内边距，标量像素（不是 {top,left,...} 对象）。
+	Padding float64 `json:"padding,omitempty"`
+	// Align 是跨轴对齐："" / start / center / end / stretch。
+	Align string `json:"align,omitempty"`
+	// Justify 是主轴分布："" / start / center / end / space-between / space-evenly。
+	Justify string `json:"justify,omitempty"`
+	// Clip 为真时子节点被裁在容器边界内。
+	Clip bool `json:"clip,omitempty"`
+	// Columns 是 grid 的列数；0 表示按容器宽度与首个子项宽度自动推算。
+	Columns int `json:"columns,omitempty"`
 }
 
 // Clone 深拷贝布局参数。

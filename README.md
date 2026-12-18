@@ -98,7 +98,7 @@ GUI 与 CLI 共用一套 JSON-RPC 2.0 方法与同一份命令总线：智能体
 | `wf schema` | **离线自描述** | 全部 kind 与 props（键/类型/枚举）、坐标空间约定、批注分类、placement 字段、全部原语与字段形状 |
 | `wf new <path>` | **离线新建** | `--title`、`--page`、`--viewport WxH`、`--layout free\|column\|row\|grid`；按后缀写 JSON 或 `.wfp` 归档；返回带 `page_id` / `root_node_id` |
 | `wf annotations [--page] [--kind] [--status]` | 批注列表 | 完整批注（id/target/author/kind/body/status）与总数，可按页/分类/状态过滤 |
-| `wf check [--page <p>]` | **几何与文本体检** | `overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` 四类诊断，每条带 `node_id`、`severity` 与中文说明 |
+| `wf check [--page <p>] [--all]` | **几何与文本体检** | `overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` / `caption_collision` 五类诊断，每条带 `node_id`、`severity` 与中文说明 |
 | `wf snapshot [--page] [--out f.svg] [--annotations]` | **SVG 视觉快照** | 纯 Go 渲染整页线框；传 `--out` 写文件并输出元信息 JSON，省略则直接把 SVG 打到 stdout |
 
 全局选项：`--file <path>`（无头模式必需）、`--bridge <discovery.json>`、`--headless`。
@@ -131,6 +131,13 @@ wf --file proto.wfp --headless annotations --status open          # 未解决批
 
 `page.snapshot` / `doc.check` / `doc.annotations` 在 Bridge 与 MCP（`wishframe_snapshot`、
 `wishframe_check`、`wishframe_annotations`）上都有对应原语，Live 与 Headless 共用同一套实现。
+
+快照里的可取巧之处（都在 `wf schema` 里有说明）：
+
+- `table` 的 `props.items` 用 `|` 分列：`"v2.4.1|已发布|张三"`；没有 `|` 时整行只占第一列。
+- `button` 的 `props.icon` 取内置图标名（`plus` / `search` / `check` / `trash` / `settings` … 共 20 枚，
+  清单见 `wf schema` 的 `icons`）；未知名字会在图标框里画前几个字符，而不是留空框。
+- `text` / `textarea` 的长文案按可用宽度自动折行，不会横向溢出。
 
 ```bash
 # 智能体在画布上搭一行操作按钮，人类随即在 GUI 里看到并可以直接拖拽微调

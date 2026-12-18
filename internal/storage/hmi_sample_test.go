@@ -108,9 +108,10 @@ func TestHMISampleLayout(t *testing.T) {
 	doc := loadHMI(t)
 	rects := document.ComputePageLayout(&doc.Pages[0])
 
-	// 5 张卡在 1232 宽、gap 16 的行里均分。
+	// 5 张卡在 1232 宽、gap 16 的行里均分；fill 份额四舍五入到 0.5px
+	// （1232-64)/5 = 233.6 → 233.5，避免 233.59999999999997 这类噪声。
 	innerW := 1232.0
-	cellW := (innerW - 4*16) / 5
+	cellW := math.Round((innerW-4*16)/5*2) / 2
 	for i, id := range []string{"n_tank_1", "n_tank_2", "n_tank_3", "n_tank_4", "n_tank_5"} {
 		want := document.Rect{
 			X: 24 + float64(i)*(cellW+16),

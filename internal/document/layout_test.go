@@ -297,11 +297,11 @@ func TestLayoutRowFillAndWeights(t *testing.T) {
 		},
 	}
 	got := ComputeNodeLayout(row)
+	// fill 的份额四舍五入到 0.5px：406*2/3 = 270.67 → 270.5；406/3 = 135.33 → 135.5。
 	requireRectNear(t, rectOf(t, got, "a"), Rect{X: 10, Y: 10, W: 100, H: 40})
-	requireRectNear(t, rectOf(t, got, "b"), Rect{X: 118, Y: 10, W: 406 * 2.0 / 3, H: 40})
-	requireRectNear(t, rectOf(t, got, "c"), Rect{X: 118 + 406*2.0/3 + 8, Y: 10, W: 406.0 / 3, H: 40})
-	requireRectNear(t, rectOf(t, got, "d"),
-		Rect{X: 118 + 406*2.0/3 + 8 + 406.0/3 + 8, Y: 10, W: 50, H: 40})
+	requireRectNear(t, rectOf(t, got, "b"), Rect{X: 118, Y: 10, W: 270.5, H: 40})
+	requireRectNear(t, rectOf(t, got, "c"), Rect{X: 396.5, Y: 10, W: 135.5, H: 40})
+	requireRectNear(t, rectOf(t, got, "d"), Rect{X: 540, Y: 10, W: 50, H: 40})
 	// 最后一个子项正好贴住内容区右边界。
 	last := rectOf(t, got, "d")
 	if !almost(last.X+last.W, 590) {
@@ -553,4 +553,66 @@ func TestLayoutGridFillCells(t *testing.T) {
 	requireRectNear(t, rectOf(t, got, "g0"), Rect{X: 0, Y: 0, W: 100, H: 40})
 	requireRectNear(t, rectOf(t, got, "g1"), Rect{X: 110, Y: 0, W: 50, H: 40})
 	requireRectNear(t, rectOf(t, got, "g2"), Rect{X: 0, Y: 50, W: 100, H: 40})
+}
+
+// TestLayoutFillRoundsToHalfPixel fill 份额四舍五入到 0.5px，消除浮点噪声。
+func TestLayoutFillRoundsToHalfPixel(t *testing.T) {
+	row := &Node{
+		ID: "row", Name: "row", Kind: KindContainer,
+		Rect:   Rect{W: 400, H: 60},
+		Layout: &Layout{Mode: LayoutRow},
+		Children: []*Node{
+			{ID: "a", Name: "a", Kind: KindCard, Rect: Rect{W: 10, H: 40},
+				Placement: &PlacementSpec{WMode: SizeFill}},
+			{ID: "b", Name: "b", Kind: KindCard, Rect: Rect{W: 10, H: 40},
+				Placement: &PlacementSpec{WMode: SizeFill}},
+			{ID: "c", Name: "c", Kind: KindCard, Rect: Rect{W: 10, H: 40},
+				Placement: &PlacementSpec{WMode: SizeFill}},
+		},
+	}
+	got := ComputeNodeLayout(row)
+	// 400/3 = 133.333… → 每份 133.5（0.5 的整数倍）。
+	for _, id := range []string{"a", "b", "c"} {
+		w := rectOf(t, got, id).W
+		if math.Abs(w*2-math.Round(w*2)) > 1e-9 {
+			t.Fatalf("%s width = %v, want a multiple of 0.5", id, w)
+		}
+	}
+	// 坐标同样落在 0.5 网格上。
+	if x := rectOf(t, got, "c").X; math.Abs(x*2-math.Round(x*2)) > 1e-9 {
+		t.Fatalf("c.x = %v, want a multiple of 0.5", x)
+	}
+}
+
+// TestLayoutGridHonorsColumns 显式 columns 覆盖"按首个子项宽度推算"。
+func TestLayoutGridHonorsColumns(t *testing.T) {
+	grid := &Node{
+		ID: "grid", Name: "grid", Kind: KindContainer,
+		Rect:   Rect{W: 400, H: 200},
+		Layout: &Layout{Mode: LayoutGrid, Gap: 10, Columns: 2},
+		Children: []*Node{
+			{ID: "a", Name: "a", Kind: KindCard, Rect: Rect{W: 100, H: 40}},
+			{ID: "b", Name: "b", Kind: KindCard, Rect: Rect{W: 100, H: 40}},
+			{ID: "c", Name: "c", Kind: KindCard, Rect: Rect{W: 100, H: 40}},
+		},
+	}
+	got := ComputeNodeLayout(grid)
+	// 两列：cellW = (400-10)/2 = 195；子项自身声明了 100 宽，保留宽度但按 195 的列距排布。
+	if r := rectOf(t, got, "a"); !almost(r.X, 0) || !almost(r.W, 100) {
+		t.Fatalf("a = %+v, want x 0 and its declared width", r)
+	}
+	if r := rectOf(t, got, "b"); !almost(r.X, 205) {
+		t.Fatalf("b.x = %v, want 205 (second column)", r.X)
+	}
+	// 第三个换到第二行。
+	if r := rectOf(t, got, "c"); !almost(r.X, 0) || r.Y <= rectOf(t, got, "a").Y {
+		t.Fatalf("c = %+v, want it wrapped to the second row", r)
+	}
+
+	// columns = 0 保持旧的自动推算（首子项 100 宽 + gap 10 → 3 列）。
+	grid.Layout.Columns = 0
+	got = ComputeNodeLayout(grid)
+	if r := rectOf(t, got, "c"); !almost(r.Y, 0) {
+		t.Fatalf("auto columns put c at y=%v, want the first row", r.Y)
+	}
 }

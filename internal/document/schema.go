@@ -1,6 +1,9 @@
 package document
 
-import "sort"
+import (
+	"sort"
+	"strings"
+)
 
 // 文档与协议的自描述元数据。
 //
@@ -53,8 +56,9 @@ var propCatalog = map[string]PropSpec{
 	PropLabel:       {Key: PropLabel, Type: PropString, Desc: "显示名 / 文案"},
 	PropText:        {Key: PropText, Type: PropString, Desc: "正文（文本类控件）"},
 	PropPlaceholder: {Key: PropPlaceholder, Type: PropString, Desc: "输入框的占位提示"},
-	PropItems:       {Key: PropItems, Type: PropStringList, Desc: "字符串列表，含义按 kind 区分（见 items_semantics）"},
-	PropColumns:     {Key: PropColumns, Type: PropStringList, Desc: "表格列头"},
+	PropItems: {Key: PropItems, Type: PropStringList,
+		Desc: "字符串列表，含义按 kind 区分（见 kinds[].items_semantics）；table 的行可用 | 分隔单元格"},
+	PropColumns: {Key: PropColumns, Type: PropStringList, Desc: "表格列头"},
 	PropDirection: {Key: PropDirection, Type: PropString, Enum: []string{"horizontal", "vertical"},
 		Desc: "方向（分栏、分段、滑杆）"},
 	PropRatio:     {Key: PropRatio, Type: PropNumber, Desc: "分栏比例，左/上侧占比 0–1"},
@@ -116,9 +120,10 @@ var ItemsSemantics = map[NodeKind]string{
 	KindBreadcrumb: "层级路径，每级之间用 › 分隔，最后一级加粗",
 	KindList:       "每项一行，隔行底色，行高 24",
 	KindTree:       "每项一行，按序号取 0/1/2 三档缩进并画展开箭头",
-	KindTable:      "数据行：每项占一行，文字只画在第一列，其余列留空",
-	KindTabs:       "标签页标题，active_tab 选中的标签与内容区连通",
-	KindSegmented:  "等分档位，active_index 选中的档位高亮",
+	KindTable: `数据行：每项占一行，用 "|" 分隔单元格（"v2.4.1|已发布|张三|查看"），` +
+		`依次填进各列；没有 "|" 时整行只画在第一列（旧写法兼容）`,
+	KindTabs:      "标签页标题，active_tab 选中的标签与内容区连通",
+	KindSegmented: "等分档位，active_index 选中的档位高亮",
 }
 
 // ItemsSemanticsOf 返回某个 kind 的 items 渲染规则；不支持 items 的 kind 返回空串。
@@ -272,3 +277,78 @@ func HostsChildren(k NodeKind) bool {
 	}
 	return false
 }
+
+// TableRowCells 把表格的一行拆成单元格。
+//
+// 约定："|" 分隔单元格（"v2.4.1|已发布|张三|查看"）；没有 "|" 时整行只占
+// 第一列，保持旧的单列写法兼容。超过 cols 的单元格被丢弃。
+func TableRowCells(row string, cols int) []string {
+	if cols <= 0 {
+		return nil
+	}
+	parts := strings.Split(row, "|")
+	out := make([]string, 0, cols)
+	for i := 0; i < len(parts) && i < cols; i++ {
+		out = append(out, strings.TrimSpace(parts[i]))
+	}
+	return out
+}
+
+// ── Layout 的完整字段表 ────────────────────────────────────────────────────
+
+// LayoutField 描述 Layout 结构的一个字段，`wf schema` 原样输出。
+type LayoutField struct {
+	Name string   `json:"name"`
+	Type string   `json:"type"`
+	Enum []string `json:"enum,omitempty"`
+	Desc string   `json:"desc"`
+}
+
+// LayoutFields 返回 Layout 的全部字段（顺序稳定）。
+//
+// 刻意把类型写具体（float64 / int / bool），因为智能体最容易猜错两件事：
+// padding/gap 是**标量像素**（不是 CSS 式的 {top,right,bottom,left} 对象），
+// 以及 columns 只对 grid 有意义。
+func LayoutFields() []LayoutField {
+	return []LayoutField{
+		{Name: "mode", Type: "string", Enum: []string{"free", "row", "column", "grid"},
+			Desc: "排布模式；free（或省略 layout）用 rect 当最终位置"},
+		{Name: "gap", Type: "float64",
+			Desc: "row/column/grid 中相邻子项的间距，单位像素；不是对象，不能为负"},
+		{Name: "padding", Type: "float64",
+			Desc: "容器四边统一的内边距，单位像素的标量（不是 {top,left,...} 对象）；不能为负"},
+		{Name: "columns", Type: "int",
+			Desc: "仅 grid 使用：固定列数；0 或省略时按容器宽度与首个子项宽度自动推算"},
+		{Name: "clip", Type: "bool",
+			Desc: "为真时子节点被裁在容器边界内（出血的 overlay 不会再溢出）"},
+		{Name: "align", Type: "string", Enum: []string{"", "start", "center", "end", "stretch"},
+			Desc: "跨轴对齐；空串等价于 start。stretch 让子项铺满内容区跨轴"},
+		{Name: "justify", Type: "string", Enum: []string{"", "start", "center", "end", "space-between", "space-evenly"},
+			Desc: "主轴分布；空串等价于 start"},
+	}
+}
+
+// LayoutExamples 是几个可直接抄的 layout 值。
+var LayoutExamples = []string{
+	`{"mode":"free"}`,
+	`{"mode":"column","gap":12,"padding":16}`,
+	`{"mode":"row","gap":8,"align":"center","justify":"space-between"}`,
+	`{"mode":"grid","gap":8,"columns":3}`,
+}
+
+// AnnotationTargetRule 说明批注 target 的类型，`wf schema` 原样输出。
+const AnnotationTargetRule = "target 是对象而不是字符串：" +
+	`{"node_id":"n_0042"} 钉在部件上，或 ` +
+	`{"page_id":"p_main","x":120,"y":48} 钉在页面坐标上（页面绝对坐标）。` +
+	"两者可同时给出，其中 page_id 用于一致性校验。"
+
+// AddAnnotationExample 是一条可直接提交的 add_annotation 事务示例。
+const AddAnnotationExample = `{"summary":"ask about the table","ops":[` +
+	`{"type":"add_annotation","annotation":{` +
+	`"target":{"node_id":"n_result_table"},` +
+	`"kind":"question","body":"这张表默认按哪一列排序？"}}]}`
+
+// RectOutputRule 说明两个矩形字段的输出时机，`wf schema` 原样输出。
+const RectOutputRule = "abs_rect 始终给出节点最终的页面绝对坐标（布局求解后的结果）；" +
+	"computed_rect 只在它与声明的 rect 不同时输出（同一个值，出现与否取决于是否有差异）。" +
+	"两者都不同于 rect：rect 是声明值，abs_rect 是最终落点。"

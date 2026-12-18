@@ -100,10 +100,12 @@ layout 语义、批注分类、placement 字段、全部事务原语与字段形
 用法: wf check [--page <id|name>] [--all] [--pages a,b]
 
 输出四类诊断（每条带 node_id、severity、说明）：
-  overlaps          同级兄弟重叠（排除 overlay/百分比锚点定位的浮动节点）
-  out_of_parent     子节点超出父容器
-  out_of_viewport   节点超出页面视口
-  text_overflow     按中英文字宽估算的文本裁剪 / 行数或高度不足
+  overlaps           同级兄弟重叠（排除 overlay/百分比锚点定位的浮动节点）
+  out_of_parent      子节点超出父容器
+  out_of_viewport    节点超出页面视口
+  text_overflow      按中英文字宽估算的文本裁剪 / 行数或高度不足
+                     （button 的 arrange=icon_only 不画文案，因此不参与文字检查）
+  caption_collision  子节点压住了容器的内部标题带（card / modal），并给出所需顶部留白
 
   --page p    只查这一页，返回单页报告
   --pages a,b 查列举的页面，返回按页分组的结果

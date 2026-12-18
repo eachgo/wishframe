@@ -65,7 +65,7 @@
 | `name` | string | 人类与智能体共用的可读语义名（如 `sidebar_tree`），同页内建议唯一，支持直接寻址 |
 | `kind` | enum | 语义控件类型（见 3.3 节） |
 | `rect` | object | 声明的几何 `{x, y, w, h}`。自由布局下它就是最终位置；自动布局/百分比定位下它是**计算的输入**（尺寸基数与兜底坐标） |
-| `layout` | object | 容器排布：`mode`（`free` / `row` / `column` / `grid`）+ `gap`、`padding`、`align`（`start` / `center` / `end` / `stretch`）、`justify`（`start` / `center` / `end` / `space-between` / `space-evenly`）、`clip` |
+| `layout` | object | 容器排布：`mode`（`free` / `row` / `column` / `grid`）+ `gap`（`float64` 像素）、`padding`（`float64` 像素，标量而非四边对象）、`columns`（`int`，仅 grid，0 = 自动）、`clip`（`bool`）、`align`（`start` / `center` / `end` / `stretch`）、`justify`（`start` / `center` / `end` / `space-between` / `space-evenly`） |
 | `placement` | object | 可选定位与尺寸策略，见 3.2.1；决定部件参与流式排布还是按父容器做百分比/锚点定位 |
 | `text` / `props` | object | 控件语义属性（按钮文案、输入框 placeholder、表格列头、当前激活 tab、`shape`、`arrange` 等） |
 | `states` | array | 可选动态状态定义，描述不同状态下可见子节点或覆盖文案 |
@@ -102,8 +102,8 @@
 | :--- | :--- | :--- |
 | 容器与结构 | `container`、`split_pane`、`tabs`、`modal`、`card` | 区域划分、可拖拽分栏、选项卡切换、弹窗、卡片（带明确边界与可选 `label` 的容器，仪表盘常用） |
 | 基础交互 | `button`、`input`、`textarea`、`checkbox`、`toggle`、`select`、`segmented`、`slider` | 表单与操作触发；`segmented` 用 `items` + `active_index` + `direction` 表达档位条；`slider` 用 `value` / `min` / `max` / `direction` / `label` 表达连续量 |
-| 信息与导航 | `text`、`toolbar`、`statusbar`、`breadcrumb` | 标题/正文文本、顶部工具栏、底部状态栏、路径导航 |
-| 数据展示 | `list`、`table`、`tree` | 列表、多列表格（含 `columns`）、树形大纲 |
+| 信息与导航 | `text`、`toolbar`、`statusbar`、`breadcrumb` | 标题/正文文本、顶部工具栏、底部状态栏、路径导航；`text` 长文案按可用宽度折行 |
+| 数据展示 | `list`、`table`、`tree` | 列表、多列表格（`columns` 列头 + `items` 用 `\|` 分隔单元格）、树形大纲 |
 | 外部衔接 | `placeholder` | 图表、自定义画布或外部高保真位图占位；`shape` 取 `rect` / `circle` / `capsule` / `irregular`，`ref` 指向外部设计稿或 `design.md` 条目 |
 
 控件级附加属性：
@@ -257,7 +257,7 @@ annotations.json      {annotations[]}
 | `doc.diff` | 读取增量变更（高频） | 传入 `since_revision`，返回自上次读取以来人类的移动、缩放、重命名、增删节点与批注更新 |
 | `page.snapshot` | 按需导出线框快照 | 纯 Go 渲染的自包含 SVG（`wf snapshot` 与 MCP `wishframe_snapshot` 共用），返回 SVG 文本与宽高元数据 |
 | `doc.annotations` | 列出批注 | 可按页面 / 分类 / 状态过滤（`wf annotations`） |
-| `doc.check` | 几何与文本体检 | `overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` 四类诊断（`wf check`、`wf patch --check`） |
+| `doc.check` | 几何与文本体检 | `overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` / `caption_collision` 五类诊断（`wf check`、`wf patch --check`）；`button` 的 `arrange=icon_only` 不参与文字检查 |
 
 ### 6.3 核心写入原语（Transactional Write）
 

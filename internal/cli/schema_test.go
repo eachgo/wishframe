@@ -839,3 +839,164 @@ func TestPatchDryRun(t *testing.T) {
 		t.Fatal("rejected dry-run changed the file")
 	}
 }
+
+// TestSchemaLayoutAndSubtypesLayout layout 的完整字段表、root_layout 是对象、
+// 批注 target 是对象、overlay 偏移方向、两个 rect 字段的输出时机、图标清单。
+func TestSchemaLayoutAndSubtypes(t *testing.T) {
+	t.Chdir(t.TempDir())
+	code, out, errOut := run(t, "", "schema")
+	if code != ExitOK {
+		t.Fatalf("schema: %d %q", code, errOut)
+	}
+	var s Schema
+	if err := json.Unmarshal([]byte(out), &s); err != nil {
+		t.Fatal(err)
+	}
+
+	// layout.fields 覆盖全部字段，类型写具体。
+	byName := map[string]document.LayoutField{}
+	for _, f := range s.Layout.Fields {
+		byName[f.Name] = f
+	}
+	for _, name := range []string{"mode", "gap", "padding", "columns", "clip", "align", "justify"} {
+		if _, ok := byName[name]; !ok {
+			t.Fatalf("layout.fields lacks %q: %+v", name, s.Layout.Fields)
+		}
+	}
+	if got := byName["padding"].Type; got != "float64" {
+		t.Fatalf("padding type = %q, want float64", got)
+	}
+	if !strings.Contains(byName["padding"].Desc, "标量") || !strings.Contains(byName["padding"].Desc, "不是") {
+		t.Fatalf("padding desc must say it is a scalar, not an object: %q", byName["padding"].Desc)
+	}
+	if got := byName["gap"].Type; got != "float64" {
+		t.Fatalf("gap type = %q, want float64", got)
+	}
+	if got := byName["columns"].Type; got != "int" {
+		t.Fatalf("columns type = %q, want int", got)
+	}
+	if got := byName["clip"].Type; got != "bool" {
+		t.Fatalf("clip type = %q, want bool", got)
+	}
+	// 枚举值完整。
+	align := strings.Join(byName["align"].Enum, ",")
+	for _, want := range []string{"start", "center", "end", "stretch"} {
+		if !strings.Contains(align, want) {
+			t.Fatalf("align enum lacks %q: %v", want, byName["align"].Enum)
+		}
+	}
+	justify := strings.Join(byName["justify"].Enum, ",")
+	for _, want := range []string{"space-between", "space-evenly"} {
+		if !strings.Contains(justify, want) {
+			t.Fatalf("justify enum lacks %q: %v", want, byName["justify"].Enum)
+		}
+	}
+	// 示例里给出 free 与 column 两种写法。
+	examples := strings.Join(s.Layout.Examples, " ")
+	if !strings.Contains(examples, `{"mode":"free"}`) || !strings.Contains(examples, `"gap":12`) {
+		t.Fatalf("layout examples = %v", s.Layout.Examples)
+	}
+
+	// add_page 的 root_layout 明确是 Layout 对象。
+	if !strings.Contains(s.Layout.RootLayoutNote, "root_layout") || !strings.Contains(s.Layout.RootLayoutNote, "不是字符串") {
+		t.Fatalf("root layout note = %q", s.Layout.RootLayoutNote)
+	}
+	// ops 里 add_page 的 page 字段说明也提到 root_layout 是对象。
+	var addPage *command.OpShape
+	for i := range s.Ops {
+		if s.Ops[i].Type == command.OpAddPage {
+			addPage = &s.Ops[i]
+		}
+	}
+	if addPage == nil {
+		t.Fatal("add_page missing from ops")
+	}
+
+	// 批注 target 是对象，且有完整示例。
+	if !strings.Contains(s.AnnotationTarget, "node_id") || !strings.Contains(s.AnnotationTarget, "page_id") {
+		t.Fatalf("annotation target rule = %q", s.AnnotationTarget)
+	}
+	var annExample struct {
+		Summary string       `json:"summary"`
+		Ops     []command.Op `json:"ops"`
+	}
+	if err := json.Unmarshal([]byte(s.AddAnnotationEx), &annExample); err != nil {
+		t.Fatalf("add_annotation_example is not valid JSON: %v", err)
+	}
+	if len(annExample.Ops) != 1 || annExample.Ops[0].Type != command.OpAddAnnotation ||
+		annExample.Ops[0].Annotation == nil || annExample.Ops[0].Annotation.Target.NodeID == "" {
+		t.Fatalf("add_annotation_example = %+v", annExample)
+	}
+
+	// overlay 的偏移方向约定。
+	for _, p := range s.Placements {
+		switch p.Field {
+		case "anchor":
+			if !strings.Contains(p.Desc, "offset_y") {
+				t.Fatalf("anchor desc should explain how offsets combine: %q", p.Desc)
+			}
+		case "offset_x":
+			if !strings.Contains(p.Desc, "向右为正") {
+				t.Fatalf("offset_x direction = %q", p.Desc)
+			}
+		case "offset_y":
+			if !strings.Contains(p.Desc, "向下为正") {
+				t.Fatalf("offset_y direction = %q", p.Desc)
+			}
+		}
+	}
+	if !strings.Contains(s.OverlayExample, `"anchor":"bottom-center"`) {
+		t.Fatalf("overlay example = %q", s.OverlayExample)
+	}
+	// 两个 rect 字段的输出时机。
+	if !strings.Contains(s.RectOutput, "abs_rect") || !strings.Contains(s.RectOutput, "computed_rect") ||
+		!strings.Contains(s.RectOutput, "不同时输出") {
+		t.Fatalf("rect output rule = %q", s.RectOutput)
+	}
+
+	// 图标清单。
+	if len(s.Icons) < 20 {
+		t.Fatalf("icons = %d, want at least 20", len(s.Icons))
+	}
+	for _, want := range []string{"plus", "search", "chevron-down", "arrow-right"} {
+		found := false
+		for _, name := range s.Icons {
+			if name == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("schema icons lack %q", want)
+		}
+	}
+}
+
+// TestAnnotationsShapeStable 带/不带 --page 的顶层结构一致。
+func TestAnnotationsShapeStable(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFixture(t, dir)
+
+	_, outAll, _ := run(t, "", "--file", path, "--headless", "annotations")
+	_, outPage, _ := run(t, "", "--file", path, "--headless", "annotations", "--page", "main_window")
+
+	var all, withPage map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(outAll), &all); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(outPage), &withPage); err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != len(withPage) {
+		t.Fatalf("top-level keys differ: %d vs %d", len(all), len(withPage))
+	}
+	for key := range withPage {
+		if _, ok := all[key]; !ok {
+			t.Fatalf("key %q missing when no --page is given", key)
+		}
+	}
+	// page_id 恒在（未过滤时为空串）。
+	var pageID string
+	if err := json.Unmarshal(all["page_id"], &pageID); err != nil || pageID != "" {
+		t.Fatalf("unfiltered page_id = %q (%v)", pageID, err)
+	}
+}

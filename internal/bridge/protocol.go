@@ -242,7 +242,9 @@ type SaveResult struct {
 
 // AnnotationsResult 是 doc.annotations 的返回体。
 type AnnotationsResult struct {
-	PageID      string                `json:"page_id,omitempty"`
+	// PageID 恒在（未按页面过滤时为空串）：让带 --page 与不带 --page 的返回
+	// 保持同一组键，调用方不必按情况分支。
+	PageID      string                `json:"page_id"`
 	Annotations []document.Annotation `json:"annotations"`
 	Count       int                   `json:"count"`
 }

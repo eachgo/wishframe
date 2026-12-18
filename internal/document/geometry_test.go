@@ -214,3 +214,150 @@ func TestCheckUsesComputedLayout(t *testing.T) {
 		t.Fatalf("message = %q", report2.Issues[0].Message)
 	}
 }
+
+// TestCheckIconOnlyButtonSkipsLabel icon_only 的按钮不画文案，不该报文字溢出。
+func TestCheckIconOnlyButtonSkipsLabel(t *testing.T) {
+	root := &Node{ID: "r", Name: "r", Kind: KindContainer,
+		Rect:   Rect{W: 400, H: 300},
+		Layout: &Layout{Mode: LayoutFree},
+		Children: []*Node{
+			// 极长 label + icon_only：宽度放不下，但因为不画文案所以不算问题。
+			{ID: "icon_btn", Name: "icon_btn", Kind: KindButton,
+				Rect:  Rect{X: 10, Y: 10, W: 40, H: 32},
+				Props: &NodeProps{Label: "这是一个非常长的按钮文案", Icon: "check", Arrange: ArrangeIconOnly}},
+			// 同一段文案、text_only：必须报。
+			{ID: "text_btn", Name: "text_btn", Kind: KindButton,
+				Rect:  Rect{X: 10, Y: 60, W: 40, H: 32},
+				Props: &NodeProps{Label: "这是一个非常长的按钮文案"}},
+		}}
+	page := &Page{ID: "p", Name: "p", Viewport: Viewport{W: 400, H: 300}, Root: root}
+	report := CheckPage(page)
+
+	var iconHits, textHits int
+	for _, is := range report.Issues {
+		if is.Kind != IssueTextOverflow {
+			continue
+		}
+		switch is.NodeID {
+		case "icon_btn":
+			iconHits++
+		case "text_btn":
+			textHits++
+		}
+	}
+	if iconHits != 0 {
+		t.Fatalf("icon_only button reported %d text issues", iconHits)
+	}
+	if textHits == 0 {
+		t.Fatal("text_only button with the same label was not flagged")
+	}
+}
+
+// TestCheckCaptionCollision 容器的标题带被直接子节点压住时要报出来，并给出留白。
+func TestCheckCaptionCollision(t *testing.T) {
+	root := &Node{ID: "r", Name: "r", Kind: KindContainer,
+		Rect:   Rect{W: 600, H: 400},
+		Layout: &Layout{Mode: LayoutFree},
+		Children: []*Node{
+			// 卡片：标题带 = min(26, 0.3*200) = 26，子节点从 y=10 开始 → 压住 16px。
+			{ID: "card", Name: "card", Kind: KindCard, Rect: Rect{X: 20, Y: 20, W: 300, H: 200},
+				Props: &NodeProps{Label: "Detail"},
+				Children: []*Node{
+					{ID: "clash", Name: "clash", Kind: KindText, Rect: Rect{X: 30, Y: 30, W: 200, H: 20}},
+				}},
+			// 标题带下方留够空白的卡片：干净。
+			{ID: "ok_card", Name: "ok_card", Kind: KindCard, Rect: Rect{X: 340, Y: 20, W: 240, H: 200},
+				Props: &NodeProps{Label: "Clean"},
+				Children: []*Node{
+					{ID: "below", Name: "below", Kind: KindText, Rect: Rect{X: 350, Y: 60, W: 200, H: 20}},
+				}},
+			// modal 一定有标题栏（28px），子节点压住它。
+			{ID: "modal", Name: "modal", Kind: KindModal, Rect: Rect{X: 20, Y: 240, W: 300, H: 140},
+				Props: &NodeProps{Label: "Confirm"}, Children: []*Node{
+					{ID: "m_child", Name: "m_child", Kind: KindButton, Rect: Rect{X: 30, Y: 250, W: 100, H: 30}},
+				}},
+		}}
+	page := &Page{ID: "p", Name: "p", Viewport: Viewport{W: 600, H: 400}, Root: root}
+	report := CheckPage(page)
+
+	hits := map[string]Issue{}
+	for _, is := range report.Issues {
+		if is.Kind == IssueCaptionCollision {
+			hits[is.NodeID] = is
+		}
+	}
+	clash, ok := hits["clash"]
+	if !ok {
+		t.Fatalf("no caption_collision for the card child: %+v", report.Issues)
+	}
+	// 子项 y=30..50，标题带 20..46 → 压进 16px。
+	if clash.Overflow != 16 {
+		t.Fatalf("intrusion = %g, want 16", clash.Overflow)
+	}
+	if clash.Pair != "card" {
+		t.Fatalf("pair = %q, want the container", clash.Pair)
+	}
+	if !strings.Contains(clash.Message, "顶部留白") || !strings.Contains(clash.Detail, "needed_top_padding=16") {
+		t.Fatalf("message/detail = %q / %q", clash.Message, clash.Detail)
+	}
+	if _, ok := hits["below"]; ok {
+		t.Fatal("a child below the caption band was flagged")
+	}
+	if _, ok := hits["m_child"]; !ok {
+		t.Fatal("modal caption band collision was missed")
+	}
+}
+
+// TestCaptionHeightMatchesRenderer 标题带高度只在真有标题带时非零。
+func TestCaptionHeightMatchesRenderer(t *testing.T) {
+	// card：0.3*200 = 60 → min(26, 60) = 26。
+	card := &Node{ID: "c", Name: "c", Kind: KindCard, Rect: Rect{W: 300, H: 200},
+		Props: &NodeProps{Label: "x"}}
+	if got := CaptionHeight(card); got != 26 {
+		t.Fatalf("card caption height = %g, want 26", got)
+	}
+	// 很矮的 card：0.3*20 = 6 < 8 → 不画标题带。
+	short := &Node{ID: "s", Name: "s", Kind: KindCard, Rect: Rect{W: 300, H: 20},
+		Props: &NodeProps{Label: "x"}}
+	if got := CaptionHeight(short); got != 0 {
+		t.Fatalf("short card caption height = %g, want 0", got)
+	}
+	// modal：min(28, h)。
+	modal := &Node{ID: "m", Name: "m", Kind: KindModal, Rect: Rect{W: 300, H: 200}}
+	if got := CaptionHeight(modal); got != 28 {
+		t.Fatalf("modal caption height = %g, want 28", got)
+	}
+	// 其它 kind 没有标题带。
+	if got := CaptionHeight(&Node{ID: "t", Name: "t", Kind: KindText, Rect: Rect{H: 100}}); got != 0 {
+		t.Fatalf("text caption height = %g, want 0", got)
+	}
+	if got := CaptionHeight(nil); got != 0 {
+		t.Fatalf("nil caption height = %g", got)
+	}
+}
+
+// TestTableRowCells 表格行用 "|" 分隔单元格，没有分隔符时保持单列。
+func TestTableRowCells(t *testing.T) {
+	got := TableRowCells("v2.4.1|已发布|张三|查看", 4)
+	want := []string{"v2.4.1", "已发布", "张三", "查看"}
+	if len(got) != len(want) {
+		t.Fatalf("cells = %v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("cell %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+	// 没有分隔符：整行只占第一列（旧写法）。
+	if got := TableRowCells("only one column", 3); len(got) != 1 || got[0] != "only one column" {
+		t.Fatalf("single cell = %v", got)
+	}
+	// 单元格两侧空白被裁掉；超出的单元格丢弃。
+	if got := TableRowCells(" a | b | c | d ", 3); len(got) != 3 || got[0] != "a" || got[2] != "c" {
+		t.Fatalf("trim/clip = %v", got)
+	}
+	// 列数非法时不崩。
+	if got := TableRowCells("a|b", 0); got != nil {
+		t.Fatalf("zero columns = %v", got)
+	}
+}

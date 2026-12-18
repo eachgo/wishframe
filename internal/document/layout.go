@@ -97,7 +97,11 @@ func layoutNode(n *Node, rect Rect, out map[string]Rect) {
 	case LayoutColumn:
 		layoutColumn(flow, rect, pad, gap, align, justify, out)
 	case LayoutGrid:
-		layoutGrid(flow, rect, pad, gap, align, out)
+		cols := 0
+		if layout != nil {
+			cols = layout.Columns
+		}
+		layoutGrid(flow, rect, pad, gap, align, cols, out)
 	default:
 		// 自由布局：没有 Placement 的子节点保留自己的 Rect；带 Placement 的
 		// 子节点按百分比/锚点相对父矩形定位。两种情况都继续递归子树。
@@ -195,7 +199,7 @@ func layoutColumn(children []*Node, rect Rect, pad, gap float64, align, justify 
 //
 // 列宽取第一个可见流式子节点的宽度（保证列对齐）；它不可用时退化为均分列宽。
 // 行高由该行内容决定（fill 子项按行高铺满）。
-func layoutGrid(children []*Node, rect Rect, pad, gap float64, align string, out map[string]Rect) {
+func layoutGrid(children []*Node, rect Rect, pad, gap float64, align string, wantCols int, out map[string]Rect) {
 	n := len(children)
 	if n == 0 {
 		return
@@ -204,6 +208,11 @@ func layoutGrid(children []*Node, rect Rect, pad, gap float64, align string, out
 	innerH := math.Max(0, rect.H-pad*2)
 
 	cellW := math.Max(0, children[0].Rect.W)
+	if wantCols > 0 {
+		// 显式列数：均分可用宽度，不再按首个子项宽度推算。
+		cellW = (innerW - gap*float64(wantCols-1)) / float64(wantCols)
+		cellW = math.Max(0, cellW)
+	}
 	rows := 1
 	if cellW <= 0 || innerW <= 0 {
 		cols := int(math.Ceil(math.Sqrt(float64(n))))
@@ -217,9 +226,12 @@ func layoutGrid(children []*Node, rect Rect, pad, gap float64, align string, out
 		cellW = innerW
 	}
 
-	cols := 1
-	if cellW+gap > 0 {
-		cols = int((innerW + gap) / (cellW + gap))
+	cols := wantCols
+	if cols <= 0 {
+		cols = 1
+		if cellW+gap > 0 {
+			cols = int((innerW + gap) / (cellW + gap))
+		}
 	}
 	if cols < 1 {
 		cols = 1
@@ -359,6 +371,9 @@ func distributeFill(children []*Node, idx []int, rem float64, horizontal bool, s
 	for _, i := range idx {
 		c := children[i]
 		share := rem * c.Placement.EffectiveWeight() / total
+		// 四舍五入到 0.5px：权重除法会留下 47.19999999999993 这类噪声，
+		// 既不好读，也让 diff 与 SVG 输出抖动。
+		share = math.Round(share*2) / 2
 		share = clampSize(share, minOf(c, horizontal), maxOf(c, horizontal))
 		sizes[i] = share
 		assigned += share

@@ -1412,3 +1412,32 @@ func TestInspectReportsAbsRect(t *testing.T) {
 		t.Fatalf("tree abs_rect = %+v, inspect abs_rect = %+v", *node.AbsRect, *got.AbsRect)
 	}
 }
+
+// TestAnnotationsResultShapeStable 带/不带页面过滤时顶层键一致。
+func TestAnnotationsResultShapeStable(t *testing.T) {
+	b := newTestBackend(t)
+	h := NewHandler(b)
+
+	_, rawAll := rpc(t, h, MethodAnnotations, AnnotationsParams{})
+	_, rawPage := rpc(t, h, MethodAnnotations, AnnotationsParams{Page: "p_main"})
+
+	var all, onPage map[string]json.RawMessage
+	if err := json.Unmarshal(rawAll, &all); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(rawPage, &onPage); err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != len(onPage) {
+		t.Fatalf("keys differ: %v vs %v", all, onPage)
+	}
+	for key := range onPage {
+		if _, ok := all[key]; !ok {
+			t.Fatalf("key %q missing without a page filter", key)
+		}
+	}
+	var empty string
+	if err := json.Unmarshal(all["page_id"], &empty); err != nil || empty != "" {
+		t.Fatalf("unfiltered page_id = %q (%v)", empty, err)
+	}
+}

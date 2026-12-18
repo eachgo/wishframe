@@ -298,3 +298,138 @@ func TestPageSVGTruncatesLongSingleLine(t *testing.T) {
 		t.Fatalf("truncated label = %q, want shorter than the original", drawn)
 	}
 }
+
+// TestSVGIconSet 内置图标集：每枚都画出矢量、未知名字退化成短文字。
+func TestSVGIconSet(t *testing.T) {
+	names := IconNames()
+	if len(names) < 20 {
+		t.Fatalf("icons = %d, want at least 20", len(names))
+	}
+	want := []string{
+		"plus", "search", "close", "check", "settings", "refresh", "trash", "edit",
+		"bell", "user", "filter", "download", "upload", "alert", "info", "menu",
+		"home", "arrow-left", "arrow-right", "chevron-down",
+	}
+	for _, name := range want {
+		if !HasIcon(name) {
+			t.Errorf("icon %q is missing", name)
+		}
+	}
+
+	for _, name := range names {
+		page := &document.Page{ID: "p", Name: "p", Viewport: document.Viewport{W: 200, H: 80},
+			Root: &document.Node{ID: "r", Name: "r", Kind: document.KindContainer,
+				Rect: document.Rect{W: 200, H: 80},
+				Children: []*document.Node{{ID: "b", Name: "b", Kind: document.KindButton,
+					Rect:  document.Rect{X: 10, Y: 10, W: 120, H: 40},
+					Props: &document.NodeProps{Label: "", Icon: name, Arrange: document.ArrangeIconOnly}}}}}
+		svg := PageSVG(page, nil, Options{Margin: 0})
+		assertValidSVG(t, svg)
+		if !strings.Contains(svg, "<g transform=") {
+			t.Errorf("icon %q did not draw a vector group", name)
+		}
+	}
+
+	// 未知图标名：画短文字，而不是空框。
+	page := &document.Page{ID: "p", Name: "p", Viewport: document.Viewport{W: 200, H: 80},
+		Root: &document.Node{ID: "r", Name: "r", Kind: document.KindContainer,
+			Rect: document.Rect{W: 200, H: 80},
+			Children: []*document.Node{{ID: "b", Name: "b", Kind: document.KindButton,
+				Rect:  document.Rect{X: 10, Y: 10, W: 120, H: 40},
+				Props: &document.NodeProps{Icon: "sparkle-unknown", Arrange: document.ArrangeIconOnly}}}}}
+	svg := PageSVG(page, nil, Options{Margin: 0})
+	assertValidSVG(t, svg)
+	if !strings.Contains(svg, ">spa<") {
+		t.Fatalf("unknown icon did not fall back to a short label:\n%s", svg)
+	}
+}
+
+// TestSVGTableMultiColumnCells 表格行用 "|" 分列绘制。
+func TestSVGTableMultiColumnCells(t *testing.T) {
+	page := &document.Page{ID: "p", Name: "p", Viewport: document.Viewport{W: 600, H: 200},
+		Root: &document.Node{ID: "r", Name: "r", Kind: document.KindContainer,
+			Rect: document.Rect{W: 600, H: 200},
+			Children: []*document.Node{{ID: "t", Name: "t", Kind: document.KindTable,
+				Rect: document.Rect{X: 10, Y: 10, W: 560, H: 160},
+				Props: &document.NodeProps{
+					Columns: []string{"Version", "Status", "Owner"},
+					Items:   []string{"v2.4.1|已发布|张三", "no pipes here"},
+				}}}}}
+	svg := PageSVG(page, nil, Options{Margin: 0})
+	assertValidSVG(t, svg)
+
+	for _, want := range []string{"v2.4.1", "已发布", "张三", "no pipes here"} {
+		if !strings.Contains(svg, want) {
+			t.Errorf("svg lacks table cell %q", want)
+		}
+	}
+	// 三列应当各自定位到不同 x：单元格文本的 x 坐标不应全相同。
+	var xs []string
+	for _, part := range strings.Split(svg, "<text ") {
+		if strings.Contains(part, "v2.4.1") || strings.Contains(part, "已发布") || strings.Contains(part, "张三") {
+			if i := strings.Index(part, "x=\""); i >= 0 {
+				xs = append(xs, part[i:i+12])
+			}
+		}
+	}
+	if len(xs) != 3 {
+		t.Fatalf("cell text nodes = %d, want 3 (%v)", len(xs), xs)
+	}
+	if xs[0] == xs[1] || xs[1] == xs[2] {
+		t.Fatalf("cells share an x coordinate: %v", xs)
+	}
+}
+
+// TestSVGTextWrapsLongParagraph text / textarea 按可用宽度折行。
+func TestSVGTextWrapsLongParagraph(t *testing.T) {
+	long := "这是一段很长的说明文字，必须在窄容器里自动折行，否则会横向溢出容器边界并且很难看"
+	page := &document.Page{ID: "p", Name: "p", Viewport: document.Viewport{W: 400, H: 300},
+		Root: &document.Node{ID: "r", Name: "r", Kind: document.KindContainer,
+			Rect: document.Rect{W: 400, H: 300},
+			Children: []*document.Node{
+				{ID: "tx", Name: "tx", Kind: document.KindText,
+					Rect:  document.Rect{X: 10, Y: 10, W: 120, H: 200},
+					Props: &document.NodeProps{Text: long}},
+				{ID: "ta", Name: "ta", Kind: document.KindTextarea,
+					Rect:  document.Rect{X: 200, Y: 10, W: 120, H: 120},
+					Props: &document.NodeProps{Text: long}},
+			}}}
+	svg := PageSVG(page, nil, Options{Margin: 0})
+	assertValidSVG(t, svg)
+
+	// 折行意味着同一段文字被拆进多个 <text>：整段原文不应作为一个 text 出现。
+	if strings.Contains(svg, ">"+long+"</text>") {
+		t.Fatal("the paragraph was drawn as one unwrapped line")
+	}
+	// 至少出现 3 行文字（120px 宽、13px 字号，长中文必然多行）。
+	if lines := strings.Count(svg, "<text "); lines < 3 {
+		t.Fatalf("text nodes = %d, want the paragraph wrapped into lines", lines)
+	}
+}
+
+// TestSVGContainerNameHidden 有子节点的纯布局容器不画内部名字；空容器保留占位名。
+func TestSVGContainerNameHidden(t *testing.T) {
+	render := func(children []*document.Node) string {
+		page := &document.Page{ID: "p", Name: "p", Viewport: document.Viewport{W: 400, H: 300},
+			Root: &document.Node{ID: "r", Name: "r", Kind: document.KindContainer,
+				Rect: document.Rect{W: 400, H: 300}, Children: children}}
+		return PageSVG(page, nil, Options{Margin: 0})
+	}
+	// 空容器：名字作为占位提示画出来。
+	empty := render([]*document.Node{{ID: "box", Name: "empty_box", Kind: document.KindContainer,
+		Rect: document.Rect{X: 10, Y: 10, W: 200, H: 100}}})
+	if !strings.Contains(empty, "empty_box") {
+		t.Fatalf("empty container lost its placeholder name:\n%s", empty)
+	}
+	// 有子节点：不再画那个 9px 名字，但子节点本身照常画。
+	filled := render([]*document.Node{{ID: "box", Name: "filled_box", Kind: document.KindContainer,
+		Rect: document.Rect{X: 10, Y: 10, W: 200, H: 100},
+		Children: []*document.Node{{ID: "kid", Name: "kid", Kind: document.KindButton,
+			Rect: document.Rect{X: 20, Y: 20, W: 100, H: 30}}}}})
+	if strings.Contains(filled, "filled_box") {
+		t.Fatalf("container with children still draws its inner name:\n%s", filled)
+	}
+	if !strings.Contains(filled, "kid") {
+		t.Fatal("child was not rendered")
+	}
+}

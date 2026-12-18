@@ -181,7 +181,11 @@ func drawKind(b *strings.Builder, n *document.Node, r document.Rect) {
 	switch n.Kind {
 	case document.KindContainer:
 		fillRect(b, r, colFillSoft, colInk, 1, 0)
-		nameTag(b, name, r)
+		// 纯布局容器有子节点时不再画内部 9px 名字（与 GUI 线框一致）：
+		// 那点小字只会和内容抢空间。空容器仍留淡灰占位名。
+		if len(document.VisibleChildren(n)) == 0 {
+			nameTag(b, name, r)
+		}
 
 	case document.KindSplitPane:
 		fillRect(b, r, colFillSoft, colInk, 1, 0)
@@ -192,7 +196,7 @@ func drawKind(b *strings.Builder, n *document.Node, r document.Rect) {
 
 	case document.KindModal:
 		fillRect(b, r, colPaper, colInkStrong, 2, 0)
-		drawModal(b, props, name, r, override)
+		drawModal(b, n, props, name, r, override)
 
 	case document.KindButton:
 		fill, ink := colFill, colInkStrong
@@ -292,7 +296,7 @@ func drawKind(b *strings.Builder, n *document.Node, r document.Rect) {
 		drawSlider(b, props, r, override)
 
 	case document.KindCard:
-		drawCard(b, props, r, firstNonEmpty(override, props.Label, name))
+		drawCard(b, n, r, firstNonEmpty(override, props.Label, name))
 
 	case document.KindPlaceholder:
 		drawPlaceholder(b, props, r, firstNonEmpty(override, props.Label, name))
@@ -378,8 +382,11 @@ func drawTabs(b *strings.Builder, props *document.NodeProps, name string, r docu
 	}
 }
 
-func drawModal(b *strings.Builder, props *document.NodeProps, name string, r document.Rect, override string) {
-	barH := math.Min(titleBarH, r.H)
+func drawModal(b *strings.Builder, n *document.Node, props *document.NodeProps, name string, r document.Rect, override string) {
+	barH := document.CaptionHeight(n)
+	if barH <= 0 {
+		barH = math.Min(titleBarH, r.H)
+	}
 	bar := document.Rect{X: r.X, Y: r.Y, W: r.W, H: barH}
 	fillRect(b, bar, colFill, "", 0, 0)
 	line(b, r.X, r.Y+barH, r.X+r.W, r.Y+barH, 1, colInkStrong)
@@ -402,8 +409,7 @@ func drawButtonContent(b *strings.Builder, props *document.NodeProps, r document
 		iconSize = math.Min(inner.H, inner.W)
 	}
 	icon := func(box document.Rect) {
-		fillRect(b, box, colPaper, colInkStrong, 1, 2)
-		line(b, box.X+box.W*0.22, box.Y+box.H*0.78, box.X+box.W*0.78, box.Y+box.H*0.22, 1.2, colInkStrong)
+		drawButtonIcon(b, props.Icon, box)
 	}
 	switch arrange {
 	case document.ArrangeIconOnly:
@@ -535,7 +541,10 @@ func drawTable(b *strings.Builder, props *document.NodeProps, r document.Rect) {
 			break
 		}
 		line(b, r.X, y, r.X+r.W, y, 1, colFill)
-		textIn(b, item, r.X+6, y, colW-12, rowH, 11, colText, 400, false)
+		// "|" 分隔单元格；没有分隔符时整行只画在第一列（旧写法兼容）。
+		for i, text := range document.TableRowCells(item, len(cols)) {
+			textIn(b, text, r.X+colW*float64(i)+6, y, colW-12, rowH, 11, colText, 400, false)
+		}
 		y += rowH
 	}
 	for y+rowH <= r.Y+r.H {
@@ -651,14 +660,12 @@ func drawSlider(b *strings.Builder, props *document.NodeProps, r document.Rect, 
 	fillRect(b, knob, colPaper, colInkStrong, 1, kd/2)
 }
 
-func drawCard(b *strings.Builder, props *document.NodeProps, r document.Rect, title string) {
+func drawCard(b *strings.Builder, n *document.Node, r document.Rect, title string) {
 	radius := math.Min(6, math.Min(r.W, r.H)/2)
 	fillRect(b, r, colPaper, colInkStrong, 1, radius)
-	if title == "" {
-		return
-	}
-	barH := math.Min(26, r.H*0.3)
-	if barH < 8 {
+	// 标题带高度与 GUI、与 wf check 的 caption_collision 共用同一个函数。
+	barH := document.CaptionHeight(n)
+	if barH <= 0 || title == "" {
 		return
 	}
 	bar := document.Rect{X: r.X, Y: r.Y, W: r.W, H: barH}
@@ -914,4 +921,28 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// drawButtonIcon 画按钮图标：内置矢量图标，未知名字画前 2–3 个字符。
+func drawButtonIcon(b *strings.Builder, icon string, box document.Rect) {
+	if box.W < 3 || box.H < 3 {
+		return
+	}
+	if frag, ok := IconFragments[icon]; ok {
+		scale := math.Min(box.W, box.H) / iconGrid
+		if scale <= 0 {
+			return
+		}
+		// 整组缩放后描边会被放大，这里按 1/scale 抵消，视觉上始终约 1.4px。
+		fmt.Fprintf(b, `<g transform="translate(%s,%s) scale(%s)" fill="none" stroke="%s" stroke-width="%s" stroke-linecap="round" stroke-linejoin="round">%s</g>`+"\n",
+			num(box.X), num(box.Y), num(scale), colInkStrong, num(1.4/scale), frag)
+		return
+	}
+	// 未知图标名：画方框 + 简短文字，避免"空框看不出是图标名写错了"。
+	fillRect(b, box, colPaper, colInkStrong, 1, 2)
+	label := iconGlyphs(icon)
+	if label == "" {
+		label = "?"
+	}
+	textIn(b, label, box.X, box.Y, box.W, box.H, math.Max(6, math.Min(box.W, box.H)*0.5), colMuted, 500, true)
 }
