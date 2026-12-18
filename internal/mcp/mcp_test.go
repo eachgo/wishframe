@@ -1229,3 +1229,192 @@ func contains(list []string, want string) bool {
 	}
 	return false
 }
+
+// TestToolInspectAcrossPages wishframe_inspect 省略 page 时遍历所有页面（P1 #3），
+// 多页同名时给出候选页面而不是猜。
+func TestToolInspectAcrossPages(t *testing.T) {
+	backend := newTestBackend(t, t.TempDir())
+	h := newHarness(t, Config{Caller: handlerCaller{h: bridge.NewHandler(backend)}})
+
+	// fixture 的两页里都有 n_root 吗？用唯一名字验证"跨页查找生效"。
+	doc := backend.Bus().Document()
+	if len(doc.Pages) < 2 {
+		// 造第二页：把一个节点放进去。
+		res := h.callTool(1, ToolPatch, map[string]any{
+			"summary": "add page",
+			"ops": []map[string]any{{
+				"type": "add_page",
+				"page": map[string]any{"name": "second", "viewport": map[string]any{"w": 400, "h": 300}},
+			}},
+		})
+		if res.IsError {
+			t.Fatalf("add page = %s", res.text(t))
+		}
+		if res := h.callTool(2, ToolPatch, map[string]any{
+			"summary": "node on second",
+			"page_id": "second",
+			"ops": []map[string]any{{
+				"type": "add_node",
+				"node": map[string]any{"id": "n_only", "name": "only_here", "kind": "button",
+					"rect": map[string]any{"x": 10, "y": 10, "w": 90, "h": 30}},
+			}},
+		}); res.IsError {
+			t.Fatalf("add node = %s", res.text(t))
+		}
+	}
+
+	// 不传 page：也能找到（第二页上的节点）。
+	res := h.callTool(3, ToolInspect, map[string]any{"target": "only_here"})
+	if res.IsError {
+		t.Fatalf("inspect without page = %s", res.text(t))
+	}
+	var ins bridge.InspectResult
+	if err := json.Unmarshal([]byte(res.text(t)), &ins); err != nil {
+		t.Fatal(err)
+	}
+	if ins.NodeID != "n_only" {
+		t.Fatalf("inspect = %+v", ins)
+	}
+
+	// 造一个两页同名的节点：必须报错并列出候选。
+	for _, pageID := range []string{"p_main", "second"} {
+		if res := h.callTool(10, ToolPatch, map[string]any{
+			"summary": "dup",
+			"page_id": pageID,
+			"ops": []map[string]any{{
+				"type": "add_node",
+				"node": map[string]any{"name": "shared", "kind": "text",
+					"rect": map[string]any{"x": 5, "y": 5, "w": 50, "h": 20}},
+			}},
+		}); res.IsError {
+			t.Fatalf("add dup on %s = %s", pageID, res.text(t))
+		}
+	}
+	res = h.callTool(11, ToolInspect, map[string]any{"target": "shared"})
+	if !res.IsError {
+		t.Fatal("an ambiguous target was accepted")
+	}
+	body := res.text(t)
+	if !strings.Contains(body, "p_main") || !strings.Contains(body, "second") {
+		t.Fatalf("error = %q, want both candidate pages", body)
+	}
+
+	// 带上 page 就正常。
+	res = h.callTool(12, ToolInspect, map[string]any{"target": "shared", "page": "p_main"})
+	if res.IsError {
+		t.Fatalf("inspect with page = %s", res.text(t))
+	}
+}
+
+// TestToolInspectShowsStates 写完 set_state 后能通过 inspect 读回状态（P1 #5b）。
+func TestToolInspectShowsStates(t *testing.T) {
+	backend := newTestBackend(t, t.TempDir())
+	h := newHarness(t, Config{Caller: handlerCaller{h: bridge.NewHandler(backend)}})
+
+	res := h.callTool(1, ToolPatch, map[string]any{
+		"summary": "add state",
+		"ops": []map[string]any{{
+			"type": "set_state", "page_id": "p_main", "node_id": "n_tb", "activate": true,
+			"state": map[string]any{"name": "compact", "text": "工具条"},
+		}},
+	})
+	if res.IsError {
+		t.Fatalf("set_state = %s", res.text(t))
+	}
+
+	res = h.callTool(2, ToolInspect, map[string]any{"target": "n_tb", "page": "p_main"})
+	if res.IsError {
+		t.Fatalf("inspect = %s", res.text(t))
+	}
+	var ins struct {
+		ActiveState string                  `json:"active_state"`
+		States      []document.StateSummary `json:"states"`
+	}
+	if err := json.Unmarshal([]byte(res.text(t)), &ins); err != nil {
+		t.Fatal(err)
+	}
+	if ins.ActiveState != "compact" || len(ins.States) != 1 || ins.States[0].Text != "工具条" {
+		t.Fatalf("inspect states = %+v", ins)
+	}
+
+	// summary 里也能看到（页面级状态 + 节点级都走同一套明细）。
+	res = h.callTool(3, ToolSummary, nil)
+	if body := res.text(t); strings.Contains(body, `"states"`) {
+		// 页面本身没定义状态时会省略字段，这里只要求不报错。
+		t.Logf("summary carries states: %s", body)
+	}
+}
+
+// TestToolPatchDryRunMarksItself dry_run 的返回显式带 dry_run:true（P1 #5c）。
+func TestToolPatchDryRunMarksItself(t *testing.T) {
+	backend := newTestBackend(t, t.TempDir())
+	h := newHarness(t, Config{Caller: handlerCaller{h: bridge.NewHandler(backend)}})
+
+	res := h.callTool(1, ToolPatch, map[string]any{
+		"summary": "probe", "dry_run": true,
+		"ops": []map[string]any{{
+			"type": "rename", "page_id": "p_main", "node_id": "n_tb", "name": "probed",
+		}},
+	})
+	if res.IsError {
+		t.Fatalf("dry run = %s", res.text(t))
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(res.text(t)), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["dry_run"] != true {
+		t.Fatalf("dry_run = %v, want true in %s", out["dry_run"], res.text(t))
+	}
+	// 真实提交不带这个字段（它是"预检"的标志）。
+	res = h.callTool(2, ToolPatch, map[string]any{
+		"summary": "really rename",
+		"ops": []map[string]any{{
+			"type": "rename", "page_id": "p_main", "node_id": "n_tb", "name": "probed2",
+		}},
+	})
+	if res.IsError {
+		t.Fatalf("apply = %s", res.text(t))
+	}
+	var applied map[string]any
+	if err := json.Unmarshal([]byte(res.text(t)), &applied); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := applied["dry_run"]; ok {
+		t.Fatalf("a real transaction reports dry_run: %s", res.text(t))
+	}
+}
+
+// TestToolSchemaHasRenderAndCheckRules wishframe_schema 带上隐性规则（P1 #5a）。
+func TestToolSchemaHasRenderAndCheckRules(t *testing.T) {
+	backend := newTestBackend(t, t.TempDir())
+	h := newHarness(t, Config{Caller: handlerCaller{h: bridge.NewHandler(backend)}})
+
+	res := h.callTool(1, ToolSchema, nil)
+	if res.IsError {
+		t.Fatalf("schema = %s", res.text(t))
+	}
+	var schema struct {
+		RenderRules []bridge.SchemaRule `json:"render_rules"`
+		CheckRules  []bridge.SchemaRule `json:"check_rules"`
+		Icons       []string            `json:"icons"`
+	}
+	if err := json.Unmarshal([]byte(res.text(t)), &schema); err != nil {
+		t.Fatal(err)
+	}
+	if len(schema.RenderRules) < 5 || len(schema.CheckRules) < 5 {
+		t.Fatalf("rules = %d render / %d check", len(schema.RenderRules), len(schema.CheckRules))
+	}
+	keys := map[string]bool{}
+	for _, r := range append(schema.RenderRules, schema.CheckRules...) {
+		keys[r.Key] = true
+	}
+	for _, want := range []string{"caption_band", "text_metrics", "state_visible", "overlay_exempt"} {
+		if !keys[want] {
+			t.Fatalf("rule %q missing from the MCP schema", want)
+		}
+	}
+	if len(schema.Icons) != 20 {
+		t.Fatalf("icons = %d, want 20", len(schema.Icons))
+	}
+}

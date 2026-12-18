@@ -352,3 +352,25 @@ const AddAnnotationExample = `{"summary":"ask about the table","ops":[` +
 const RectOutputRule = "abs_rect 始终给出节点最终的页面绝对坐标（布局求解后的结果）；" +
 	"computed_rect 只在它与声明的 rect 不同时输出（同一个值，出现与否取决于是否有差异）。" +
 	"两者都不同于 rect：rect 是声明值，abs_rect 是最终落点。"
+
+// ── 内置图标名 ──────────────────────────────────────────────────────────────
+
+// BuiltinIcons 是渲染层内置的 20 个线框图标名（供 props.icon 使用）。
+//
+// 这里是**唯一清单**：internal/render 的图标路径表必须与它一一对应（有测试
+// 比对两边的集合），体检也用它判断"这个图标名是不是写错了"。
+var BuiltinIcons = []string{
+	"alert", "arrow-left", "arrow-right", "bell", "check", "chevron-down",
+	"close", "download", "edit", "filter", "home", "info", "menu", "plus",
+	"refresh", "search", "settings", "trash", "upload", "user",
+}
+
+// IsBuiltinIcon 报告图标名是否内置。
+func IsBuiltinIcon(name string) bool {
+	for _, v := range BuiltinIcons {
+		if v == name {
+			return true
+		}
+	}
+	return false
+}

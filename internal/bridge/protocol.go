@@ -188,6 +188,10 @@ type PreviewParams struct {
 type PreviewResult struct {
 	// Valid 为假表示这批事务会被拒绝（整批回滚），Error 里是原因；
 	// 此时 Event 为空，Revision 仍是当前修订号。
+	// DryRun 恒为 true：这是预检结果，不是已经落地的事务。
+	// Event.Diff.AfterRevision 是"如果提交会变成的修订号"，没有这个标记容易被
+	// 误读成"已经改了"。
+	DryRun   bool               `json:"dry_run"`
 	Valid    bool               `json:"valid"`
 	Error    string             `json:"error,omitempty"`
 	Event    command.Event      `json:"event,omitempty"`
@@ -232,6 +236,10 @@ type InspectResult struct {
 	// Placement 是该部件的定位参数（百分比、锚点、fill 权重等），没有则为 nil。
 	Placement   *document.PlacementSpec `json:"placement,omitempty"`
 	Annotations []document.Annotation   `json:"annotations,omitempty"`
+	// ActiveState / States 让智能体写完 set_state 后能立刻读回核对：
+	// 状态名、覆盖文案与 visible 白名单都在这里（语义同 wf schema）。
+	ActiveState string                  `json:"active_state,omitempty"`
+	States      []document.StateSummary `json:"states,omitempty"`
 }
 
 // SaveResult 是 doc.save 的返回体。

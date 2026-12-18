@@ -104,6 +104,37 @@ type PageSummary struct {
 	NodeCount       int      `json:"node_count"`
 	AnnotationCount int      `json:"annotation_count"`
 	ActiveState     string   `json:"active_state,omitempty"`
+	// States 是该页定义过的动态状态明细（写入 set_state 后可读回核对）。
+	States []StateSummary `json:"states,omitempty"`
+}
+
+// StateSummary 是一个动态状态的只读明细（让智能体写入后能读回验证）。
+//
+//	Visible 是该状态下**可见的直接子节点 ID 白名单**：为空表示"不限制，全部可见"，
+//	不是"全部隐藏"——这正是 wf schema 里 state.visible 的语义。
+type StateSummary struct {
+	Name    string   `json:"name"`
+	Text    string   `json:"text,omitempty"`
+	Visible []string `json:"visible,omitempty"`
+	// Active 标记它是不是当前激活（或 GUI 正在预览）的那一条。
+	Active bool `json:"active,omitempty"`
+}
+
+// StateSummaries 把一个节点（或页面，传 nil）的状态列成只读明细。
+func StateSummaries(states []NodeState, active string) []StateSummary {
+	if len(states) == 0 {
+		return nil
+	}
+	out := make([]StateSummary, 0, len(states))
+	for _, st := range states {
+		out = append(out, StateSummary{
+			Name:    st.Name,
+			Text:    st.Text,
+			Visible: append([]string(nil), st.Visible...),
+			Active:  active != "" && st.Name == active,
+		})
+	}
+	return out
 }
 
 // Summary 是 doc.summary 原语的返回体：全局概览而非全量坐标。
@@ -150,6 +181,7 @@ func BuildSummary(doc *Document) Summary {
 			Name:        page.Name,
 			Viewport:    page.Viewport,
 			ActiveState: page.ActiveState,
+			States:      StateSummaries(page.States, page.ActiveState),
 		}
 		WalkNodes(page.Root, func(n *Node) bool {
 			ps.NodeCount++
@@ -181,7 +213,10 @@ type TreeNode struct {
 	LayoutMode      LayoutMode `json:"layout_mode,omitempty"`
 	SpatialHint     string     `json:"spatial_hint"`
 	AnnotationCount int        `json:"annotation_count,omitempty"`
-	Children        []TreeNode `json:"children,omitempty"`
+	// ActiveState 是该节点当前激活的状态名；States 是它定义过的状态明细。
+	ActiveState string         `json:"active_state,omitempty"`
+	States      []StateSummary `json:"states,omitempty"`
+	Children    []TreeNode     `json:"children,omitempty"`
 }
 
 // BuildPageTree 把页面渲染成带方位标签的精简语义树。
@@ -228,6 +263,8 @@ func BuildPageTree(page *Page, anns []Annotation) TreeNode {
 			LayoutMode:      mode,
 			SpatialHint:     SpatialHint(hintRect, page.Viewport),
 			AnnotationCount: perNode[n.ID],
+			ActiveState:     n.ActiveState,
+			States:          StateSummaries(n.States, n.ActiveState),
 		}
 		if len(n.Children) > 0 {
 			tn.Children = make([]TreeNode, len(n.Children))

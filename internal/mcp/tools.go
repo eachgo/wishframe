@@ -57,8 +57,9 @@ func (s *Server) defineTools() []Tool {
 		},
 		{
 			Name: ToolSummary,
-			Description: "Read a compact document overview: revision, pages with viewports, " +
-				"node and annotation counts and unresolved annotations. Start here.",
+			Description: "Read a compact document overview: revision, pages with viewports and " +
+				"their dynamic states (name, text, visible whitelist, active flag), node and " +
+				"annotation counts and unresolved annotations. Start here.",
 			InputSchema: json.RawMessage(emptySchema),
 			Call:        s.toolSummary,
 		},
@@ -93,8 +94,11 @@ func (s *Server) defineTools() []Tool {
 		{
 			Name: ToolInspect,
 			Description: "Inspect one node by name or id: full rect, parent, placement, props, " +
-				"states, annotations, plus the computed rect when auto layout or percentage " +
-				"placement puts it somewhere else than its declarative rect.",
+				"annotations, plus the computed rect when auto layout or percentage placement " +
+				"puts it somewhere else than its declarative rect. Also returns the node's " +
+				"dynamic states (name, text, visible whitelist) and which one is active, so " +
+				"states written by set_state can be read back. page defaults to all pages: a " +
+				"target found on several pages is an error listing the candidates.",
 			InputSchema: json.RawMessage(`{
 				"type": "object",
 				"properties": {

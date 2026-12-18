@@ -68,7 +68,7 @@
 | `layout` | object | 容器排布：`mode`（`free` / `row` / `column` / `grid`）+ `gap`（`float64` 像素）、`padding`（`float64` 像素，标量而非四边对象）、`columns`（`int`，仅 grid，0 = 自动）、`clip`（`bool`）、`align`（`start` / `center` / `end` / `stretch`）、`justify`（`start` / `center` / `end` / `space-between` / `space-evenly`） |
 | `placement` | object | 可选定位与尺寸策略，见 3.2.1；决定部件参与流式排布还是按父容器做百分比/锚点定位 |
 | `text` / `props` | object | 控件语义属性（按钮文案、输入框 placeholder、表格列头、当前激活 tab、`shape`、`arrange` 等） |
-| `states` | array | 可选动态状态定义，描述不同状态下可见子节点或覆盖文案 |
+| `states` | array | 可选动态状态定义 `{name, text, visible[]}`。**`visible` 是白名单**：列出可见的直接子节点 ID，未列出的隐藏；空数组表示「不限制，全部可见」而不是全部隐藏。`text` 覆盖该节点文案，空串表示沿用 `props`。状态可读回：`doc.summary` 的页面、`page.tree` / `node.inspect` 的节点都会带 `states` 明细与 `active_state` |
 | `children` | array | 子节点列表 |
 
 #### 3.2.1 `PlacementSpec`（定位与尺寸）
@@ -285,13 +285,13 @@ annotations.json      {annotations[]}
 
 | 指令 / 方法 | 作用 | 返回要点 |
 | :--- | :--- | :--- |
-| `doc.summary` | 获取文档全局概览 | `revision`、页面清单、视口大小、外部 `design_refs`、未解决批注数 |
+| `doc.summary` | 获取文档全局概览 | `revision`、页面清单（含视口、每页 `states` 明细与 `active_state`）、外部 `design_refs`、未解决批注数 |
 | `page.tree` | 导出页面精简语义树 | 节点 `id`、`name`、`kind`、层级嵌套、`rect`（页面绝对坐标）与 `abs_rect`（求解后）、**自动派生的相对方位标签**（如 `top-left`、`center-left`、`bottom-bar`）、批注计数；`--depth` / `--kind` 过滤（MCP 的 `wishframe_tree` 同样支持，共用 `bridge.TrimTreeDepth` / `FilterTreeKind`） |
-| `node.inspect` | 检查单个部件详情 | 支持按 `name` 或 `id` 查询；返回完整 `rect`、计算后布局盒、父子关系、`props`、`states` 与全部关联批注 |
+| `node.inspect` | 检查单个部件详情 | 支持按 `name` 或 `id` 查询；返回完整 `rect`、计算后布局盒、父子关系、`props`、全部关联批注，以及节点 `states` 明细与 `active_state`。省略 `page` 时**遍历所有页面**：唯一命中直接返回，多页同名则返回列出候选页面的错误（不猜） |
 | `doc.diff` | 读取增量变更（高频） | 传入 `since_revision`，返回自上次读取以来人类的移动、缩放、重命名、增删节点与批注更新 |
 | `page.snapshot` | 按需导出线框快照 | 纯 Go 渲染的自包含 SVG（`wf snapshot` 与 MCP `wishframe_snapshot` 共用），返回 SVG 文本与宽高元数据 |
 | `doc.annotations` | 列出批注 | 可按页面 / 分类 / 状态过滤（`wf annotations`） |
-| `doc.check` | 几何与文本体检 | `overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` / `caption_collision` 五类诊断（`wf check`、`wf patch --check`）；`button` 的 `arrange=icon_only` 不参与文字检查 |
+| `doc.check` | 几何与文本体检 | `overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` / `caption_collision` / `unknown_icon` 六类诊断（`wf check`、`wf patch --check`）；`button` 的 `arrange=icon_only` 不参与文字检查；`placement.position=overlay` 豁免 `overlaps` |
 
 `doc.check` 的**返回形态由请求决定，并由客户端归一化**：指定单页（`page`，且没有
 `all` / `pages`）时返回单页 `CheckReport`（顶层 `page_id` / `issues` / `counts`），

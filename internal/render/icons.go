@@ -1,6 +1,6 @@
 package render
 
-import "sort"
+import "github.com/eachgo/wishframe/internal/document"
 
 // 线框图标集。
 //
@@ -43,18 +43,17 @@ var IconFragments = map[string]string{
 	"chevron-down": `<path d="M4 6.5 8 10.5 12 6.5"/>`,
 }
 
-// IconNames 返回内置图标名（排序后，稳定输出）。
+// IconNames 返回内置图标名：清单来自 document.BuiltinIcons（唯一事实来源），
+// 这里只是复制一份，避免调用方改到共享切片。
 func IconNames() []string {
-	out := make([]string, 0, len(IconFragments))
-	for name := range IconFragments {
-		out = append(out, name)
-	}
-	sort.Strings(out)
-	return out
+	return append([]string(nil), document.BuiltinIcons...)
 }
 
 // HasIcon 报告图标名是否内置。
 func HasIcon(name string) bool {
+	if !document.IsBuiltinIcon(name) {
+		return false
+	}
 	_, ok := IconFragments[name]
 	return ok
 }

@@ -193,6 +193,8 @@ func issueKindLabel(kind string) string {
 		return "文本溢出"
 	case document.IssueCaptionCollision:
 		return "压住标题"
+	case document.IssueUnknownIcon:
+		return "图标名未知"
 	}
 	return kind
 }

@@ -3,6 +3,7 @@ package bridge
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/eachgo/wishframe/internal/command"
@@ -157,16 +158,11 @@ func (h *Handler) inspect(raw json.RawMessage) (any, *RPCError) {
 		return nil, invalidParams("node.inspect requires \"target\" (a node id or name)")
 	}
 	doc := h.backend.Bus().Document()
-	page, rerr := resolvePage(doc, p.Page)
+	// page 为空时按工具描述"Defaults to all pages"来：遍历全部页面找 target，
+	// 唯一命中就用它；多页同名时明确报错并列出候选，而不是悄悄只看第一页。
+	page, node, rerr := findInspectTarget(doc, p.Page, p.Target)
 	if rerr != nil {
 		return nil, rerr
-	}
-	node, ok := page.FindNode(p.Target)
-	if !ok {
-		node, ok = page.FindNodeByName(p.Target)
-	}
-	if !ok {
-		return nil, notFound("unknown node %q in page %q", p.Target, page.ID)
 	}
 
 	out := InspectResult{
@@ -196,6 +192,8 @@ func (h *Handler) inspect(raw json.RawMessage) (any, *RPCError) {
 			out.Annotations = append(out.Annotations, doc.Annotations[i])
 		}
 	}
+	out.ActiveState = node.ActiveState
+	out.States = document.StateSummaries(node.States, node.ActiveState)
 	return out, nil
 }
 
@@ -375,12 +373,13 @@ func (h *Handler) preview(raw json.RawMessage) (any, *RPCError) {
 		// 预检的"失败"本身就是要报告的结果：用 Valid=false 说清楚，
 		// 而不是抛 RPC 错误，这样调用方仍能拿到当前修订号。
 		return PreviewResult{
+			DryRun:   true,
 			Valid:    false,
 			Error:    applyError(err).Error(),
 			Revision: doc.Revision,
 		}, nil
 	}
-	out := PreviewResult{Event: ev, Revision: ev.Revision, Valid: true}
+	out := PreviewResult{DryRun: true, Event: ev, Revision: ev.Revision, Valid: true}
 	if p.Check {
 		set := document.CheckPagesUnknown(tmp.Document(), affectedPages(ev))
 		out.Check = &set
@@ -460,6 +459,64 @@ func decodeParams(raw json.RawMessage, into any) *RPCError {
 }
 
 // resolvePage 按 ID 或语义名解析页面；want 为空时取文档首页。
+// inspectHit 是一次"按 id/名字找节点"的命中。
+type inspectHit struct {
+	page *document.Page
+	node *document.Node
+}
+
+// findInspectTarget 定位 node.inspect 的目标。
+//
+// 指定了 page 就只在该页找（找不到就是 unknown node，与以前一致）；
+// 没指定 page 时遍历所有页面——这与工具描述里的 "Defaults to all pages" 对齐。
+// 多页存在同名节点时返回一条列出候选页面的错误：猜一个会让智能体改错部件，
+// 而它完全有机会自己说清楚要哪一页。
+func findInspectTarget(doc *document.Document, wantPage, target string) (*document.Page, *document.Node, *RPCError) {
+	if doc == nil || len(doc.Pages) == 0 {
+		return nil, nil, unavailable("the document has no pages")
+	}
+	if strings.TrimSpace(wantPage) != "" {
+		page, rerr := resolvePage(doc, wantPage)
+		if rerr != nil {
+			return nil, nil, rerr
+		}
+		node, ok := page.FindNode(target)
+		if !ok {
+			node, ok = page.FindNodeByName(target)
+		}
+		if !ok {
+			return nil, nil, notFound("unknown node %q in page %q", target, page.ID)
+		}
+		return page, node, nil
+	}
+
+	var hits []inspectHit
+	for i := range doc.Pages {
+		page := &doc.Pages[i]
+		if node, ok := page.FindNode(target); ok {
+			hits = append(hits, inspectHit{page: page, node: node})
+			continue
+		}
+		if node, ok := page.FindNodeByName(target); ok {
+			hits = append(hits, inspectHit{page: page, node: node})
+		}
+	}
+	switch len(hits) {
+	case 0:
+		return nil, nil, notFound("unknown node %q in any page", target)
+	case 1:
+		return hits[0].page, hits[0].node, nil
+	}
+	candidates := make([]string, 0, len(hits))
+	for _, hit := range hits {
+		candidates = append(candidates, fmt.Sprintf("%s (%s)", hit.page.ID, hit.page.Name))
+	}
+	return nil, nil, newError(CodeInvalidParams,
+		&ErrorData{Method: MethodInspect, Reason: "ambiguous target " + target},
+		"node %q exists on %d pages: %s - pass \"page\" to pick one",
+		target, len(hits), strings.Join(candidates, ", "))
+}
+
 func resolvePage(doc *document.Document, want string) (*document.Page, *RPCError) {
 	if doc == nil || len(doc.Pages) == 0 {
 		return nil, unavailable("the document has no pages")

@@ -191,6 +191,12 @@ Claude Desktop、Cursor 等客户端（stdio 传输，stdout 只有协议帧，�
   `check`（把受影响页面的体检一并返回）、`page_id`（op 省略 page_id 时的默认值）。
 - `wishframe_tree` 的 `depth`（`0` 只给根，`1` 根加直接子节点）与 `kind`（按类型过滤，
   通往命中后代的路径保留），语义与 `wf tree --depth/--kind` 完全一致（共用 `bridge` 的实现）。
+- `wishframe_inspect` 省略 `page` 时遍历所有页面：唯一命中直接返回，多页同名返回列出候选
+  页面 ID/名称的错误。它和 `wishframe_summary` / `wishframe_tree` 都会回读动态 `states`
+  明细（名称、覆盖文案、`visible` 白名单、是否激活），写完 `set_state` 可以立刻核对。
+- `wishframe_schema` 还带 `render_rules` / `check_rules` 两组隐性规则：card/modal 的标题带高度、
+  文字度量与折行（ASCII 词块整体换行）、`table` 的 `|` 分列、`select` 的 label/placeholder 分工、
+  图标降级、`state.visible` 的白名单语义，以及 `overlay` 豁免 `overlaps` 等体检口径。
 
 ### 推荐闭环（盲测智能体照此走即可自检）
 

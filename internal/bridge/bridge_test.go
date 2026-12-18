@@ -1627,3 +1627,178 @@ func mustRequest(t *testing.T, method string, params any) Request {
 	}
 	return Request{JSONRPC: JSONRPCVersion, ID: json.RawMessage("1"), Method: method, Params: raw}
 }
+
+// TestInspectDefaultsToAllPages page 为空时遍历所有页面（P1 #3）。
+func TestInspectDefaultsToAllPages(t *testing.T) {
+	backend := newTestBackend(t)
+	h := NewHandler(backend)
+
+	// 唯一命中：不指定 page 也能找到（fixture 的第二页里有个独有节点）。
+	doc := backend.Bus().Document()
+	second := &doc.Pages[1]
+	second.Root.Children = append(second.Root.Children, &document.Node{
+		ID: "n_only_dlg", Name: "only_in_dialog", Kind: document.KindButton,
+		Rect: document.Rect{X: 10, Y: 10, W: 100, H: 30},
+	})
+	backend.bus = command.NewBus(doc)
+
+	resp, raw := rpc(t, h, MethodInspect, InspectParams{Target: "only_in_dialog"})
+	if resp.Error != nil {
+		t.Fatalf("inspect without page: %+v", resp.Error)
+	}
+	var got InspectResult
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.PageID != second.ID || got.NodeID != "n_only_dlg" {
+		t.Fatalf("inspect = page %q node %q, want the second page", got.PageID, got.NodeID)
+	}
+
+	// 多页同名：报错并列出候选页面，而不是猜一个。
+	doc = backend.Bus().Document()
+	for i := range doc.Pages {
+		doc.Pages[i].Root.Children = append(doc.Pages[i].Root.Children, &document.Node{
+			ID: "n_dup_" + doc.Pages[i].ID, Name: "shared_name", Kind: document.KindText,
+			Rect: document.Rect{X: 5, Y: 5, W: 50, H: 20},
+		})
+	}
+	backend.bus = command.NewBus(doc)
+	resp, _ = rpcRaw(t, h, MethodInspect, InspectParams{Target: "shared_name"})
+	if resp.Error == nil {
+		t.Fatal("an ambiguous target was accepted")
+	}
+	if resp.Error.Code != CodeInvalidParams {
+		t.Fatalf("code = %d, want invalid params", resp.Error.Code)
+	}
+	if !strings.Contains(resp.Error.Message, "p_main") || !strings.Contains(resp.Error.Message, "p_dlg") {
+		t.Fatalf("error = %q, want both candidate pages", resp.Error.Message)
+	}
+	if !strings.Contains(resp.Error.Message, "page") {
+		t.Fatalf("error = %q, want it to tell the caller to pass page", resp.Error.Message)
+	}
+
+	// 显式指定 page 仍然只查那一页。
+	resp, _ = rpcRaw(t, h, MethodInspect, InspectParams{Page: "p_main", Target: "shared_name"})
+	if resp.Error != nil {
+		t.Fatalf("inspect with page: %+v", resp.Error)
+	}
+
+	// 完全不存在的目标 → not found。
+	resp, _ = rpcRaw(t, h, MethodInspect, InspectParams{Target: "nope"})
+	if resp.Error == nil || resp.Error.Code != CodeNotFound {
+		t.Fatalf("resp = %+v, want not found", resp.Error)
+	}
+}
+
+// rpcRaw 与 rpc 相同，但允许响应是错误（不中途终止测试）。
+func rpcRaw(t *testing.T, h *Handler, method string, params any) (Response, json.RawMessage) {
+	t.Helper()
+	raw, err := json.Marshal(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h.Handle(Request{JSONRPC: JSONRPCVersion, ID: json.RawMessage("1"), Method: method, Params: raw}), nil
+}
+
+// TestInspectExposesStates inspect 能读回节点状态（P1 #5b）。
+func TestInspectExposesStates(t *testing.T) {
+	backend := newTestBackend(t)
+	h := NewHandler(backend)
+
+	ops := []command.Op{{
+		Type: command.OpSetState, PageID: "p_main", NodeID: "n_tb", Activate: true,
+		State: &document.NodeState{Name: "compact", Text: "工具条", Visible: []string{"n_tb"}},
+	}}
+	if resp := h.Handle(mustRequest(t, MethodApply, ApplyParams{Summary: "state", Ops: ops})); resp.Error != nil {
+		t.Fatalf("set_state: %+v", resp.Error)
+	}
+
+	resp := h.Handle(mustRequest(t, MethodInspect, InspectParams{Page: "p_main", Target: "n_tb"}))
+	if resp.Error != nil {
+		t.Fatalf("inspect: %+v", resp.Error)
+	}
+	raw, err := json.Marshal(resp.Result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out InspectResult
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.ActiveState != "compact" {
+		t.Fatalf("active_state = %q", out.ActiveState)
+	}
+	if len(out.States) != 1 || out.States[0].Name != "compact" || out.States[0].Text != "工具条" {
+		t.Fatalf("states = %+v", out.States)
+	}
+	if len(out.States[0].Visible) != 1 || out.States[0].Visible[0] != "n_tb" {
+		t.Fatalf("visible whitelist = %+v", out.States[0].Visible)
+	}
+}
+
+// TestPreviewMarksDryRun 预检结果显式带 dry_run（P1 #5c）。
+func TestPreviewMarksDryRun(t *testing.T) {
+	backend := newTestBackend(t)
+	h := NewHandler(backend)
+	ops := []command.Op{{Type: command.OpRename, PageID: "p_main", NodeID: "n_tb", Name: "bar"}}
+
+	resp := h.Handle(mustRequest(t, MethodPreview, PreviewParams{Summary: "rename", Ops: ops}))
+	if resp.Error != nil {
+		t.Fatalf("preview: %+v", resp.Error)
+	}
+	raw, err := json.Marshal(resp.Result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["dry_run"] != true {
+		t.Fatalf("dry_run = %v, want true", out["dry_run"])
+	}
+	if out["valid"] != true {
+		t.Fatalf("valid = %v", out["valid"])
+	}
+
+	// 被拒的批次同样带 dry_run。
+	bad := []command.Op{{Type: command.OpRename, PageID: "p_main", NodeID: "n_tb", Name: "  "}}
+	resp = h.Handle(mustRequest(t, MethodPreview, PreviewParams{Summary: "bad", Ops: bad}))
+	raw, _ = json.Marshal(resp.Result)
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["dry_run"] != true || out["valid"] != false {
+		t.Fatalf("invalid preview = %v", out)
+	}
+}
+
+// TestSchemaCarriesRenderAndCheckRules 自描述里带上渲染/体检的隐性规则（P1 #5a）。
+func TestSchemaCarriesRenderAndCheckRules(t *testing.T) {
+	schema := BuildSchema()
+	if len(schema.RenderRules) < 5 {
+		t.Fatalf("render rules = %d, want the documented set", len(schema.RenderRules))
+	}
+	if len(schema.CheckRules) < 5 {
+		t.Fatalf("check rules = %d", len(schema.CheckRules))
+	}
+	seen := map[string]bool{}
+	for _, r := range append(append([]SchemaRule{}, schema.RenderRules...), schema.CheckRules...) {
+		if r.Key == "" || r.Rule == "" {
+			t.Fatalf("empty rule: %+v", r)
+		}
+		if seen[r.Key] {
+			t.Fatalf("duplicate rule key %q", r.Key)
+		}
+		seen[r.Key] = true
+	}
+	for _, want := range []string{"caption_band", "text_metrics", "state_visible", "overlay_exempt", "table_cells"} {
+		if !seen[want] {
+			t.Fatalf("rule %q missing", want)
+		}
+	}
+	// 20 个图标清单也在里面（体检未知图标时给的 known= 与它同源）。
+	if len(schema.Icons) != 20 {
+		t.Fatalf("icons = %d", len(schema.Icons))
+	}
+}

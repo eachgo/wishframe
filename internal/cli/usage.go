@@ -34,6 +34,7 @@ computed_rect（与声明不同时）/layout.mode/spatial_hint（派生方位）
 用法: wf inspect <name-or-id> [--page <id|name>]
 
 输出完整 rect、computed_rect、父子关系、placement、props、states 与全部关联批注。
+省略 --page 时遍历所有页面：唯一命中直接返回；多页同名会报错并列出候选页面。
 `,
 	"diff": `wf diff — 自某修订以来的增量
 
@@ -106,6 +107,7 @@ layout 语义、批注分类、placement 字段、全部事务原语与字段形
   text_overflow      按中英文字宽估算的文本裁剪 / 行数或高度不足
                      （button 的 arrange=icon_only 不画文案，因此不参与文字检查）
   caption_collision  子节点压住了容器的内部标题带（card / modal），并给出所需顶部留白
+  unknown_icon       props.icon 不在内置的 20 个图标名里（画布会降级显示前几个字符）
 
   --page p    只查这一页，返回单页报告
   --pages a,b 查列举的页面，返回按页分组的结果

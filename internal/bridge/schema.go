@@ -61,6 +61,17 @@ type Schema struct {
 	// OverlayExample 是一段可直接抄的 overlay 定位（含偏移方向）。
 	OverlayExample string            `json:"overlay_example"`
 	Ops            []command.OpShape `json:"ops"`
+
+	// RenderRules / CheckRules 是渲染与体检的"隐性规则"：它们直接决定
+	// 画布长什么样、wf check 会不会报错，但单纯从 props 的字段表看不出来。
+	RenderRules []SchemaRule `json:"render_rules"`
+	CheckRules  []SchemaRule `json:"check_rules"`
+}
+
+// SchemaRule 是一条带键的规则说明，便于智能体按 key 检索。
+type SchemaRule struct {
+	Key  string `json:"key"`
+	Rule string `json:"rule"`
 }
 
 // schemaLayoutSpec 是 layout 的完整类型说明。
@@ -144,7 +155,53 @@ func BuildSchema() Schema {
 		OverlayExample: `{"type":"update_props","page_id":"p_main","node_id":"n_dock",` +
 			`"placement":{"position":"overlay","anchor":"bottom-center",` +
 			`"w_mode":"percent","w_pct":60,"offset_y":-16}}`,
-		Ops: command.OpShapes(),
+		Ops:         command.OpShapes(),
+		RenderRules: renderRules(),
+		CheckRules:  checkRules(),
+	}
+}
+
+// renderRules 描述"画布实际会画成什么样"里那些看不出来的约定。
+func renderRules() []SchemaRule {
+	return []SchemaRule{
+		{Key: "caption_band", Rule: "card 的标题带高 = min(26px, 0.3×h)（低于 8px 时不画）；" +
+			"modal 的标题带 = min(28px, h)。有 props.label 才画标题，标题带是**保留区**，" +
+			"子节点压在带上会被 wf check 报 caption_collision。"},
+		{Key: "text_metrics", Rule: "文字宽度按每字符 em 估算：CJK/全角 1.0em、拉丁 0.55em、空格 0.28em；" +
+			"text 字号 13px、行高 1.35 倍（约 17.6px/行），textarea/input 12px。" +
+			"折行以字符为界，但 ASCII 词块（字母数字与 - _ .）在放不下时整体移到下一行，" +
+			"因此 sensevoice-small 这类标识符不会被从中间劈开；比整行还宽的词仍按字符切。"},
+		{Key: "table_cells", Rule: "table 的行用 | 分列：第 N 段填第 N 列，多出的段被丢弃。" +
+			"没有 | 时整行只画在第一列。列宽 = 表宽 / len(columns)，每格左右各留 6px。"},
+		{Key: "select_text", Rule: "select 显示 props.label（选中项标题）；没有 label 时显示 placeholder。" +
+			"两者都只画一行，超出按列宽截断加省略号。"},
+		{Key: "icon_fallback", Rule: "props.icon 取 20 个内置名之一；其他名字不会静默变空框，" +
+			"而是在图标框里画前 2–3 个字符，并由 wf check 报 unknown_icon 警告。"},
+		{Key: "state_visible", Rule: "state.visible 是**白名单**：列出了哪些直接子节点可见，" +
+			"没列出的隐藏；空数组表示不限制（全部可见），不是全部隐藏。" +
+			"state.text 覆盖该节点当前的文案（为空则沿用 props）。"},
+		{Key: "container_name", Rule: "纯布局容器（container）有子节点时不画内部名字，" +
+			"空容器才画一个淡灰占位名；带标题带的控件（card/modal）照常画标题。"},
+	}
+}
+
+// checkRules 描述 wf check 的判定口径，尤其是那些"看起来像问题但不是"的豁免。
+func checkRules() []SchemaRule {
+	return []SchemaRule{
+		{Key: "overlay_exempt", Rule: "placement.position=「overlay」 的节点不参与 overlaps 检查：" +
+			"叠层定位（悬浮 Dock、角标、出血图形）本来就是要压住兄弟节点的。" +
+			"free 容器内带百分比/锚点定位的节点同样豁免。"},
+		{Key: "caption_collision", Rule: "card/modal 的标题带被直接子节点压住时报 caption_collision，" +
+			"并在 message 里给出需要多少顶部留白。"},
+		{Key: "text_overflow", Rule: "按上面的 text_metrics 估算：单行控件比可用宽度宽就报；" +
+			"多行控件比的是「折行后的总高」是否超过控件高度。" +
+			"button 的 arrange=icon_only 不画文案，因此不参与文字检查。"},
+		{Key: "unknown_icon", Rule: "props.icon 不在内置清单里时报 unknown_icon 警告" +
+			"（渲染层仍会降级显示前几个字符）。"},
+		{Key: "table_cell_checks", Rule: "表格逐行用 | 拆格、逐格与该列可用宽度比较，" +
+			"报错里带行号、列号与列头；不拿整行（含 |）和首列宽度比。"},
+		{Key: "severity", Rule: "目前所有诊断都是 warning：它们描述「画出来会和预期不同」，" +
+			"不是「文档非法」。wf check --strict 会把任何诊断变成退出码 1。"},
 	}
 }
 

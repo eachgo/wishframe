@@ -86,15 +86,19 @@ func PageSVG(page *document.Page, anns []document.Annotation, opts Options) stri
 		num(page.Viewport.W), num(page.Viewport.H), colPaper, colInk)
 
 	rects := document.ComputePageLayout(page)
-	counts := openAnnotationCounts(anns)
+	// 徽标编号跟着**批注列表顺序**走：第 1 条批注画 1、第 2 条画 2……
+	// 早先画的是"这个节点挂了几条"，于是每个只挂 1 条的部件全都显示 1，
+	// 快照上根本分不清哪个圈对应列表里的哪一条。
+	seq, pageSeq := annotationSequence(anns, page.ID)
 	var badges []badge
-	renderNode(&b, page.Root, rects, counts, opts.Annotations, &badges)
+	renderNode(&b, page.Root, rects, seq, opts.Annotations, &badges)
 	for _, bd := range badges {
 		drawBadge(&b, bd.x, bd.y, bd.count)
 	}
 	if opts.Annotations {
-		if n := pageLevelAnnotations(anns, page.ID); n > 0 {
-			drawBadge(&b, page.Viewport.W-4, 4, n)
+		// 页面级批注从视口右上角往左排，不与第一个部件的徽标重叠。
+		for i, num := range pageSeq {
+			drawBadge(&b, page.Viewport.W-4-float64(i)*(badgeR*2+2), 4, num)
 		}
 	}
 	b.WriteString("</g>\n</svg>\n")
@@ -114,30 +118,36 @@ type badge struct {
 	count int
 }
 
-func openAnnotationCounts(anns []document.Annotation) map[string]int {
-	out := make(map[string]int)
+// annotationSequence 给每条未解决批注编一个 1-based 序号（按列表顺序），
+// 并分别按"挂在哪"归类：
+//
+//	nodeSeq[节点 ID] = 该节点上那些批注的序号（可能有多条）
+//	pageSeq         = 钉在整页上的批注序号
+//
+// 序号与 wishframe_annotations / wf annotations 返回的顺序一致（同一份
+// 过滤后的列表），因此快照上的圈与文本列表可以逐条对上。
+func annotationSequence(anns []document.Annotation, pageID string) (map[string][]int, []int) {
+	nodeSeq := make(map[string][]int)
+	var pageSeq []int
+	next := 0
 	for _, a := range anns {
 		if a.Status != document.StatusOpen {
 			continue
 		}
 		if a.Target.NodeID != "" {
-			out[a.Target.NodeID]++
+			next++
+			nodeSeq[a.Target.NodeID] = append(nodeSeq[a.Target.NodeID], next)
+			continue
+		}
+		if a.Target.PageID == pageID {
+			next++
+			pageSeq = append(pageSeq, next)
 		}
 	}
-	return out
+	return nodeSeq, pageSeq
 }
 
-func pageLevelAnnotations(anns []document.Annotation, pageID string) int {
-	n := 0
-	for _, a := range anns {
-		if a.Status == document.StatusOpen && a.Target.NodeID == "" && a.Target.PageID == pageID {
-			n++
-		}
-	}
-	return n
-}
-
-func renderNode(b *strings.Builder, n *document.Node, rects map[string]document.Rect, counts map[string]int, withBadges bool, badges *[]badge) {
+func renderNode(b *strings.Builder, n *document.Node, rects map[string]document.Rect, seq map[string][]int, withBadges bool, badges *[]badge) {
 	if n == nil {
 		return
 	}
@@ -155,16 +165,23 @@ func renderNode(b *strings.Builder, n *document.Node, rects map[string]document.
 		fmt.Fprintf(b, `<clipPath id="clip_%s"><rect x="%s" y="%s" width="%s" height="%s"/></clipPath>`+"\n",
 			safeID(n.ID), num(r.X), num(r.Y), num(r.W), num(r.H))
 		for _, c := range children {
-			renderNode(b, c, rects, counts, withBadges, badges)
+			renderNode(b, c, rects, seq, withBadges, badges)
 		}
 		b.WriteString("</g>\n")
 	} else {
 		for _, c := range children {
-			renderNode(b, c, rects, counts, withBadges, badges)
+			renderNode(b, c, rects, seq, withBadges, badges)
 		}
 	}
-	if withBadges && counts[n.ID] > 0 && r.W > 0.5 {
-		*badges = append(*badges, badge{x: r.X + r.W - 4, y: r.Y + 4, count: counts[n.ID]})
+	// 一个部件挂多条批注：一圈一条，从右上角往左错开，序号与批注列表一致。
+	if nums := seq[n.ID]; withBadges && len(nums) > 0 && r.W > 0.5 {
+		for i, num := range nums {
+			*badges = append(*badges, badge{
+				x:     r.X + r.W - 4 - float64(i)*(badgeR*2+2),
+				y:     r.Y + 4,
+				count: num,
+			})
+		}
 	}
 }
 
@@ -844,34 +861,12 @@ func ellipsize(text string, size, maxW float64) string {
 	return string(out) + ell
 }
 
-// wrapLines 按估算宽度折行：先按 \n 分段，再按字符宽度贪心折行。
+// wrapLines 按估算宽度折行。
+//
+// 实现在 internal/document（WrapLines）：快照与体检必须用同一套折行，
+// 否则同一段中英混排的文字会"画出来 3 行、体检算 2 行"。
 func wrapLines(text string, size, maxW float64) []string {
-	var out []string
-	for _, para := range strings.Split(text, "\n") {
-		if para == "" {
-			out = append(out, "")
-			continue
-		}
-		var cur []rune
-		w := 0.0
-		for _, r := range para {
-			rw := document.RuneEmWidth(r) * size
-			if w+rw > maxW && len(cur) > 0 {
-				out = append(out, string(cur))
-				cur = cur[:0]
-				w = 0
-			}
-			cur = append(cur, r)
-			w += rw
-		}
-		if len(cur) > 0 {
-			out = append(out, string(cur))
-		}
-	}
-	if len(out) == 0 {
-		return []string{""}
-	}
-	return out
+	return document.WrapLines(text, size, maxW)
 }
 
 // esc 转义 XML 文本内容。

@@ -31,6 +31,9 @@ const (
 	IssueTextOverflow  = "text_overflow"
 	// IssueCaptionCollision 表示容器内部的标题带被直接子节点压住。
 	IssueCaptionCollision = "caption_collision"
+	// IssueUnknownIcon 表示 props.icon 写了内置清单之外的名字：渲染层会降级成
+	// 前几个字符，但多半是拼写错了，提示一下比让人对着缩写文字猜要快。
+	IssueUnknownIcon = "unknown_icon"
 )
 
 // 标题带的固定高度（与渲染层一致）。
@@ -209,6 +212,12 @@ func CheckPage(page *Page) CheckReport {
 			add(issue)
 		}
 
+		// unknown_icon：图标名不在内置清单里（渲染层会降级成缩写文字）。
+		if issue, ok := checkIconName(n); ok {
+			issue.PageID = page.ID
+			add(issue)
+		}
+
 		// text_overflow：按真实字宽估算文字是否会被裁剪或高度不够。
 		for _, issue := range checkTextOverflow(n, r) {
 			issue.PageID = page.ID
@@ -378,27 +387,30 @@ func TextWidthPx(s string, size float64) float64 {
 	return TextEmWidth(s) * size
 }
 
-// TextLines 返回一段文字在给定宽度下会折成几行（至少 1 行）。
-func TextLines(s string, size, maxW float64) int {
-	if strings.TrimSpace(s) == "" {
-		return 1
+// TextLines 已移到 wrap.go：它现在直接数 WrapLines 的结果，
+// 与快照渲染共用同一套折行（含中英混排的词块换行）。
+
+// checkIconName 报告写在 props.icon 里的未知图标名。
+//
+// 只有真的画图标的控件才有这个字段（button 这类），其余控件即便带了 icon
+// 也不渲染，就不必打扰。渲染层对未知名字画前 2–3 个字符——那是降级，不是
+// 正确结果，因此这里给一条 warning，让智能体把名字改对。
+func checkIconName(n *Node) (Issue, bool) {
+	if n == nil || n.Props == nil {
+		return Issue{}, false
 	}
-	if maxW <= 0 {
-		return 1
+	icon := strings.TrimSpace(n.Props.Icon)
+	if icon == "" || IsBuiltinIcon(icon) {
+		return Issue{}, false
 	}
-	lines := 0
-	for _, para := range strings.Split(s, "\n") {
-		w := TextWidthPx(para, size)
-		n := int(math.Ceil(w / maxW))
-		if n < 1 {
-			n = 1
-		}
-		lines += n
-	}
-	if lines < 1 {
-		lines = 1
-	}
-	return lines
+	rr := n.Rect
+	return Issue{
+		Kind: IssueUnknownIcon, Severity: SeverityWarning,
+		NodeID: n.ID, NodeName: n.Name,
+		Message: sprintf("图标名「%s」不在内置清单里，画布会显示成缩写文字", icon),
+		Detail:  sprintf("icon=%q known=%s", icon, strings.Join(BuiltinIcons, ",")),
+		Rect:    &rr,
+	}, true
 }
 
 // checkTextOverflow 按控件类型估算文字是否会被裁剪或高度不够。
@@ -547,7 +559,7 @@ func checkTextOverflow(n *Node, r Rect) []Issue {
 					sprintf("text=%q width=%.0f avail=%.0f", col, w, colW-12))
 			}
 		}
-		// 数据行：第一列放 items，高度不足时会被截掉行。
+		// 数据行：高度不足时会被截掉行。
 		rowH := 24.0
 		headerH := math.Min(26, r.H)
 		availRows := int(math.Floor((r.H - headerH) / rowH))
@@ -555,11 +567,23 @@ func checkTextOverflow(n *Node, r Rect) []Issue {
 			add(SeverityWarning, sprintf("表格「%s」有 %d 行数据，只能显示 %d 行", n.Name, len(props.Items), availRows),
 				sprintf("items=%d visible=%d", len(props.Items), availRows))
 		}
-		for _, item := range props.Items {
-			if w := TextWidthPx(item, 11); w > colW-12+0.5 {
-				add(SeverityWarning, sprintf("表格单元格「%s」在列宽下被裁剪", item),
-					sprintf("text=%q width=%.0f avail=%.0f", item, w, colW-12))
-				break
+		// 单元格：items 的每一行先用 "|" 拆成单元格，再**逐格**与该列的可用宽度比。
+		// 早先直接拿"整行（含 |）"和"首列宽度"比，五列的表必然每行都误报一次。
+		for rowIndex, item := range props.Items {
+			for colIndex, cell := range TableRowCells(item, len(cols)) {
+				cell = strings.TrimSpace(cell)
+				if cell == "" {
+					continue
+				}
+				avail := colW - 12
+				if w := TextWidthPx(cell, 11); w > avail+0.5 {
+					add(SeverityWarning,
+						sprintf("表格「%s」第 %d 行第 %d 列（%s）的「%s」在列宽下被裁剪",
+							n.Name, rowIndex+1, colIndex+1, cols[colIndex], cell),
+						sprintf("row=%d col=%d header=%q text=%q width=%.0f avail=%.0f",
+							rowIndex+1, colIndex+1, cols[colIndex], cell, w, avail))
+					break
+				}
 			}
 		}
 
