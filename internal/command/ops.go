@@ -8,7 +8,7 @@ import (
 	"github.com/eachgo/wishframe/internal/document"
 )
 
-// OpType 是写入原语的类型，取值覆盖 doc/spec.md §6.3 的全部 9 类。
+// OpType 是写入原语的类型，取值覆盖 doc/spec.md §6.3 的全部 17 类。
 type OpType string
 
 const (

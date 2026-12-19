@@ -10,12 +10,16 @@
    需要留档的决策写进 `doc/` 下的正式文档，并随代码一起提交。
 2. **换行符一律 LF。** 仓库配置为 `core.autocrlf=false`，由 `.gitattributes` 强制。
    提交前若 `git diff` 出现整文件改写，先检查换行符而不是重写文件。
-3. **不要提交构建产物与运行时状态**：`dist/`、`build/`、`bin/`、`*.exe`、`.mygo/`、`.wishframe/`、
-   桥接 socket / 发现文件，以及本地压缩包（`*.7z`/`*.zip`/`*.tar*`）。
+3. **不要提交构建产物与运行时状态**：`dist/`、`build/`、`bin/`、`*.exe`、`.mygo/`、
+   `mygo_windows_*.syso`、`.wf-bridge.json`（Bridge 发现文件），以及本地压缩包
+   （`*.7z`/`*.zip`/`*.tar*`）。
 4. **临时试验产物放 `scratch/`**：那里只有 `scratch/README.md` 进版本库，其余内容被 `.gitignore` 忽略，
    因此在仓库里随手 `wf new scratch/xxx.wfp`、导出 JSON、存截图都不会污染 `git status`。
    需要长期保存并参与测试的示例放 `testdata/`。
-5. **单一事实来源**：`doc/spec.md`。实现与其冲突时，先改文档再改代码，或明确在提交说明中标注偏离原因。
+5. **单一事实来源**：`doc/spec.md`。它只写架构、协议不变量与边界；安装/速查在 `README.md`，
+   本文件只写"怎么干活"。`props` / 图标 / 原语的**字段级**权威是 `bridge.BuildSchema()`
+   （`wf schema`），不要在文档里复制字段表。三者冲突时：先改 `doc/spec.md`，再改代码，
+   或在提交说明里写明偏离原因。
 
 ## 提交规范
 
@@ -27,7 +31,8 @@
 
 ## 代码约定
 
-- 纯 Go，**零 cgo**，只依赖标准库与 `mygo`；新增第三方依赖需在提交说明中说明理由。
+- 纯 Go，**生产构建零 cgo**（`-race` 测试本身依赖 cgo），只依赖标准库与 `mygo`；
+  新增第三方依赖需在提交说明中说明理由。
 - `go build ./...`、`go vet ./...`、`go tool mygo vet ./...`、`go test ./...` 必须干净通过。
   带 `-race` 的测试需要 cgo/GCC：CI（ubuntu）强制跑 `go test -race ./...`，
   Windows 上无 gcc 时退化为 `go test -count=1 ./...`（C-303）。
@@ -43,28 +48,32 @@
 ### GUI（`internal/gui`）额外约定
 
 - **mygo 只出现在 `internal/gui` 与 `cmd/wishframe`**：`internal/document`、`internal/command`、
-  `internal/storage`、`internal/bridge`、`internal/cli`、`cmd/wf` 全部保持零 GUI 依赖。
-  新增包若想 import `internal/gui`，先问一句“CLI 需要它吗”。
+  `internal/storage`、`internal/bridge`、`internal/cli`、`internal/mcp`、`internal/render`、`cmd/wf`
+  都必须保持零 GUI 依赖（间接也不行）。新增包若想 import `internal/gui`，先问一句"CLI 需要它吗"。
 - **几何与吸附保持纯 Go**：`canvas_math.go` / `snap.go` 不 import mygo，
   这样 `go test -race ./...` 在无显示器环境也能全量验证。
-- **拖拽/缩放只改本地预览**：过程中只更新 `DragDraft` 与 `SnapGuides`，
-  松手时提交**唯一一条** `OpMoveResize` 事务；不要为每个 pointer move 提交事务。
+- **拖拽/缩放只改本地预览**：过程中只更新 `Controller` 的拖拽草稿（`DragDraft`）与吸附参考线
+  （`Guide` / `Controller.guides`），松手时提交**唯一一条** `OpMoveResize` 事务；
+  不要为每个 pointer move 提交事务。
 - **UI 断言要有证据**：画布与工作区的改动用 `ui.NewTester`（无头）做像素或交互断言，
   不要只靠“看起来对”。改了 `wireframe.go` 的绘制就要过 `wireframe_test.go`。
 - `p.Line` 只画轴对齐线段，斜线必须用 `strokeSeg`（内部走 `Path`），否则会退化成 1px 边线。
-- 提交 GUI 相关改动前建议多跑一条：`go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.13 vet ./...`。
+- `p.Line` 之外不要自造变换；需要旋转文字时用 `p.Transform(ui.Rotation(deg).Around(x, y), fn)`。
 - **跨协程只能经 `ui.Context.Post` 更新 UI**：Bridge 的 HTTP 协程会触发重绘，
   `App.requestRefresh()` 已经把这件事收口；不要从任意协程直接写 mygo 信号。
 
 ### 智能体平面（`internal/bridge`、`internal/cli`、`internal/mcp`、`cmd/wf`）额外约定
 
-- **这两个包与 `cmd/wf` 严禁 import mygo**（间接也不行）：`go list -deps ./cmd/wf`
-  里出现 `github.com/egoist/mygo` 就是回归。`wf` 要始终是几 MB、毫秒启动的纯命令行程序。
+- **上面列出的 `bridge` / `cli` / `mcp` 与 `cmd/wf` 严禁 import mygo**（间接也不行）：
+  `go list -deps ./cmd/wf` 里出现 `github.com/egoist/mygo` 就是回归。`wf` 必须始终是
+  体积与启动开销都远小于 GUI 二进制的纯命令行程序。
 - **同一套分发**：Live（Bridge）与 Headless（磁盘）必须走同一个 `bridge.Handler`，
   新增方法只写一份；用 `bridge.Backend` 抽象两端差异，不要在 CLI 里另写一份语义。
 - **协议强类型**：新增 RPC 方法必须同时给出 typed Params/Result、错误码映射与回滚测试；
-  参数与结果不使用 `map[string]any`。`tx.apply` 的作者由服务端强制写成 `agent`，
-  请求里不得出现 author 字段。
+  参数与结果不使用 `map[string]any`。
+  两处"作者"语义不同，别混：`tx.apply` **整个事务的作者**由服务端强制写成 `agent`
+  （请求里没有、也不该有 author 字段）；`add_annotation` 的**单条批注** `author` 可省略，
+  省略时服务端默认记为 `agent`。
 - **安全边界不许放宽**：只监听 `127.0.0.1` 的随机端口，每次启动新随机 token，
   `X-Wishframe-Token` 必须常量时间比较；`.wf-bridge.json` 固定 `0600` 且不进版本库；
   GUI 退出必须删除发现文件，并对残骸做探活清理。
@@ -87,8 +96,9 @@
 
 ## 里程碑纪律
 
-**M0（文档内核）、M1（`mygo` 线框画布 MVP）、M2（DevTools Bridge 与 `wf` CLI）、
-M3（动态 States、自动布局、MCP Server、ZIP 归档）已完成，当前进入 M4。**
+**M0–M4.3 全部完成**（文档内核、`mygo` 线框画布、DevTools Bridge 与 `wf`、动态 States 与
+自动布局、MCP Server、ZIP/JSON 双存储、布局引擎 v2、数据安全、交互无障碍、安全与资源边界）。
+进度与验收标准只看 [`doc/spec.md` §8](doc/spec.md)，本文件不再重复里程碑细节。
 
 已定型、不要随手改动的边界：
 
@@ -102,6 +112,7 @@ M3（动态 States、自动布局、MCP Server、ZIP 归档）已完成，当前
   新能力一律加在 bridge 方法上，再薄封装到 CLI / MCP。
 - `internal/gui` 负责人类平面：`Controller` 已满足 `bridge.Backend`（经由 `BridgeBackend`），
   外部事务由 `onBusEvent` 自动归一化（脏标记、选区清理、智能体高亮）。
-- 存储按扩展名分派：`storage.OpenStore(path)` 是唯一入口，`.wishframe` 走 ZIP、其余走单文件 JSON；
+- 存储按扩展名分派：`storage.OpenStore(path)` 是唯一入口，`.wfp` 与 `.wishframe` 走 ZIP
+  （`storage.IsArchivePath` 是唯一判断点），其余走单文件 JSON（`.wishframe.json`）；
   新增格式要同时补 `OpenStore` 分支、往返测试与 `wf pack/unpack`。
-- 继续保持纯 Go 零 cgo；除 `mygo` 外不新增第三方依赖。
+- 继续保持纯 Go（生产构建零 cgo）；除 `mygo` 外不新增第三方依赖。

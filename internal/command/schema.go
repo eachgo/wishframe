@@ -98,7 +98,7 @@ func OpShapes() []OpShape {
 		},
 		{
 			Type: OpAddAnnotation,
-			Desc: "新增一条批注。author 省略时由服务端记为 agent（写了 human 也会被改写成 agent）",
+			Desc: "新增一条批注。author 省略时由服务端默认记为 agent",
 			Fields: []FieldShape{
 				{Name: "annotation", Type: "object", Desc: "{target, kind, body, status}"},
 			},

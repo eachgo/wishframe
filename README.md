@@ -3,7 +3,7 @@
 > 人类用 GUI，智能体用上下文，双方共享同一个实时可编辑的空间平面。
 
 Wishframe 是一款面向人类与 AI 智能体共同使用的低/中保真界面原型工具：Axure / Balsamiq 式的线框美学，
-纯 Go（零 cgo）+ [mygo](https://github.com/egoist/mygo) 原生跨平台 GUI，内置面向智能体的本地 DevTools 协议。
+纯 Go（生产构建零 cgo）+ [mygo](https://github.com/egoist/mygo) 跨平台 GUI，内置面向智能体的本地 DevTools 协议。
 
 - 人类拖拽搭骨架、命名部件、钉批注；
 - 智能体通过结构化协议读语义树、读 diff、下发事务化修改；
@@ -16,17 +16,19 @@ go run ./cmd/wishframe                                  # 打开空白 main_wind
 go run ./cmd/wishframe testdata/sample.wishframe.json   # 直接打开一份完整样例
 ```
 
-首个窗口会自动把整页缩放到窗口内（"适应窗口"随时可用）。`go run ./cmd/wishframe` 是唯一的入口。
+首个窗口会自动把整页缩放到窗口内（"适应窗口"随时可用）。桌面 GUI 的入口是 `cmd/wishframe`；
+命令行走 `cmd/wf`（下文的 `wf`），两者可以同时用。
 
 原型文件有三种写法，GUI 与 `wf` 都能直接读写：
 
 | 后缀 | 形态 | 何时用 |
 | :--- | :--- | :--- |
-| `*.wfp` | ZIP 归档（**默认**，原生对话框里只列它） | 日常保存；按页拆分、可放参考位图 |
+| `*.wfp` | ZIP 归档（**默认**） | 日常保存；按页拆分、可放参考位图 |
 | `*.wishframe` | 同一个 ZIP 归档的历史后缀 | 既有文件，继续能开 |
 | `*.wishframe.json` | 单文件 JSON，可直接 `git diff` | 需要 review 每次改动的原型 |
 
-「打开/另存为」默认弹系统原生文件对话框（`Ctrl+O` / `Ctrl+Shift+S`）；另存为会自动补 `.wfp` 后缀，
+「打开/另存为」默认弹系统原生文件对话框（`Ctrl+O` / `Ctrl+Shift+S`），里面同时列出
+`.wfp` / `.wishframe` / `.wishframe.json` 三种后缀；另存为在没写后缀时补 `.wfp`，
 最近打开的文件记在用户配置目录的 `wishframe/recent.json` 里（最多 8 条，空白首屏与工具栏「最近打开」都能点到）。
 没有图形环境时自动退回手动输入路径的弹窗。
 
@@ -53,7 +55,7 @@ go run ./cmd/wf --file testdata/sample.wishframe.json --headless summary
 ```bash
 go run ./cmd/wf pack   testdata/sample.wishframe.json proto.wfp
 go run ./cmd/wf unpack proto.wfp back.wishframe.json
-go run ./cmd/wf --file proto.wishframe --headless tree   # 归档同样能读、能改、能写回
+go run ./cmd/wf --file proto.wfp --headless tree         # 归档同样能读、能改、能写回
 ```
 
 `wf` 只输出一行紧凑 JSON 到 stdout，诊断信息走 stderr，退出码 `0` / `1`（运行失败）/ `2`（用法错误）。
@@ -78,14 +80,14 @@ go run ./cmd/wf --file proto.wishframe --headless tree   # 归档同样能读、
 | 撤销 / 重做 | `Ctrl+Z` / `Ctrl+Y`、`Ctrl+Shift+Z` |
 | 保存 / 另存为 | `Ctrl+S` / `Ctrl+Shift+S`（首次保存走原生对话框，默认补 `.wfp`） |
 | 打开 | `Ctrl+O`，或首屏「打开文件…」；「最近打开」可回到上次的文件 |
-| 网格吸附 | 顶部"网格"复选框（`Ctrl+G`，切换后在状态栏播报）；网格默认铺满整个画布（页面内深、页面外淡），「网格延伸」按钮可关掉 |
+| 网格吸附 | 顶部"网格"切换按钮（`Ctrl+G`，切换后在状态栏播报）；网格默认铺满整个画布（页面内深、页面外淡），「网格延伸」按钮可关掉 |
 | 标尺 | `Ctrl+R` 或「标尺」按钮：以页面原点为 0，向左/向上是负刻度，指针位置在两条标尺上有指示线 |
 | 平移光标 | 按住空格变手掌、拖动时变抓握；指针停在选中框的手柄上显示对应方向的缩放光标 |
 | 清除智能体高亮 | 工具栏"清除高亮"（仅在有智能体改动时出现） |
 | 自动布局 | 检查器 "布局 layout"：`free` / `row` / `column` / `grid` + `gap` / `padding` / `align` |
 | 文字层级 | 检查器 "字号 / 字重"：`font_size`（xs / sm / md / lg / xl = 10/11/13/18/24px）、`font_weight`（normal / medium / bold）；省略即 13px 常规 |
 | 表格样式 | 检查器 "列宽权重 / 选中行"：`column_widths` 按权重分列（省略则等宽）、`selected_row` 高亮一行（-1 = 无）；奇数行自动斑马纹 |
-| 动态状态 | 检查器 "动态状态 states"：新建（名称 + 覆盖文案 + 可见子节点）、预览、删除；页面级状态在工具栏"状态"下拉里切换。切换是**视图预览**：不写文档、不进撤销栈、不标脏 |
+| 动态状态 | 检查器 "动态状态 states"：新建（名称 + 覆盖文案 + 可见/隐藏子节点）、预览、删除；页面级状态在工具栏"状态"下拉里切换，页面还没有状态时该位置是「＋ 页面状态」按钮。切换是**视图预览**：不写文档、不进撤销栈、不标脏 |
 | 键盘漫游 | 工具栏两组按钮、大纲、控件托盘各是一个 Tab 站点：`Tab` 进组，方向键在组内移动，`Tab` 再离开整组 |
 
 ## 智能体协作（DevTools 协议）
@@ -107,7 +109,7 @@ GUI 与 CLI 共用一套 JSON-RPC 2.0 方法与同一份命令总线：智能体
 | `wf schema [--section s]` | **离线自描述** | 全部 kind 与 props（键/类型/枚举）、坐标空间约定、批注分类、placement 字段、全部原语与字段形状；`--section` 按节拉取（`overview` / `kinds` / `ops` / `rules` / `examples`，省略为全量） |
 | `wf new <path>` | **离线新建** | `--title`、`--page`、`--viewport WxH`、`--layout free\|column\|row\|grid`；按后缀写 JSON 或 `.wfp` 归档；返回带 `page_id` / `root_node_id` |
 | `wf annotations [--page] [--kind] [--status]` | 批注列表 | 完整批注（id/target/author/kind/body/status）与总数，可按页/分类/状态过滤 |
-| `wf check [--page <p>] [--all] [--strict]` | **几何与文本体检** | `overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` / `caption_collision` 五类诊断，每条带 `node_id`、`severity` 与中文说明 |
+| `wf check [--page <p>] [--all] [--strict]` | **几何与文本体检** | 7 类诊断（`overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` / `caption_collision` / `unknown_icon` / `stale_state_ref`），每条带 `node_id`、`severity` 与中文说明 |
 | `wf snapshot [--page] [--out f.svg] [--annotations]` | **SVG 视觉快照** | 纯 Go 渲染整页线框；传 `--out` 写文件并输出元信息 JSON，省略则直接把 SVG 打到 stdout |
 
 全局选项：`--file <path>`（无头模式必需）、`--bridge <discovery.json>`、`--headless`。
@@ -140,7 +142,7 @@ GUI 与 CLI 共用一套 JSON-RPC 2.0 方法与同一份命令总线：智能体
 ```bash
 wf --file proto.wfp --headless snapshot --out scratch/proto.svg   # 写 SVG + 元信息
 wf --file proto.wfp --headless snapshot | head -c 200             # 直接看 SVG 文本
-wf --file proto.wfp --headless check                              # 四类几何/文本体检
+wf --file proto.wfp --headless check                              # 7 类几何/文本体检
 wf --file proto.wfp --headless annotations --status open          # 未解决批注
 ```
 
@@ -189,14 +191,15 @@ Claude Desktop、Cursor 等客户端（stdio 传输，stdout 只有协议帧，�
 
 11 个工具：`wishframe_ping`、`wishframe_summary`、`wishframe_tree`、`wishframe_inspect`、
 `wishframe_diff`、`wishframe_patch`、`wishframe_save`、`wishframe_annotations`、
-`wishframe_check`、`wishframe_snapshot`、`wishframe_schema`，参数与下表一一对应。
-事务被回滚时工具返回 `isError: true` 与原因，会话不会中断。
+`wishframe_check`、`wishframe_snapshot`、`wishframe_schema`。字段与参数以
+`wishframe_schema` 的输出为准。事务被回滚时工具返回 `isError: true` 与原因，会话不会中断。
 
-三个参数值得单独说：
+几处需要留意的参数：
 
 - `wishframe_schema`：与 `wf schema` **逐字节同源**（共建 `bridge.BuildSchema()`），
   一次调用拿全 21 种 kind 与 props、20 个内置图标名、layout 字段与示例、批注 target 规则、
-  `table` 的 `|` 分列说明与全部 ops 形状。不要在 MCP 里猜字段。
+  `table` 的 `|` 分列说明、全部 ops 形状，以及 `render_rules` / `check_rules` 两组隐性规则
+  （标题带高度、文字度量、`overlay` 豁免 `overlaps` 等）。不要在 MCP 里猜字段。
   完整输出约 27 KB，**上下文有限的客户端会截断**，所以支持 `section`：
   `overview`（5.5 KB）/ `kinds`（10 KB）/ `ops`（5 KB）/ `rules`（5 KB）/ `examples`（1.7 KB），
   省略或 `all` 为全量；`wf schema --section <name>` 是同一份实现。
@@ -210,9 +213,6 @@ Claude Desktop、Cursor 等客户端（stdio 传输，stdout 只有协议帧，�
 - `wishframe_inspect` 省略 `page` 时遍历所有页面：唯一命中直接返回，多页同名返回列出候选
   页面 ID/名称的错误。它和 `wishframe_summary` / `wishframe_tree` 都会回读动态 `states`
   明细（名称、覆盖文案、`visible` 白名单、是否激活），写完 `set_state` 可以立刻核对。
-- `wishframe_schema` 还带 `render_rules` / `check_rules` 两组隐性规则：card/modal 的标题带高度、
-  文字度量与折行（ASCII 词块整体换行）、`table` 的 `|` 分列、`select` 的 label/placeholder 分工、
-  图标降级、`state.visible` 的白名单语义，以及 `overlay` 豁免 `overlaps` 等体检口径。
 
 ### 推荐闭环（盲测智能体照此走即可自检）
 
@@ -253,17 +253,14 @@ wf --file scratch/app.wfp --headless snapshot --out preview.svg         # 5 出�
 
 ## 当前状态
 
-**M4 已完成（含 M4.1 修复）· 布局引擎 v2 与 21 种控件**：在 M3 的状态机/自动布局之上，
-补齐了 `PlacementSpec`（`flow`/`overlay`、`fixed`/`fill`(权重)/`percent`、9 点锚点、
-`offset`，允许 `w_pct > 100` 出血）、主轴 `justify` 五种分布、`layout.clip` 裁剪、
-`card`/`segmented`/`slider` 三种新控件与占位符四种形状（rect/circle/capsule/irregular）、
-按钮图文排布（`text_only`/`icon_only`/`icon_left`/`icon_top`）；工具栏改为图标为主；
-仓库接入官方 mygo 构建（`mygo.json` + `resources/icon.png` + `go tool mygo`），
-`go tool mygo build -skip-installer` 可直接产出 `build/windows-amd64/Wishframe.exe`。
-M4.1 清掉了 P0 数据安全项（未保存确认、NaN/Inf、保存竞态、坏文件启动）与渲染缺口
-（中文宽度、表格数据行、切换页视口）。
-`gofmt` / `go build` / `go vet` / `go tool mygo vet` / `go test -race ./...` 全绿，
-零 cgo，除 `mygo` 外无第三方依赖。
+**M0–M4.3 已完成**：文档内核与命令总线、`mygo` 线框画布、DevTools Bridge 与 `wf`、
+动态状态与自动布局、布局引擎 v2（`PlacementSpec`）、21 种控件、图标工具栏、MCP Server、
+ZIP/JSON 双存储，以及 M4.1–M4.3 的数据安全、交互无障碍与安全/资源边界收口。
+路线图与验收标准见 [`doc/spec.md` §8](doc/spec.md)。
+
+门禁：`gofmt` / `go build` / `go vet` / `go tool mygo vet` / `go test -race ./...` 全绿。
+**生产构建零 cgo**（只依赖标准库与 `mygo`）；`-race` 测试本身需要 cgo 与 C 工具链，
+没有 GCC 的机器用 `go test -count=1 ./...` 代替。
 
 | 文档 / 包 | 内容 |
 | :--- | :--- |
@@ -275,8 +272,9 @@ M4.1 清掉了 P0 数据安全项（未保存确认、NaN/Inf、保存竞态、�
 | [`internal/bridge`](internal/bridge) | JSON-RPC 2.0 协议、方法分发、本地服务、发现文件、客户端、自描述 schema |
 | [`internal/cli`](internal/cli) | `wf` 命令实现：模式路由、Live / Headless 传输、pack/unpack、紧凑 JSON 输出 |
 | [`internal/mcp`](internal/mcp) | stdio MCP Server：11 个强类型工具、isError 语义、零 mygo 依赖 |
+| [`internal/render`](internal/render) | 纯 Go SVG 线框渲染（`wf snapshot` 与 MCP `wishframe_snapshot` 共用），零 GUI 依赖 |
 | [`cmd/wishframe`](cmd/wishframe) | GUI 入口（同时开启 Bridge） |
-| [`cmd/wf`](cmd/wf) | CLI 入口（不依赖 mygo，单独几 MB 的轻量二进制） |
+| [`cmd/wf`](cmd/wf) | CLI 入口（不依赖 mygo，体积与启动开销都远小于 GUI 二进制） |
 
 `internal/gui` 内部分四层，越靠前越可无头测试：
 
@@ -285,7 +283,8 @@ M4.1 清掉了 P0 数据安全项（未保存确认、NaN/Inf、保存竞态、�
 3. `wireframe.go` —— 21 种控件的线框绘制（含选中框、手柄、参考线、批注角标、变更高亮）；
 4. `app.go` / `outline.go` / `inspector.go` / `canvas_view.go` —— mygo 三栏工作区。
 
-完整需求以 `doc/spec.md` 为唯一事实来源（single source of truth），本 README 只做导航。
+完整需求以 `doc/spec.md` 为唯一事实来源（single source of truth），本 README 只做导航；
+字段级权威（`props` / 图标 / 原语形状）是 `wf schema` 的输出。
 
 ## 目录结构
 
@@ -294,7 +293,7 @@ Wishframe/
 ├── .github/workflows/ci.yml  gofmt / build / vet / test -race
 ├── cmd/
 │   ├── wishframe/            GUI 入口：wishframe [--no-bridge] [file.wishframe.json]
-│   └── wf/                   CLI 入口：wf <ping|summary|tree|inspect|diff|patch|save|mcp|pack|unpack>
+│   └── wf/                   CLI 入口：wf <ping|summary|tree|inspect|diff|patch|save|annotations|check|snapshot|schema|new|mcp|pack|unpack>
 ├── doc/
 │   └── spec.md               规格与设计文档
 ├── internal/
@@ -304,6 +303,7 @@ Wishframe/
 │   ├── bridge/               JSON-RPC 2.0 协议、分发、本地服务、发现文件、客户端
 │   ├── mcp/                  stdio MCP Server（11 个工具）
 │   ├── cli/                  wf 命令：模式路由、Live / Headless 传输、JSON 输出
+│   ├── render/               纯 Go SVG 线框渲染（快照 / MCP）
 │   └── gui/                  画布几何与吸附、视图状态机、线框渲染、三栏工作区
 ├── scratch/                  本地试验产物（只有 README 进版本库，其余忽略）
 ├── testdata/
@@ -316,25 +316,25 @@ Wishframe/
 └── .editorconfig
 ```
 
-M4 会继续复用 `internal/bridge` 的同一套方法与错误码：MCP 已经证明"再包一层"不需要
-重写语义，`page.snapshot` 也应沿这条路加一个方法而不是另开一套协议。
-
 ## 路线图
 
-| 阶段 | 目标 |
-| :--- | :--- |
-| M0 | ✅ 已完成 · 文档内核与命令总线：数据结构、Undo 栈、Diff 引擎、Storage 抽象 |
-| M1 | ✅ 已完成 · mygo 线框画布 MVP：三栏工作区、18 种控件渲染、拖拽/吸附、命名、批注、本地读写 |
-| M2 | ✅ 已完成 · DevTools 协议与 CLI：本地 Bridge、`wf` 命令行、实时热更新与变更高亮 |
-| M3 | ✅ 已完成 · 动态 States、Row/Column/Grid 自动布局、MCP Server、ZIP/JSON 双存储定案 |
-| M4 | ✅ 已完成 · 布局引擎 v2（PlacementSpec/Layout v2）、21 种控件、图标工具栏、官方 mygo 打包链路 |
-| M4.1 | ✅ 已完成 · P0 数据安全（未保存确认 / NaN / 保存竞态）、中文宽度、切页视图、构建对齐 |
-| M4.2 | ✅ 已完成 · 交互与无障碍打磨：失焦提交、中文内联报错、工具栏防抖、键盘导航（大纲/画布）、对比度达标与角色语义 |
-| M5 | 页面跳转连线、`page.snapshot` 位图快照、分发 |
+| 阶段 | 目标 | 状态 |
+| :--- | :--- | :--- |
+| M0 | 文档内核与命令总线：数据结构、撤销栈、Diff 引擎、Storage 抽象 | ✅ |
+| M1 | `mygo` 线框画布 MVP：三栏工作区、控件渲染、拖拽/吸附、命名、批注、本地读写 | ✅ |
+| M2 | DevTools 协议与 CLI：本地 Bridge、`wf` 命令行、实时刷新与变更高亮 | ✅ |
+| M3 | 动态 States、Row/Column/Grid 自动布局、MCP Server、ZIP/JSON 双存储 | ✅ |
+| M4 | 布局引擎 v2（`PlacementSpec`）、21 种控件、图标工具栏、官方 mygo 打包链路 | ✅ |
+| M4.1 | 数据安全：未保存确认、NaN/Inf、保存竞态、坏文件启动 | ✅ |
+| M4.2 | 交互与无障碍：失焦提交、中文内联报错、键盘导航、对比度与角色语义 | ✅ |
+| M4.3 | 安全与资源边界：Live 保存路径、DNS 重绑定、历史/归档/文档上限 | ✅ |
+| M5 | 页面跳转连线（先评估）、位图快照、分发 | — |
+
+完整的目标范围与验收标准见 [`doc/spec.md` §8](doc/spec.md)（那才是权威版本，本表只做导航）。
 
 ## 开发前提
 
-- Go 1.27+（`go test -race` 需要 cgo，即本机有 C 工具链）
+- Go 1.27+（生产构建零 cgo；`go test -race` 需要 C 工具链）
 - [mygo](https://github.com/egoist/mygo) `v1.0.0-beta.13`（纯 Go 原生 GUI，Windows / macOS / Linux）
 - Windows 与 macOS 为一线目标平台
 
@@ -353,8 +353,8 @@ go list -deps ./cmd/wf | grep -c mygo                                           
 ### 测试与工具链
 
 - `go test -race ./...` 依赖 cgo：**CI 在 ubuntu-latest 上强制执行**（GCC 现成）。
-- Windows 上无 gcc 的环境改用 `go test -count=1 ./...`（C-303）；本仓库的 Windows 开发机
-  装了 C 工具链，两种都能跑通。
+- Windows 上没有 GCC 时改用 `go test -count=1 ./...`（C-303）：生产构建零 cgo，
+  只有竞态检测需要 C 工具链。
 - CI 还会跑 `go tool mygo vet ./...`（框架自带的原生 UI 检查），本地同样建议跑一遍。
 
 ### 打包
@@ -373,12 +373,12 @@ go tool mygo build -skip-installer  # 产物在 build/（已 gitignore），不�
 
 - 分支 `main`；提交信息使用 Conventional Commits（`feat:` / `fix:` / `docs:` / `refactor:` / `test:` / `chore:`）。
 - 仓库内换行一律 LF（`core.autocrlf=false` + `.gitattributes` 强制），请勿提交 CRLF。
-- **`CHANGELOG.md` 与 `TODO.md` 属本地笔记，已在 `.gitignore` 中排除，不进仓库。**
+- `CHANGELOG.md` / `TODO.md` / `NOTES.md` 属本地笔记，已在 `.gitignore` 中排除，不进仓库。
   需要长期保存的结论请写进 `doc/` 下的正式文档。
 
 ## 许可证
 
-项目自身尚未选定（见本地 `TODO.md` 待决项）。
+项目自身尚未选定；待决事项集中记在 [`doc/spec.md` §9](doc/spec.md)。
 
 第三方素材：
 

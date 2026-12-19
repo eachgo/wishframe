@@ -1,12 +1,32 @@
 # 愿型 (Wishframe) 产品与技术规格说明书 (`spec.md`)
 
-> 版本：v0.1-draft  
-> 日期：2026-12-16  
-> 状态：架构讨论稿（待确认存储打包格式与首批控件清单）
+> 版本：0.4.0（M4.2 已完成）  
+> 状态：已定案并实现；后续变更走"先改本文档、再改代码"
+
+## 0. 文档职责（三份文件的分工）
+
+| 文件 | 只写这些 | 不写这些 |
+| :--- | :--- | :--- |
+| `doc/spec.md`（本文） | 系统架构、AST 与协议不变量、安全与资源边界、GUI 的高层不变量、定案后的存储策略、路线图 | 安装步骤、命令速查、提交规范 |
+| [`README.md`](../README.md) | 安装、快速开始、交互与命令速查、包导航 | 重复的协议细则与字段表 |
+| [`AGENTS.md`](../AGENTS.md) | 仓库工作流、包隔离边界、构建/测试/提交规范 | 里程碑进度、扩展名规则、产品需求 |
+
+**字段级权威字典只有一处**：`bridge.BuildSchema()`（`wf schema` / MCP `wishframe_schema`）。
+21 种控件的 `props` 键与取值、20 个内置图标名、17 个事务原语的字段形状都由它输出；
+本文只解释**为什么**这样设计，不复制那 21 张表。两者冲突时以 `BuildSchema()` 为准，并回来修本文。
 
 ## 1. 产品定位与核心理念
 
-**愿型（Wishframe）** 是一款面向人类与 AI 智能体共同使用的现代化低/中保真界面原型工具，采用 Axure / Balsamiq 式的线框美学，基于纯 Go 与 `mygo` 原生跨平台 GUI 框架构建。
+**愿型（Wishframe）** 是一款面向人类与 AI 智能体共同使用的低/中保真界面原型工具，采用 Axure / Balsamiq 式的线框美学，基于纯 Go 与 [mygo](https://github.com/egoist/mygo) 原生跨平台 GUI 框架构建。
+
+### 1.0 关键架构取舍
+
+| 取舍 | 选择 | 理由 |
+| :--- | :--- | :--- |
+| 进程模型 | 单进程双平面（GUI + Bridge 共享一条命令总线） | 人与智能体的改动必须落在同一份内存文档、同一个撤销栈里 |
+| 存储默认格式 | `.wfp`（ZIP 多页包）；`.wishframe.json` 作为 Git 纯文本选项 | 日常保存要快且能按页拆分；需要行级 diff 时改用单文件 JSON |
+| 智能体接入 | `127.0.0.1` 随机端口 + token 的 HTTP JSON-RPC | 任何语言都能接，无需 cgo / 私有 socket 协议 |
+| 线框出图 | `internal/render` 的纯 Go SVG 渲染 | 无头 CLI 与 MCP 也能出图，不必启动窗口 |
 
 ### 1.1 要解决的核心问题
 
@@ -21,7 +41,7 @@
 **人类用 GUI，智能体用上下文，双方共享同一个实时可编辑的空间平面。**
 
 - **人机各用所长**：人类通过原生 GUI 直接拖拽、缩放、对齐、为部件命名和钉批注；智能体无需“看懂界面”或模拟点击，直接通过类似 DevTools 的结构化协议读取语义树、坐标、批注与变更 diff，并下发事务化修改。
-- **命名即锚点**：为部件赋予稳定的语义名称（如 `top_toolbar`、`sidebar_tree`、`filter_bar`），后续对话与代码生成均可直接按名指代，彻底告别“左上角那个按钮”。
+- **命名即锚点**：为部件赋予稳定的语义名称（如 `top_toolbar`、`sidebar_tree`、`filter_bar`），后续对话与代码生成按名指代，不必再描述"左上角那个按钮"的位置。
 - **结构与视觉解耦**：Wishframe 只管空间结构、组件语义、交互状态与意图批注，不越界干涉最终视觉风格。
 
 ### 1.3 明确的非目标（Non-Goals）
@@ -39,11 +59,12 @@
 
 | 架构层次 | 核心职责 | 关键设计要点 |
 | :--- | :--- | :--- |
-| Human Plane (`mygo` GUI) | 人类空间画布、大纲树、检查器、批注交互 | 依托 `mygo` 解决 Windows/macOS 跨平台与原生性能 |
-| Agent Plane (DevTools Bridge) | 本地 RPC/Socket 服务，封装 CLI 与 MCP 入口 | 上下文友好、低 token 输出、支持无头 CLI 与联机实时驱动 |
-| Unified Command Bus | 统一事务执行、历史记录、Undo/Redo 栈与变更事件 | GUI 操作与 Agent 操作走同一套命令，支持人类 `Ctrl+Z` 撤回 Agent 修改 |
+| Human Plane (`mygo` GUI) | 人类空间画布、大纲树、检查器、批注交互 | 依托 `mygo` 提供 Windows/macOS/Linux 的跨平台窗口与原生控件 |
+| Agent Plane (DevTools Bridge) | 回环 HTTP JSON-RPC 服务，向上封装 CLI 与 MCP 入口 | 上下文友好、低 token 输出、支持无头 CLI 与联机实时驱动 |
+| Unified Command Bus | 统一事务执行、历史窗口、Undo/Redo 栈与变更事件 | GUI 操作与 Agent 操作走同一套命令，支持人类 `Ctrl+Z` 撤回 Agent 修改 |
 | Document Engine | 维护内存中的语义 AST、布局计算、派生方位标签与版本游标 | 提供 `diff` 能力，精确追踪人类自上次读取后的改动 |
-| Storage Adapter | 文档的持久化加载、保存与外部文件监听 | 抽象物理格式，解耦逻辑模型与 JSON / ZIP 打包实现 |
+| Render Layer (`internal/render`) | 把页面渲染成自包含 SVG 线框 | 纯 Go、零 GUI 依赖：无头 CLI 与 MCP 也能出图 |
+| Storage Adapter | 文档的持久化加载与保存 | 抽象物理格式，解耦逻辑模型与 JSON / ZIP 打包实现 |
 
 ## 3. 文档与数据模型
 
@@ -52,24 +73,38 @@
 一个 Wishframe 文档由以下五类一等公民构成：
 
 1. **Document**：顶层容器，记录文档元信息、schema 版本、全局外部引用（如关联的 `design.md` 路径）与递增修订号 `revision`。
-2. **Page**：独立画布页面或弹窗视口（如 `main_window`、`settings_dialog`），具备目标尺寸（Desktop / Mobile / Custom）与默认状态。
+2. **Page**：独立画布页面或弹窗视口（如 `main_window`、`settings_dialog`），带目标视口尺寸、可选的页面级 `states` 与 `active_state`（见 §3.2 的 Page 字段）。
 3. **Node（语义部件树）**：画布中的基本元素，支持父子嵌套。
 4. **State（动态面板状态）**：任意容器或页面可定义多个命名状态（如 `default`、`empty`、`loading`、`error`、`editing`），避免为表达不同界面分支而复制多份画布。
 5. **Annotation（意图批注）**：可钉在具体部件或画布坐标上的结构化说明，承载交互逻辑、数据约束或外部设计文档引用。
 
-### 3.2 部件（Node）核心属性
+### 3.2 页面（Page）与部件（Node）核心属性
+
+**Page**（`pages[]` 的一项）：
 
 | 字段 | 类型 | 说明 |
 | :--- | :--- | :--- |
-| `id` | string | 不可变机器唯一标识（如 `n_01j9x...`），用于内部引用与稳定 diff |
-| `name` | string | 人类与智能体共用的可读语义名（如 `sidebar_tree`），同页内建议唯一，支持直接寻址 |
+| `id` | string | 页面唯一标识（`p_0001` 递增）；同一文档内唯一，也是归档里的文件名片段 |
+| `name` | string | 页面语义名（`main_window`），文档内唯一，可用作寻址 |
+| `viewport` | object | `{w, h}`，页面视口尺寸，必须为正的有限值 |
+| `root` | Node | 根容器，铺满视口；页面级 `states` 的 `visible` 白名单作用于它的直接子节点 |
+| `states` | array | 页面级动态状态 `{name, text, visible[], hidden[]}`，语义与节点级一致 |
+| `active_state` | string | 页面当前激活的状态名；空串表示"默认（无状态）" |
+
+**Node**（页面内的语义部件）：
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `id` | string | 不可变机器唯一标识（`n_0001` 递增），用于内部引用与稳定 diff |
+| `name` | string | 人类与智能体共用的可读语义名（如 `sidebar_tree`），**同页内强制唯一**，支持直接寻址 |
 | `kind` | enum | 语义控件类型（见 3.3 节） |
-| `rect` | object | 声明的几何 `{x, y, w, h}`。自由布局下它就是最终位置；自动布局/百分比定位下它是**计算的输入**（尺寸基数与兜底坐标） |
+| `rect` | object | 声明的几何 `{x, y, w, h}`（页面绝对坐标）。自由布局下它就是最终位置；自动布局/百分比定位下它是**计算的输入**（尺寸基数与兜底坐标） |
 | `layout` | object | 容器排布：`mode`（`free` / `row` / `column` / `grid`）+ `gap`（`float64` 像素）、`padding`（`float64` 像素，标量而非四边对象）、`columns`（`int`，仅 grid，0 = 自动）、`clip`（`bool`）、`align`（`start` / `center` / `end` / `stretch`）、`justify`（`start` / `center` / `end` / `space-between` / `space-evenly`） |
 | `placement` | object | 可选定位与尺寸策略，见 3.2.1；决定部件参与流式排布还是按父容器做百分比/锚点定位 |
-| `text` / `props` | object | 控件语义属性（按钮文案、输入框 placeholder、表格列头、当前激活 tab、`shape`、`arrange`、字号字重、表格列宽与选中行等，见 3.2.2） |
+| `props` | object | 控件语义属性（全部键与取值见 `wf schema` 的 `kinds[].props`）：文案在 `props.text` / `props.label`，输入提示在 `props.placeholder`，列表在 `props.items`，列头在 `props.columns`，另有 `shape` / `arrange` / 字号字重 / 表格列宽与选中行（见 3.2.2） |
 | `states` | array | 可选动态状态定义 `{name, text, visible[], hidden[]}`。`visible` 是**白名单**（只显示列出的直接子节点），`hidden` 是**排除名单**（隐藏列出的，其余照常显示）；两者互斥，同时非空整批拒绝；都空表示全部显示。名单里必须写直接子节点的 `id`（写名字会报错并提示正确 id）。`text` 覆盖该节点文案，空串表示沿用 `props`。状态可读回：`doc.summary` 的页面、`page.tree` / `node.inspect` 的节点都会带 `states` 明细与 `active_state` |
-| `children` | array | 子节点列表 |
+| `active_state` | string | 节点当前激活的状态名；渲染与体检都经它求值 |
+| `children` | array | 子节点列表（最多嵌套 64 层） |
 
 #### 3.2.1 `PlacementSpec`（定位与尺寸）
 
@@ -107,25 +142,23 @@
 
 - 档位而非任意数值：原型阶段只需要"比别人大/一样大/更粗"，开放 px 会让
   同一份文档里堆出十个字号，反而更难读。
-- 各处共用 `document.ResolvedFontSize` / `ResolvedFontWeight`：SVG 快照、GUI 画布、
-  体检的**行高与字宽估算**取的是同一个值，所以"画出来装不下"和"wf check 说装不下"
-  永远一致。
-- `card` / `modal` 的标题仍默认半粗（600），写 `font_weight` 才会改。
+- 各处共用 `document.ResolvedFontSize` / `ResolvedFontWeight`：SVG 快照、GUI 画布与
+  体检的**行高/字宽估算**取同一个值，因此"画出来装不下"与 `wf check` 的判断不会互相矛盾。
+- `card` / `modal` 的标题默认半粗（600），写了 `font_weight` 才会改。
 
-**表格的列宽与行视觉**（同为 v0.5 新增，仅 `table`）：
+#### 3.2.3 表格的列宽与行视觉（仅 `table`）
 
 | 字段 | 取值 | 说明 |
 | :--- | :--- | :--- |
 | `column_widths` | `number[]` | 列宽**权重**：按比例分配表宽；省略、长度与 `columns` 不符、含非正数时退回等宽 |
-| `selected_row` | `int`（0 起） | 高亮的行下标；`-1` 或省略表示没有选中行（用指针表达，所以"选中第 0 行"能区分于"没有选中"） |
+| `selected_row` | `int`（0 起） | 高亮的行下标；**省略或 `-1` 表示没有选中行**（不会回落到第 0 行）。`0` 是有效值，指第一行 |
 
-渲染：奇数行画极淡斑马纹，选中行画强调色淡底并加粗文字；体检的逐格溢出检查
+渲染：奇数行画淡斑马纹，选中行画强调色淡底并加粗文字；体检的逐格溢出检查
 按**实际列宽**计算（不是平均分）。行高固定 24px、表头 26px（表头 + N 行 = 26 + 24N），
 放不下的行被截掉并由 `wf check` 报出。
 
-`active_index` / `selected_row` 用**指针**表达（`*int`）：显式写 `0` 指第一项，省略表示
-"没有指定"（渲染回落到第 0 项）。两者在 JSON 与 diff 里都保留 0——早期用
-`int + omitempty` 会把"选中第一项"吞成"未设置"。
+与 `segmented.active_index` 的区别：`active_index` 省略时**渲染回落到第 0 项**
+（分段控件总要有一项选中），而 `selected_row` 省略就是"没有选中行"。
 
 ### 3.3 内置语义控件集（21 种）
 
@@ -149,12 +182,15 @@
 ### 3.4 批注（Annotation）结构
 
 每条批注包含：
-- `id`：唯一标识
-- `target`：绑定对象（`node_id` 或页面坐标 `{page_id, x, y}`）
-- `author`：`human` 或 `agent`
-- `kind`：`intent`（意图）| `behavior`（交互行为）| `constraint`（布局/业务约束）| `design_ref`（外部视觉/设计规范引用）| `question`（待确认问题）
-- `body`：批注正文
-- `status`：`open` | `resolved`
+
+| 字段 | 取值 | 说明 |
+| :--- | :--- | :--- |
+| `id` | string | 唯一标识（`a_0001` 递增） |
+| `target` | object | 绑定对象：`{node_id}`，或页面坐标 `{page_id, x, y}` |
+| `author` | `human` / `agent` | 批注是谁写的；`tx.apply` 的作者由服务端强制写成 `agent` |
+| `kind` | `intent` / `behavior` / `constraint` / `design_ref` / `question` | 意图 / 交互行为 / 布局或业务约束 / 外部视觉规范引用 / 待确认问题 |
+| `body` | string | 批注正文 |
+| `status` | `open` / `resolved` | 是否已落实 |
 
 ### 3.5 逻辑 Schema 示例（精简片段）
 
@@ -218,11 +254,13 @@
 
 | 形态 | 路径 | 何时用 | 结构 |
 | :--- | :--- | :--- | :--- |
-| 标准 ZIP 多层级包 | `*.wfp`（默认）/ `*.wishframe`（同格式的历史后缀） | 日常保存：原生文件对话框只列 `.wfp`，按页拆分、可放参考位图/快照 | 见下 |
-| 单文件 JSON | `*.wishframe.json` | 小中型原型、需要 `git diff` 与任意编辑器打开 | 整份 `Document` 的 2 空格缩进 JSON |
+| 标准 ZIP 多层级包（**默认**） | `*.wfp` / `*.wishframe`（后者是历史后缀） | 日常保存：按页拆分、可放参考位图/快照 | 见下 |
+| 单文件 JSON（Git 纯文本选项） | `*.wishframe.json` | 需要 `git diff` / 行级合并，或想用任意编辑器打开 | 整份 `Document` 的 2 空格缩进 JSON |
 
 `.wfp` 与 `.wishframe` 是同一种 ZIP 归档的两个后缀（`storage.OpenStore` 按后缀选实现，
 `storage.IsArchivePath` 是唯一判断点）；另存为在用户没写后缀时补 `.wfp`。
+原生文件对话框把**三种**后缀都列出来（`.wfp` / `.wishframe` / `.wishframe.json`），
+用户可以当场决定要"日常包"还是"可 review 的纯文本"。
 
 ZIP 归档的固定布局：
 
@@ -236,8 +274,9 @@ annotations.json      {annotations[]}
 
 - **两种形态无损互转**：`wf pack <src.json> <dst.wishframe>` 与
   `wf unpack <src.wishframe> <dst.json>`，往返后文档逐字段相同。
-- **归档条目时间戳固定**：同一份文档两次保存得到完全相同的字节，
-  因此 ZIP 归档也能进 Git 并保持空 diff（保住方案 A 的核心好处）。
+- **归档条目时间戳固定**：未修改的文档重新保存会得到完全相同的字节，
+  因此在 Git 里不会产生"只是重存了一下"的噪音。但 ZIP 是压缩二进制，
+  拿不到行级 diff 与三方合并——**需要这些时请存成 `.wishframe.json`**。
 - **写盘一律原子**：同目录临时文件 → `Sync` → `Chmod` → `os.Rename`，失败不留半截文件、
   也不留临时文件；读盘必须先过 `document.Validate()`。
 - **拒绝 zip slip**：条目名出现绝对路径、反斜杠或任何 `..` 段直接报错，归档不能决定文件写到哪。
@@ -260,7 +299,7 @@ annotations.json      {annotations[]}
 | 焦点环（对面板与画布底） | 3:1 | 4.70 / 5.86 |
 
 - 焦点环用**不透明**的强调色：默认主题里它是 55% 透明度的合成色，压在面板上只有 2.24:1。
-- 深色主题的主按钮底色由 `#3B82F6` 压深到 `#2563EB`（白字 3.68:1 → 5.17:1），强调色作填充时对底色仍 ≥3:1（3.43:1）。
+- 强调色作**填充**（主按钮底色、选中态）时对窗口底色 ≥3:1；写在这些底色上的文字 ≥4.5:1。
 - 字号只有五档，全部来自 `theme.go`：面板/弹窗标题 14px 半粗、小节标题 13px 半粗、正文 12px、辅助 11px、内联槽与角标 10.5px；正文行高 1.5。GUI 里出现裸的 `FontSize(数字)` 会被护栏测试拦下。
 - 间距全部落在 4px 网格：小节之间 12px、字段之间 8px、标签与控件 4px。
 
@@ -269,17 +308,17 @@ annotations.json      {annotations[]}
 - **顶部栏**：当前文档名、页面切换、动态状态切换（`default / empty / loading...`）、撤销/重做、体检入口、Agent 连接状态指示（显示当前是否有智能体在线及最近一次同步时间）。
 - **左侧栏（大纲与控件）**：
   - 最上面是**页面列表**：列出全部页面（名称、视口、是否有动态状态），点一行切页、双击或 `F2` 改名、`Delete` 删除；下面一排按钮是「新建页面 / 重命名页面 / 删除页面」。页面操作全部走命令总线的事务（可 `Ctrl+Z` 撤销、Bridge 可见），最后一页不允许删除。
-  - 中半区：语义节点大纲树，支持双击快速重命名（`F2`）、拖拽调整嵌套层级、隐藏/锁定。画布上选中一个部件时，大纲会把那一行滚进视野（联动只滚动，不抢键盘焦点）。
-  - 下半区：语义控件托盘，支持拖拽或点击放置到画布。
+  - 中半区：语义节点大纲树，支持点击选中、双击或 `F2` 就地改名、`Delete` 删除、方向键在行间移动。画布上选中一个部件时，大纲会把那一行滚进视野（联动只滚动，不抢键盘焦点）。
+  - 下半区：语义控件托盘，点击即插入到当前选中容器（或页面根）。
 - **体检（`wf check` 的界面入口）**：工具栏「体检」按钮跑一遍全文档检测（与 `wf check` / `wishframe_check` / `patch --check` **同一套规则**），有问题时按钮直接显示条数。
-  面板按页面分组列出 `overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` / `caption_collision`，**每条都能点**：点击即切到那一页、选中那个部件、并把画布移到它身上（已在可视区时不动）。清爽的页面只显示一行「通过」。
+  面板按页面分组列出全部 **7 类**诊断（`overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` / `caption_collision` / `unknown_icon` / `stale_state_ref`），**每条都能点**：点击即切到那一页、选中那个部件、并把画布移到它身上（已在可视区时不动）。清爽的页面只显示一行「通过」。
 - **中央画布**：
   - 支持缩放、空格拖拽平移、网格开关与智能对齐吸附线（边缘/中线对齐）。
   - **光标反馈**：平移中显示抓握光标，按住空格（未按下鼠标）显示手掌光标，指针停在选中框的 8 向手柄上显示对应方向的缩放光标。键盘"按住即变、松开即恢复"读的是 mygo 的 `KeyDown` 信号，不轮询。
   - **全视口网格**：网格以页面原点 `(0,0)` 为基准向正负方向铺满整个可见画布。页面内是常规密度，页面外的粘贴板区用更淡的线——既保留画板边界层次，又让负坐标区有明确的空间参照。缩放后屏幕间距低于 `wireGridMinPx` 时整体隐藏；「网格延伸」按钮可退回"只画页面内"。
-  - **标尺**（`Ctrl+R`）：顶部与左侧各一条 20px 标尺带（左上角是 20×20 交汇角块），刻度以页面原点为基准，**向左/向上是负数**；原点 `0` 与页面右/下边界用强调色，主刻度带数字、次刻度画短线。步长按缩放从 `10 / 20 / 50 / 100 / 200 / 500` 里挑选，使主刻度的屏幕间距稳定在 50–120px。指针在画布内时，两条标尺上各画一条 1px 强调色位置指示线；竖排刻度旋转 -90° 显示（20px 宽带也放得下 `-200`）。`FitPadding`（36px）大于标尺厚度，因此"适应窗口"永远把页面顶/左边留在标尺之外，页眉也会让开标尺带。
-  - 直接操纵：拖拽移动、八向手柄缩放、框选多选、双击原地改文案。
-  - 批注交互：选中部件或右键画布即可钉入批注针（Pin），悬停预览、点击展开讨论或标记 `resolved`。
+  - **标尺**（`Ctrl+R`）：顶部与左侧各一条 20px 标尺带（左上角是 20×20 交汇角块），刻度以页面原点为基准，**向左/向上是负数**；原点 `0` 与页面右/下边界用强调色，主刻度带数字、次刻度画短线。步长按缩放从 `10 / 20 / 50 / 100 / 200 / 500` 里挑选，使主刻度的屏幕间距稳定在 50–120px。指针在画布内时，两条标尺上各画一条 1px 强调色位置指示线；竖排刻度旋转 -90° 显示（20px 宽带也放得下 `-200`）。`FitPadding`（36px）大于标尺厚度，因此"适应窗口"后页面顶/左边仍留在标尺之外，页眉也会让开标尺带。
+  - 直接操纵：拖拽移动、八向手柄缩放；方向键微调选中部件（`Shift` 为十像素）。
+  - 批注交互：右键部件（或画布坐标）钉入批注；检查器里列出该部件的全部批注，可一键标记 `resolved` / 重新打开。
 - **右侧栏（检查器）**：
   - 核心字段置顶：`name`（**图层名**，供大纲与智能体引用）、`kind`（控件类型）、`rect`（位置与尺寸）、`layout`（自由/行/列排布）。
   - 下半区：当前部件的语义 `props`、动态 `states` 列表以及绑定的 `annotations`。
@@ -287,61 +326,79 @@ annotations.json      {annotations[]}
 
 ### 5.3 人机协同反馈
 
-- **智能体变更高亮**：当智能体通过 DevTools 新增或修改部件时，画布毫秒级刷新，并在受影响部件外缘显示可识别的变更高亮框与角标（支持一键确认清除高亮）。
-- **共享撤销栈**：智能体每一次事务提交（`tx.apply`）在撤销栈中记为一个原子条目；人类若对智能体的调整不满意，按 `Ctrl+Z` / `Cmd+Z` 即可一键回退，无需在对话里反复纠偏。
-- **草稿优先于刷新**：智能体的事务触发画布重建时，检查器**不覆写人类正在输入、尚未提交的草稿**（名称、x/y/w/h、属性、定位、gap/padding）。同步只在草稿仍等于上次写入的文档值时进行；切换选中部件才整体重置草稿。人类提交时以人类输入为准。
-- **未保存把关不留残影**：「保存并继续」在还没有落地路径时会挂起后续动作（新建 / 打开 / 关窗），先弹路径对话框。该挂起动作在对话框以**任何方式**关闭——保存成功、点取消、按 Esc、点遮罩——以及另存为写盘失败时都必须丢弃，避免之后一次普通保存替用户关窗或重建文档。
-- **示例随二进制发布**：「打开示例」读 `//go:embed` 编译进程序的原型，与当前工作目录无关；它以未命名文档的形式落到画布上，第一次保存照常询问路径。
-- **内联校验可读、可感知、不跳动**：字段校验失败时，控件本身标记 `Invalid`（红框 + `aria-invalid`），错误消息经 `ErrorMessage` 关联（读屏按 `aria-errormessage` 读），正常说明经 `DescribedBy` 关联，并配一个形状图标——不只靠一行 11px 红字。
-  每个会报错的字段都预留**固定高度的错误槽**（没有错误时显示常驻说明），错误出现或消失都不会让相邻字段或整列上下移动。
-  草稿一改回合法，陈旧红字立即消失；切换选中部件时全部内联错误清空。
-- **状态切换是视图预览**：工具栏的页面状态与检查器里的状态"预览"只切换**看的那个分支**，不提交事务、不进撤销栈、不标脏，也不会被存盘带出去。
-  预览把状态叠加在一份克隆页面上，画布、大纲、命中检测与布局求解都读这份视图；智能体通过 `set_state` 写入的 `active_state` 才是文档状态。
-- **状态覆盖下的文案编辑**：某个状态用覆盖文案（`state.text`）显示时，画布上看不到对基础 `text`/`label` 的修改。此时检查器在文案字段旁常驻提示"状态「X」覆盖了文案，这里的修改会写进该状态"，提交直接改写该状态的覆盖文案。
-- **报错文案不泄露实现细节**：给用户看的错误里不出现原子写盘用的临时文件名（`.x.wfp.zip-18374`），也不出现 `encoding/json` 的英文原文；JSON 语法错误会说明"哪里不对、大约第几行、下一步怎么办"。
-- **键盘可达**：工具栏两组按钮、页面列表、页面按钮组、大纲树、控件托盘各自是一个 Tab 站点（组内用方向键漫游、`Tab` 离开整组），整窗一圈的 Tab 站点从 35 个降到 31 个；缩放有 `Ctrl+=` / `Ctrl+-` / `Ctrl+0`；每个可点目标不小于 24×24。
-- **智能体协作的信任控件**：工具栏在有智能体改动时出现「定位变更」（跳到第一个被改的部件）；连接面板列出最近 8 次变更的摘要、时间、页面与部件数，每条都可一键定位；面板里有「暂停接收改动 / 恢复接收改动」开关，暂停期间 `tx.apply` 被拒（读取与保存照常），状态栏常驻显示 `⏸ 已暂停接收智能体改动`。
-- **保存状态常驻可见**：状态栏一直显示 `未命名` / `已保存 HH:MM:SS` / `未保存改动`，不依赖那条会消失的提示消息（同一事实不再有两处说法）。
-- **状态控件不给死控**：页面没有自定义状态时，工具栏不挂一个永久禁用的下拉框，而是「＋ 页面状态」按钮，点开即可创建（名称 + 覆盖文案 + 可见子节点）并直接切到该预览；两种形态占位同宽，切页不横向跳动。
-- **读屏语义**：五个弹窗都有名字；状态栏只有反馈消息本身是实时区域（普通/成功 `RoleStatus` polite、失败 `RoleAlert` assertive），文件路径与智能体摘要不再被反复朗读；大纲行给出真实 `aria-level` 与"已展开"状态（这一栏没有折叠，因此**不**声称可展开——宁可少说也不说错）；画布地标始终有名字。
-- **不做静默改写**：宽高低于画布最小可点尺寸时不再悄悄夹到 24×20，而是明确报错并保留用户输入，由人决定填多少。
+**协作反馈**（人与智能体之间）：
+
+- **变更高亮**：智能体通过 Bridge 新增或修改部件后，画布在下一帧重绘，并在受影响的部件外缘显示变更高亮框；工具栏出现「清除高亮」与「定位变更」。
+- **共享撤销栈**：智能体每一次 `tx.apply` 在撤销栈里是一个原子条目；人类按 `Ctrl+Z` 即可整条回退。
+- **最近变更**：连接面板列出最近 8 次智能体事务（摘要、时间、页面、部件数），每条可一键定位。
+- **暂停接收**：连接面板的开关会让 `tx.apply` 被拒（读取与保存照常）；状态栏常驻提示暂停状态。
+- **草稿优先于刷新**：智能体事务触发重建时，检查器**不覆写人类正在输入、尚未提交的草稿**（名称、x/y/w/h、属性、定位、gap/padding/columns）；只有草稿仍等于上次写入的文档值时才同步，切换选中部件才整体重置。人类提交时以人类输入为准。
+- **状态覆盖下的文案编辑**：状态用 `state.text` 覆盖文案时，画布看不到对基础 `text`/`label` 的修改；检查器在字段旁常驻提示，提交直接写进该状态。
+
+**通用 UI 不变量**（与智能体无关，所有交互都要满足）：
+
+- **内联校验可读、可感知、不跳动**：失败时控件本身标记 `Invalid`（红框 + `aria-invalid`），错误消息经 `ErrorMessage` 关联（读屏按 `aria-errormessage` 读），说明经 `DescribedBy` 关联，并配一个形状图标。每个会报错的字段预留**固定高度错误槽**（没有错误时显示常驻说明），因此错误出现或消失都不会让相邻字段或整列跳动。草稿改回合法即清错，切换部件清空全部内联错误。
+- **不做静默改写**：宽高低于画布最小可点尺寸时明确报错并保留输入，由人决定填多少（拖拽手柄的交互最小尺寸是另一条路径）。
+- **报错文案不泄露实现细节**：不出现原子写盘用的临时文件名，也不出现 `encoding/json` 的英文原文；JSON 语法错误会说明"哪里不对、大约第几行、下一步怎么办"。
+- **键盘可达**：工具栏两组按钮、页面列表、页面按钮组、大纲树、控件托盘各自是一个 Tab 站点（组内方向键漫游、`Tab` 离开整组）；缩放有 `Ctrl+=` / `Ctrl+-` / `Ctrl+0`；每个可点目标不小于 24×24。
+- **读屏语义**：七个弹窗各有名字——文件位置、智能体连接、最近打开、未保存确认、钉批注、体检报告、新建页面状态；状态栏只有反馈消息本身是实时区域（普通/成功 `RoleStatus`、失败 `RoleAlert`）；大纲行给出真实 `aria-level` 与"已展开"（这一栏没有折叠，因此不声称可展开）；画布地标始终有名字。
+- **保存状态常驻可见**：状态栏一直显示 `未命名` / `已保存 HH:MM:SS` / `未保存改动`，不依赖会消失的提示消息。
+- **未保存把关不留残影**：「保存并继续」在还没有落地路径时先弹路径对话框；挂起动作在对话框以任何方式关闭（保存成功 / 取消 / Esc / 点遮罩）以及另存为失败时都丢弃。
+- **状态控件不给死控**：页面没有自定义状态时，工具栏给「＋ 页面状态」按钮而不是永久禁用的下拉框；两种形态占位同宽，切页不横向跳动。
+- **示例随二进制发布**：「打开示例」读编译进程序的原型，与工作目录无关，以未命名文档落到画布上，第一次保存照常询问路径。
+
+**视图与文档的分界**：工具栏的页面状态与检查器里的「预览」只切换**正在看的分支**——不提交事务、不进撤销栈、不标脏、不存盘；智能体经 `set_state` 写入的 `active_state` 才是文档状态。
 
 ## 6. 智能体交互平面（DevTools 协议规格）
 
 ### 6.1 连接与运行模式
 
-- **联机模式（Live Bridge）**：`mygo` GUI 启动时自动在本地监听回环端口（`127.0.0.1` 或 Unix Socket / Windows Named Pipe），并在工作目录或用户运行时目录写入连接发现信息，智能体可实时读取并驱动当前打开的画布。
-- **无头模式（Headless CLI）**：当 GUI 未启动时，CLI 可直接对磁盘上的原型文件执行 `tree`、`inspect`、`patch` 等操作，适合纯终端自动化工作流。
-- **安全边界**（Live 模式）：
-  - 只监听回环地址，每次启动生成新 token，`X-Wishframe-Token` 常量时间比较；
-  - `/rpc` 校验 `Host` 必须等于监听地址、且**拒绝任何带 `Origin` 的请求**（403）——
-    浏览器把域名解析到 127.0.0.1 的 DNS 重绑定攻击因此打不进来；
-  - `doc.save` 只允许写回 GUI 当前打开的文件：请求里指定别的路径直接拒绝
-    （换路径属于桌面端的"另存为"，不能由远程请求触发，否则既等于任意路径写盘，
-    也会让发现文件里的 `FilePath` 与磁盘脱节）。无头模式（`--file`）没有这个限制；
-  - 关闭时只删**属于本实例 token** 的发现文件：两个窗口共用一个目录时，先退出的
-    那个不会把后来居上的活实例"删掉连接"。
-- **资源边界**：单次请求体 8 MiB；归档单条目解压 64 MiB、整包累计 128 MiB；
-  命令总线保留 200 条修订快照与 200 层撤销栈（超出淘汰最旧，`doc.diff` 对太旧的
-  `since_revision` 报"落后于保留窗口"，调用方回退全量读取）；文档树上限 64 层，
-  `Viewport`/`Rect`/`Layout`/`Placement` 里的 NaN / Inf 一律拒绝。
-- **双入口适配**：底层统一为 JSON-RPC 2.0 协议，向上薄封装出 **CLI 命令（`wf` / `wishframe`）** 与 **MCP Server**（`wf mcp`，stdio 传输，**11** 个工具与 §6.2/§6.3 方法一一对应：ping / summary / tree / inspect / diff / patch / save / annotations / check / snapshot / **schema**），
-  兼容任意终端 Coding Agent 与 MCP 客户端。两个入口共用同一份 `bridge.Handler`，语义不会漂移。
+- **联机模式（Live Bridge）**：`mygo` GUI 启动时在 `127.0.0.1` 上随机监听一个空闲端口（HTTP，路由 `POST /rpc`），并把 `{pid, addr, token, file_path, started_at}` 写进**原型文件所在目录**（未打开文件时是当前工作目录）的 `.wf-bridge.json`（`0600`）。智能体读它就接上了正在编辑的画布。
+- **无头模式（Headless CLI）**：GUI 未启动时，`wf --file <path> --headless <cmd>` 直接对磁盘文件执行同一批方法（`tree` / `inspect` / `patch` / `check` / `snapshot` …），适合纯终端自动化。
+#### 6.1.1 安全与资源边界
+
+**安全**（Live 模式）：
+
+| 边界 | 做法 |
+| :--- | :--- |
+| 监听范围 | 只绑 `127.0.0.1` 的随机空闲端口；每次启动生成新 token，`X-Wishframe-Token` 常量时间比较 |
+| DNS 重绑定 | `/rpc` 要求 `Host` 等于监听地址，并**拒绝任何带 `Origin` 的请求**（403）：浏览器把域名解析到 127.0.0.1 也打不进来 |
+| 写盘路径 | `doc.save` 只能写回 GUI 当前打开的文件；指定别的路径直接拒绝（换路径属于桌面端"另存为"）。无头模式（`--file`）由调用方自己拥有文件，不受此限 |
+| 发现文件 | `.wf-bridge.json` 固定 `0600`、不进版本库；退出时只删**token 属于本实例**的那份，两个窗口不会互删 |
+| 链接探测 | `wf` 对发现文件先做一次 TCP 探活，失败即清理残骸 |
+
+**资源**：
+
+| 对象 | 上限 |
+| :--- | :--- |
+| 单次请求体 | 8 MiB |
+| 归档单条目解压 | 64 MiB |
+| 归档整包累计解压 | 128 MiB |
+| 修订快照保留窗口 | 200 条（超出淘汰最旧，`doc.diff` 报"落后于保留窗口"） |
+| 撤销 / 重做栈 | 各 200 层 |
+| 文档嵌套深度 | 64 层 |
+| 数值合法性 | `Viewport` / `Rect` / `Layout` / `Placement` 里的 NaN 与 Inf 一律拒绝 |
+- **双入口适配**：底层是 JSON-RPC 2.0，向上薄封装出 **`wf` CLI 命令**（桌面 GUI 的入口是另一个二进制 `wishframe`）与 **MCP Server**（`wf mcp`，stdio 传输，**11** 个工具对应 §6.2/§6.3 的方法：ping / summary / tree / inspect / diff / patch / save / annotations / check / snapshot / **schema**）。
+  CLI 与 MCP 共用同一份 `bridge.Handler`，语义只有一份。
+- **协议错误码**：`-32700` 解析失败、`-32600` 请求非法、`-32601` 方法不存在、`-32602` 参数非法、`-32603` 内部错误，以及本工具特有的 `-32001` 未授权、`-32002` 找不到、`-32003` 事务已整批回滚、`-32004` 当前不可用（例如暂停接收、没有文档）。
 
 ### 6.2 核心读取原语（Context-Efficient Read）
 
 读取接口的核心设计目标是**高信噪比、低 token 消耗**，避免把冗长坐标和默认属性倾倒进上下文：
 
-| 指令 / 方法 | 作用 | 返回要点 |
+| 方法 | 作用 | 返回要点 |
 | :--- | :--- | :--- |
+| `bridge.ping` | 探活 | `pid`、`revision`、`file_path`、协议版本 |
 | `doc.summary` | 获取文档全局概览 | `revision`、页面清单（含视口、每页 `states` 明细与 `active_state`）、外部 `design_refs`、未解决批注数 |
 | `page.tree` | 导出页面精简语义树 | 节点 `id`、`name`、`kind`、层级嵌套、`rect`（页面绝对坐标）与 `abs_rect`（求解后）、**自动派生的相对方位标签**（如 `top-left`、`center-left`、`bottom-bar`）、批注计数；`--depth` / `--kind` 过滤（MCP 的 `wishframe_tree` 同样支持，共用 `bridge.TrimTreeDepth` / `FilterTreeKind`） |
 | `page.tree` + `query` | **跨节点文本搜索** | 在 `name` / `label` / `text` / `placeholder` / `items` 里做大小写不敏感的子串匹配，返回 `{query, count, hits[]}`；每条命中带 `page_id` / `node_id` / `path`（从根到该节点的名字链）/ `field`（命中字段）/ `match` / `spatial_hint`。不传 `page` 搜全文档，传了只搜那一页；`items` 的每一项单独算一条命中（`wf tree --query`、MCP `wishframe_tree` 的 `query`） |
 | `node.inspect` | 检查单个部件详情 | 支持按 `name` 或 `id` 查询；返回完整 `rect`、计算后布局盒、父子关系、`props`、全部关联批注，以及节点 `states` 明细与 `active_state`。省略 `page` 时**遍历所有页面**：唯一命中直接返回，多页同名则返回列出候选页面的错误（不猜） |
-| `doc.diff` | 读取增量变更（高频） | 传入 `since_revision`，返回自上次读取以来人类的移动、缩放、重命名、增删节点与批注更新 |
+| `doc.diff` | 读取增量变更（高频） | 传入 `since_revision`，返回自上次读取以来的移动、缩放、重命名、增删节点与批注更新。快照来自**内存里的保留窗口**（200 条）：`since_revision` 太旧时返回"落后于保留窗口"，调用方回退全量读取；无头模式没有历史可回溯，请用 `git diff` 或重新读取全量 |
 | `page.snapshot` | 按需导出线框快照 | 纯 Go 渲染的自包含 SVG（`wf snapshot` 与 MCP `wishframe_snapshot` 共用），返回 SVG 文本与宽高元数据 |
 | `doc.annotations` | 列出批注 | 可按页面 / 分类 / 状态过滤（`wf annotations`） |
-| `doc.check` | 几何与文本体检 | `overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` / `caption_collision` / `unknown_icon` 六类诊断（`wf check`、`wf patch --check`）；`button` 的 `arrange=icon_only` 不参与文字检查；`placement.position=overlay` 豁免 `overlaps` |
+| `doc.check` | 几何与文本体检 | 7 类诊断：`overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` / `caption_collision` / `unknown_icon` / `stale_state_ref`（`wf check`、`wf patch --check`）；`button` 的 `arrange=icon_only` 不参与文字检查；`placement.position=overlay` 豁免 `overlaps` |
+| `doc.save` | 落盘 | 省略 `path` 写回当前文件；Live 模式下指定别的路径会被拒（换路径只能由桌面端"另存为"发起） |
+| `tx.preview` | 预检事务 | 在文档副本上跑完整校验：不写盘、不推送 GUI、不进历史栈。返回 `{dry_run, valid, error?, event?, revision, check?}`；`dry_run:true` 就是它的标志（`wf patch --dry-run`、MCP `wishframe_patch` 的 `dry_run`） |
 
 `doc.check` 的**返回形态由请求决定，并由客户端归一化**：指定单页（`page`，且没有
 `all` / `pages`）时返回单页 `CheckReport`（顶层 `page_id` / `issues` / `counts`），
@@ -352,37 +409,36 @@ annotations.json      {annotations[]}
 归一化，不按自己的参数去猜服务端回了哪种形状（否则多页文档会解出一份
 `issues:null` 的空报告，问题与退出码一起被藏起来）。
 
-### 6.2.1 自描述（`wf schema` / `wishframe_schema`）
+#### 6.2.1 自描述（`wf schema` / `wishframe_schema`）
 
-完整自描述约 27 KB，超出部分 MCP 客户端的单次内容上限（如 Pi）就会被截断在中间。
-因此自描述可以**按节拉取**（`wf schema --section <name>` / `wishframe_schema` 的
-`section` 参数）：
+自描述文档由 `internal/bridge/schema.go` 的 `bridge.BuildSchema()` 唯一提供，CLI 与 MCP
+都只是薄壳，两者输出逐字节同源（有测试直接比对两边 JSON）。它是**字段级权威字典**：
+21 种 kind 的 props（键 / 类型 / 枚举）、20 个内置图标名、`layout` 的完整字段与示例、
+`annotation.target` 的对象规则、`rect` / `abs_rect` / `computed_rect` 的输出时机、
+`placement` 的锚点与偏移方向约定，以及 **17 个**事务原语各自的字段形状；
+另有 `render_rules` / `check_rules` 两组"隐性规则"（标题带高度、文字度量、表格逐格比较、
+`overlay` 豁免 `overlaps` 等）。
+
+完整输出约 27 KB，上下文有限的 MCP 客户端会截断，因此支持**按节拉取**
+（`wf schema --section <name>` / `wishframe_schema` 的 `section`）：
 
 | 分片 | 内容 | 约 |
 | :--- | :--- | :--- |
 | `all`（默认） | 全量，与无参 `wf schema` 逐字节一致 | 27 KB |
 | `overview` | 版本、坐标/ID/rect/search 规则、layout、placement、icons | 5.5 KB |
 | `kinds` | 21 种控件与各自的 props | 10 KB |
-| `ops` | 全部事务原语与字段形状 | 5 KB |
+| `ops` | 17 个事务原语与字段形状 | 5 KB |
 | `rules` | `render_rules` + `check_rules` + 批注分类 | 5 KB |
 | `examples` | `add_node` / `add_annotation` / overlay / layout 示例 | 1.7 KB |
 
-分片由 `bridge.BuildSchemaSection` 唯一实现，CLI 与 MCP 都只是薄壳；未知分片名
-会返回列出合法值的错误。
-
-自描述文档由 `internal/bridge/schema.go` 的 `bridge.BuildSchema()` 唯一提供：
-CLI 与 MCP 都只是薄壳，因此两者输出逐字节同源（护栏测试直接比对两边的 JSON）。
-内容涵盖 21 种 kind 的 props（键 / 类型 / 枚举）、20 个内置图标名、`layout` 的完整字段与
-示例、`annotation.target` 的对象规则与一条可提交的 `add_annotation` 示例、`rect` /
-`abs_rect` / `computed_rect` 的输出时机、`placement` 的锚点与偏移方向约定，以及 15 个
-事务原语各自的字段形状。
-
-它放在 `bridge` 而不是 `cli`，是为了让 `internal/mcp` 与 `internal/cli` 共用同一份
-元数据而互不依赖（两者都依赖 `bridge`，不会成环），同时这一层不碰 `mygo`。
+分片由 `bridge.BuildSchemaSection` 实现，未知分片名返回列出合法值的错误。
+它放在 `bridge` 而不是 `cli`，是为了让 `internal/mcp` 与 `internal/cli` 共用同一份元数据
+而互不依赖（两者都依赖 `bridge`，不会成环），且这一层不碰 `mygo`。
 
 ### 6.3 核心写入原语（Transactional Write）
 
-所有修改通过 `tx.apply` 提交一个带 `summary`（操作摘要，显示在 GUI 撤销历史中）的事务数组，整批原子生效或失败回滚：
+所有修改通过 `tx.apply` 提交一个带 `summary`（操作摘要，显示在 GUI 撤销历史中）的事务数组，
+**17 个原语**整批原子生效或失败回滚（字段形状见 `wf schema` 的 `ops`）：
 
 - `add_node`：在指定父容器下创建语义部件（指定 `name`、`kind`、`rect`、`props`）。
 - `move_resize`：调整部件几何位置或尺寸。
@@ -407,11 +463,13 @@ CLI 与 MCP 都只是薄壳，因此两者输出逐字节同源（护栏测试�
 - **属性强类型且严格**：`props` 里出现 schema 之外的键时整批拒绝（不再静默丢弃），
   错误信息列出该 `kind` 的合法字段；权威清单由 `wf schema` 输出。
 - **坐标空间**：`rect` 一律是**页面绝对坐标**（原点 = 页面左上角），即使节点嵌套在父容器内
-  也是页面坐标，不是相对父容器的偏移。父容器为 `free`（或未声明 layout）时它就是最终位置；
-  父容器为 `row`/`column`/`grid` 时，`rect.w`/`rect.h` 与 `placement` 只作为排版输入，
-  最终位置见 `page.tree` / `node.inspect` 的 `abs_rect`（页面绝对矩形）与 `computed_rect`。
-- `page.tree` 的每个节点同时给出 `computed_rect`（与声明不同时）与 `layout_mode`，
-  智能体一次读取即可确认实际落位。
+  也是页面坐标，不是相对父容器的偏移。三个矩形字段的口径固定：
+  - `rect`：节点**声明**的几何（排版输入），始终存在；
+  - `abs_rect`：布局求解后的**最终**页面绝对矩形，`page.tree` / `node.inspect` 始终给出；
+  - `computed_rect`：仅当它与 `rect` 不同时输出。
+
+  父容器为 `free`（或未声明 layout）时三者一致；`row`/`column`/`grid` 或 `placement` 参与时，
+  对齐子节点要读 `abs_rect`，不要拿 `rect` 相加。
 - **单页文档的 `page_id` 可以省略**：`tx.apply` / `tx.preview` 在文档恰好一页时，
   给没写 `page_id` 的 op 补上那一页（此时"哪一页"没有歧义）。多页文档仍然必须显式指定，
   命令层的校验不放宽。
@@ -419,42 +477,57 @@ CLI 与 MCP 都只是薄壳，因此两者输出逐字节同源（护栏测试�
 ## 7. 典型人机协作工作流
 
 ### 7.1 人类搭骨架 → 智能体落地实现
+
 1. 人类在 Wishframe 中拖出页面布局，为关键区域命名（如 `filter_bar`、`result_table`），并在部件上钉入交互与约束批注。
 2. 智能体调用 `page.tree` 与 `doc.summary` 获取整体结构，按需 `node.inspect` 细查关键部件，结合外部 `design.md` 直接生成或修改项目代码。
 
 ### 7.2 智能体起草初版 → 人类拖拽微调 → 智能体吸收 Diff
+
 1. 人类口述功能需求，智能体通过 `tx.apply` 在画布上搭出多状态初版线框图。
 2. 人类在 `mygo` GUI 中直接把不顺手的部件拖到理想位置、重命名局部区域、补充两条批注。
 3. 智能体调用 `doc.diff(since_revision)` 精准获知人类改动，无需重新理解整张图，直接据此推进实现。
 
 ### 7.3 与外部视觉流程的协作边界
+
 - 全局风格、字体、配色、圆角与间距体系由独立文档（如 `design.md`）维护，在 Wishframe 文档元信息中登记路径。
 - 特定模块的精细视觉稿由外部位图渲染流程产出，在 Wishframe 中通过 `placeholder` 节点的 `ref` 或 `design_ref` 批注建立双向指向。
 
 ## 8. 里程碑规划（Roadmap）
 
-| 阶段 | 目标范围 | 验收标准 |
+| 阶段 | 目标范围 | 验收标准 | 状态 |
+| :--- | :--- | :--- | :--- |
+| M0 文档内核与命令总线 | 数据结构、语义树操作、Command Bus、撤销栈、Diff 引擎、Storage 抽象 | 纯 Go 单测覆盖全部原子操作、回滚与 diff 准确性 | ✅ |
+| M1 `mygo` 线框画布 MVP | 三栏工作区、控件渲染、拖拽/缩放/吸附、命名、批注、本地读写 | 能在一页上放好带命名与批注的部件、保存并重新打开后结构与坐标不变 | ✅ |
+| M2 DevTools 协议与 CLI | 本地 Bridge、`wf`（summary/tree/inspect/diff/patch）、GUI 实时刷新与变更高亮 | 终端 Agent 能读取画布并回写节点；人类 `Ctrl+Z` 能整条撤回 | ✅ |
+| M3 状态机、布局与生态 | 动态 States、Row/Column/Grid 自动布局、MCP Server、ZIP/JSON 双存储 | 状态与布局求解在 `internal/document`；`wf mcp` 工具落地；`wf pack/unpack` 往返无损 | ✅ |
+| M4 表达力与协议增强 | 布局引擎 v2（`PlacementSpec`）、21 种控件、图标工具栏、字号层级、表格列宽/选中行、文本搜索、批注增删改 | 上述能力均有 `wf schema` 字段、SVG 与画布渲染、单测覆盖 | ✅ |
+| M4.1 数据安全 | 未保存确认、NaN/Inf 拒绝、保存竞态、坏文件启动 | 对应护栏测试通过 | ✅ |
+| M4.2 交互与无障碍 | 失焦提交、中文内联报错、工具栏防抖、键盘导航、对比度与角色语义 | `TestGuardThemeContrast` 等护栏全绿 | ✅ |
+| M4.3 安全与资源边界 | Live 保存路径限制、DNS 重绑定防护、发现文件归属、历史/归档/文档上限 | 对应单测通过（含 `-race`） | ✅ |
+| M5 对外分发 | 页面跳转连线（Flow，先评估）、位图快照、安装包与分发 | 待定 | — |
+
+### 8.1 验证矩阵
+
+| 环境 | 命令 | 说明 |
 | :--- | :--- | :--- |
-| M0：文档内核与命令总线 ✅ | 定义 Go 数据结构、语义树操作、Command Bus、Undo 栈、Diff 引擎与 Storage 抽象 | 纯 Go 单元测试覆盖所有原子操作、回滚与 diff 准确性，通过 `go test -race ./...` |
-| M1：`mygo` 线框画布 MVP ✅ | 三栏工作区、基础控件渲染、拖拽/缩放/吸附、部件命名、批注钉、JSON 本地读写 | 人类可在 2 分钟内独立画出一套带命名与批注的桌面端线框图并保存重开 |
-| M2：DevTools 协议与 CLI ✅ | 本地 Bridge、CLI（`summary / tree / inspect / diff / patch`）、GUI 实时热更新与变更高亮 | 终端 Agent 可读取人类画布并实时回写节点，人类在 GUI 按 `Ctrl+Z` 可撤回 Agent 修改 |
-| M3：状态机、布局与生态完善 | 动态面板 States、Row/Column/Grid 自动布局、MCP Server 封装、ZIP/JSON 双存储定案 | ✅ 已完成：状态解析与布局求解在 `internal/document`，GUI 可切换状态与布局，`wf mcp` 提供 MCP 工具集（现已 11 个），`*.wishframe` 归档与 `wf pack/unpack` 落地 |
+| CI（ubuntu-latest） | `gofmt -l .`、`go build ./...`、`go vet ./...`、`go test -race ./...`、`go tool mygo vet ./...` | `-race` 依赖 cgo，Linux CI 自带 GCC |
+| 无 GCC 的 Windows | `go test -count=1 ./...` 代替 `-race` | 生产构建本身零 cgo，只有竞态检测需要 |
+| 任意环境（边界守卫） | `go list -deps ./cmd/wf \| grep -c mygo` = `0` | `wf` 必须始终是纯命令行二进制 |
 
 ## 9. 待决事项（Open Questions）
 
-已定案（M3 收口）：
+已定案：
 
-1. ~~**存储打包最终形态**~~ → **两种形态并存**，由扩展名选择：`*.wishframe.json`（单文件，默认）与
-   `*.wishframe`（ZIP 多层级包）。二者经 `wf pack` / `wf unpack` 无损互转，写盘都走原子替换。详见 §4。
-3. ~~**语义名约束策略**~~ → **同页内强制唯一**。新插入部件由 `NextUniqueName` 自动加后缀
-   （`button` → `button_2`），`document.Validate()` 把重名视为非法文档，命令总线的 `rename`
-   在撞名时整批回滚并返回明确错误。这样"按名指代"始终成立，智能体无需再拼路径消歧。
+| # | 事项 | 结论 |
+| :--- | :--- | :--- |
+| 1 | 存储打包形态 | **`.wfp`（默认 ZIP 多页包）+ `.wishframe.json`（Git 纯文本选项）**；`.wishframe` 为历史后缀。两者经 `wf pack` / `wf unpack` 无损互转，写盘都走原子替换（§4） |
+| 2 | 语义名约束 | **同页内强制唯一**：新部件由 `NextUniqueName` 自动加后缀，重名视为非法文档，`rename` 撞名时整批回滚。这样"按名指代"始终成立 |
+| 3 | 快照渲染方式 | **纯 Go 独立渲染**（`internal/render`，零 GUI 依赖），输出自包含 SVG，CLI / Bridge / MCP 共用；无头也能出图 |
 
 仍待讨论：
 
-2. **页面跳转连线（Flow）优先级**：是否需要在 M4 支持 Axure 式的按钮点击跳转页面/切换状态连线，
-   还是继续仅靠批注表达即可？当前动态状态已经能表达"同一区域的不同分支"，
-   跨页面跳转仍建议先用 `behavior` 批注记录。
-4. ~~**快照渲染方式**~~ → **纯 Go 独立渲染**（`internal/render`，零 GUI 依赖）：
-   `page.snapshot` 输出自包含 SVG，覆盖全部 21 种控件与批注角标；CLI、Bridge、MCP 共用。
-   这样无头 CLI 与 MCP 也能出图，不必启动窗口。
+| # | 事项 | 现状与倾向 |
+| :--- | :--- | :--- |
+| 4 | 页面跳转连线（Flow） | **留待 M5 评估**。当前用 `behavior` 批注记录"点这个按钮去哪里"，动态状态已能表达同一区域的不同分支；要不要引入 Axure 式的连线取决于分发阶段的实际需求 |
+| 5 | 许可证 | 尚未选定 |
+
