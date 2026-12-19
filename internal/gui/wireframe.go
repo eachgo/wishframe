@@ -54,6 +54,13 @@ type RenderState struct {
 	Guides     []Guide
 	GridOn     bool
 	GridSize   float64
+	// GridExtend 为真时网格铺满整个画布（页面外更淡），默认行为。
+	GridExtend bool
+	// RulersOn 打开顶部/左侧标尺；指针位置用于在标尺上画位置指示线。
+	RulersOn        bool
+	PointerCanvasX  float64
+	PointerCanvasY  float64
+	PointerInCanvas bool
 	// Highlighted 是需要在画布上打上变更高亮的部件 ID（M2 智能体变更）。
 	Highlighted []string
 	// OpenAnnotations 统计每个部件的未解决批注数，用于角标。
@@ -117,7 +124,7 @@ func DrawCanvas(p *ui.Painter, box ui.Rect, st RenderState) {
 		p.Fill(pageRect, wirePaper, 0)
 		drawPageHeader(p, st, box, pageRect)
 		if st.GridOn && st.GridSize > 0 {
-			drawGrid(p, pageRect, float32(st.GridSize)*z)
+			drawGrid(p, box, pageRect, float32(st.GridSize)*z, st.GridExtend)
 		}
 		p.Border(pageRect, wireInk, 1, 0)
 
@@ -150,6 +157,9 @@ func DrawCanvas(p *ui.Painter, box ui.Rect, st RenderState) {
 				drawSelection(p, r, st.Page.Root == nil || n.ID != st.Page.Root.ID)
 			}
 		}
+
+		// 标尺最后画：它盖在内容之上，位置指示线才不会被部件挡住。
+		drawRulers(p, box, st)
 	})
 }
 
@@ -164,7 +174,12 @@ func drawPageHeader(p *ui.Painter, st RenderState, box, page ui.Rect) {
 	label := fmt.Sprintf("%s · %s × %s",
 		st.Page.Name, shortSize(st.Page.Viewport.W), shortSize(st.Page.Viewport.H))
 	chip := ui.Rect{X: page.X, Y: page.Y - 24, W: minf(300, box.W-20), H: 20}
-	if chip.Y < box.Y+2 || chip.X < box.X || chip.X+chip.W > box.X+box.W {
+	// 标尺打开时顶边被 20px 的标尺带占住：页眉要么让开、要么不画（不叠在刻度上）。
+	top := box.Y + 2
+	if st.RulersOn {
+		top = box.Y + rulerSize + 2
+	}
+	if chip.Y < top || chip.X < box.X || chip.X+chip.W > box.X+box.W {
 		return
 	}
 	p.Fill(chip, wirePaper, 4)
@@ -181,17 +196,45 @@ func shortSize(v float64) string {
 	return strconv.FormatFloat(v, 'f', 1, 64)
 }
 
-// drawGrid 画可选网格。间距换算到屏幕后太密就自动跳过，避免糊成一片纯灰。
-func drawGrid(p *ui.Painter, page ui.Rect, step float32) {
+// drawGrid 画可选网格。
+//
+// 两种密度：页面内是常规网格（alpha 0.07），页面外的粘贴板区更淡（0.04）。
+// 都以**页面原点 (0,0)** 为基准，因此页面内外同一条线的位置完全对得上——
+// 这是"负坐标区也有空间参照"的关键。extend 为假时只画页面内部（旧行为）。
+//
+// 间距换算到屏幕后太密就整体跳过（wireGridMinPx），避免糊成一片纯灰。
+func drawGrid(p *ui.Painter, box, page ui.Rect, step float32, extend bool) {
 	if step < wireGridMinPx {
 		return
 	}
-	c := s.Palette.Text.Alpha(0.07)
-	for x := page.X + step; x < page.X+page.W-0.5; x += step {
-		p.Line(x, page.Y, x, page.Y+page.H, 1, c)
+	inside := s.Palette.Text.Alpha(0.07)
+	outside := s.Palette.Text.Alpha(0.04)
+	// 从页面原点起、按屏幕步长向两侧铺：x = page.X + k*step。
+	firstX := page.X - float32(math.Ceil(float64((page.X-box.X)/step)))*step
+	firstY := page.Y - float32(math.Ceil(float64((page.Y-box.Y)/step)))*step
+
+	for x := firstX; x < box.X+box.W; x += step {
+		if x < box.X || x > box.X+box.W {
+			continue
+		}
+		if extend {
+			// 整列：页面段用常规色，页面上下两段用淡色。
+			p.Line(x, box.Y, x, box.Y+box.H, 1, outside)
+		}
+		if x > page.X+0.5 && x < page.X+page.W-0.5 {
+			p.Line(x, page.Y, x, page.Y+page.H, 1, inside)
+		}
 	}
-	for y := page.Y + step; y < page.Y+page.H-0.5; y += step {
-		p.Line(page.X, y, page.X+page.W, y, 1, c)
+	for y := firstY; y < box.Y+box.H; y += step {
+		if y < box.Y || y > box.Y+box.H {
+			continue
+		}
+		if extend {
+			p.Line(box.X, y, box.X+box.W, y, 1, outside)
+		}
+		if y > page.Y+0.5 && y < page.Y+page.H-0.5 {
+			p.Line(page.X, y, page.X+page.W, y, 1, inside)
+		}
 	}
 }
 
@@ -1144,4 +1187,173 @@ func irregularPath(r ui.Rect) *ui.Path {
 		path.LineTo(x, y)
 	}
 	return path.Close()
+}
+
+// ── 标尺 ────────────────────────────────────────────────────────────────────
+
+// rulerSize 是标尺条的厚度（屏幕 DIP）：顶部与左侧各一条，左上角是交汇角块。
+const rulerSize float32 = 20
+
+// 标尺刻度文字的字号：刻度是画布上的"标定物"，不是 UI 文案，因此比
+// 字号阶梯的微观档（10.5）再小一点，保证 20px 宽带里也放得下。
+const (
+	rulerLabelSize    = 10.0
+	rulerLabelSizeMin = 9.0
+)
+
+// rulerStep 按缩放挑一个"干净"的主刻度步长（画布 px）。
+//
+// 目标是让主刻度的屏幕间距稳定在 50–120px：放得太密数字会打架，太疏又量不准。
+// 步长只从 {10,20,50,100,200,500,1000,2000,5000} 里取，读数是整数。
+func rulerStep(zoom float64) float64 {
+	if zoom <= 0 {
+		zoom = 1
+	}
+	for _, step := range []float64{10, 20, 50, 100, 200, 500, 1000, 2000, 5000} {
+		if step*zoom >= 50 {
+			return step
+		}
+	}
+	return 5000
+}
+
+// rulerTick 是一个刻度：画布坐标、是否主刻度、标签。
+type rulerTick struct {
+	Canvas float64
+	Major  bool
+	Label  string
+}
+
+// rulerTicks 生成一个方向上的刻度（从负到正，覆盖 [from, to] 画布坐标区间）。
+//
+// 主刻度按 step；次刻度按 step/5（屏幕间距不足 8px 时省略）。刻度以页面原点
+// 0 为基准，因此负数一侧的读数是 -200、-100 这样连续的值。
+func rulerTicks(from, to, zoom, step float64) []rulerTick {
+	if zoom <= 0 || step <= 0 || to < from {
+		return nil
+	}
+	minor := step / 5
+	minorOK := minor*zoom >= 8
+	var out []rulerTick
+	start := math.Floor(from/step) * step
+	for v := start; v <= to+0.001; v += step {
+		for k := 1; k < 5 && minorOK; k++ {
+			m := v + float64(k)*minor
+			if m < from || m > to {
+				continue
+			}
+			out = append(out, rulerTick{Canvas: m})
+		}
+		if v < from-0.001 || v > to+0.001 {
+			continue
+		}
+		out = append(out, rulerTick{Canvas: v, Major: true, Label: formatRuler(v)})
+	}
+	return out
+}
+
+// formatRuler 把刻度值写成标签（整数不带小数，负数保留符号）。
+func formatRuler(v float64) string {
+	if v == math.Trunc(v) {
+		return strconv.Itoa(int(v))
+	}
+	return strconv.FormatFloat(v, 'f', 0, 64)
+}
+
+// drawRulers 在画布顶边与左边画标尺（最顶层，盖住内容）。
+//
+// 刻度与页面原点对齐：页面左/上边界之外的读数是负数，这样"部件跑到页面外
+// 多远"是能直接量出来的，而不是只能靠网格猜。原点与页面右/下边界用强调色，
+// 其余用次要色。
+func drawRulers(p *ui.Painter, box ui.Rect, st RenderState) {
+	if !st.RulersOn || st.Page == nil || box.W <= rulerSize || box.H <= rulerSize {
+		return
+	}
+	vp := st.Viewport.Normalized()
+	z := vp.Zoom
+	px, py := box.X+float32(vp.PanX), box.Y+float32(vp.PanY) // 画布 (0,0) 的屏幕位置
+	step := rulerStep(z)
+
+	band := wirePaper
+	edge := wireInk
+	tickInk := s.Palette.TextMuted
+	tickStrong := s.Palette.Text
+	accent := s.Palette.Accent
+
+	// 背景：两条带 + 左上角角块，最后补一条分隔线把标尺和画布分开。
+	top := ui.Rect{X: box.X, Y: box.Y, W: box.W, H: rulerSize}
+	left := ui.Rect{X: box.X, Y: box.Y, W: rulerSize, H: box.H}
+	p.Fill(top, band, 0)
+	p.Fill(left, band, 0)
+	p.Fill(ui.Rect{X: box.X, Y: box.Y, W: rulerSize, H: rulerSize}, band, 0)
+	p.Line(box.X, box.Y+rulerSize, box.X+box.W, box.Y+rulerSize, 1, edge)
+	p.Line(box.X+rulerSize, box.Y, box.X+rulerSize, box.Y+box.H, 1, edge)
+
+	// 顶部刻度：屏幕 x 在 [box.X+rulerSize, box.X+box.W] 内。
+	fromX := float64(box.X+rulerSize-px) / z
+	toX := float64(box.X+box.W-px) / z
+	for _, tk := range rulerTicks(fromX, toX, z, step) {
+		x := px + float32(tk.Canvas)*float32(z)
+		if x < box.X+rulerSize {
+			continue
+		}
+		ink, h := tickInk, float32(4)
+		if tk.Major {
+			ink, h = tickStrong, float32(7)
+		}
+		if isRulerAnchor(tk.Canvas, st.Page.Viewport.W) {
+			ink, h = accent, float32(8)
+		}
+		p.Line(x, box.Y+rulerSize-h, x, box.Y+rulerSize, 1, ink)
+		if tk.Major && x+18 < box.X+box.W {
+			paintText(p, tk.Label, ui.Rect{X: x + 2, Y: box.Y + 2, W: 44, H: rulerSize - 7},
+				float32(rulerLabelSize), 1, s.Regular, tickInk, false, false)
+		}
+	}
+
+	// 左侧刻度：屏幕 y 在 [box.Y+rulerSize, box.Y+box.H] 内。
+	fromY := float64(box.Y+rulerSize-py) / z
+	toY := float64(box.Y+box.H-py) / z
+	for _, tk := range rulerTicks(fromY, toY, z, step) {
+		y := py + float32(tk.Canvas)*float32(z)
+		if y < box.Y+rulerSize {
+			continue
+		}
+		ink, w := tickInk, float32(4)
+		if tk.Major {
+			ink, w = tickStrong, float32(7)
+		}
+		if isRulerAnchor(tk.Canvas, st.Page.Viewport.H) {
+			ink, w = accent, float32(8)
+		}
+		p.Line(box.X+rulerSize-w, y, box.X+rulerSize, y, 1, ink)
+		if tk.Major && y+40 < box.Y+box.H {
+			// 竖排刻度：数字旋转 -90°（从下往上读），否则 20px 宽带放不下 "-200"。
+			layout := p.ShapeText(tk.Label, s.Of(s.FontSize(float32(rulerLabelSizeMin))), 0)
+			cx, cy := box.X+rulerSize/2, y+rulerSize/2
+			p.Transform(ui.Rotation(-90).Around(cx, cy), func() {
+				p.Text(layout, cx-layout.Width/2, cy-layout.Height/2, tickInk)
+			})
+		}
+	}
+
+	// 指针位置指示线：横竖各一条，只画在标尺带里，不压画布内容。
+	if st.PointerInCanvas {
+		ix := px + float32(st.PointerCanvasX)*float32(z)
+		iy := py + float32(st.PointerCanvasY)*float32(z)
+		if ix >= box.X+rulerSize && ix <= box.X+box.W {
+			p.Line(ix, box.Y, ix, box.Y+rulerSize, 1, accent)
+		}
+		if iy >= box.Y+rulerSize && iy <= box.Y+box.H {
+			p.Line(box.X, iy, box.X+rulerSize, iy, 1, accent)
+		}
+	}
+}
+
+// isRulerAnchor 报告这个刻度是不是"关键参照"：页面原点 0，或页面右/下边界。
+func isRulerAnchor(canvas, size float64) bool {
+	if math.Abs(canvas) < 0.001 {
+		return true
+	}
+	return size > 0 && math.Abs(canvas-size) < 0.001
 }

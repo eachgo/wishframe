@@ -102,8 +102,12 @@ type Controller struct {
 	guides []Guide
 
 	gridEnabled bool
-	gridSize    float64
-	viewport    ViewportTransform
+	// gridExtend 让网格铺满整个可见画布（含页面外的粘贴板区），默认开启。
+	gridExtend bool
+	// rulersOn 打开顶部/左侧标尺。
+	rulersOn bool
+	gridSize float64
+	viewport ViewportTransform
 
 	highlighted []string
 
@@ -150,9 +154,12 @@ func NewController(doc *document.Document, store storage.Store) *Controller {
 		store = storage.NewJSONFileStore()
 	}
 	c := &Controller{
-		store:       store,
-		bus:         command.NewBus(doc),
-		gridSize:    DefaultGridSize,
+		store:    store,
+		bus:      command.NewBus(doc),
+		gridSize: DefaultGridSize,
+		// 网格默认延伸到页面外：负坐标区也要有空间参照，否则拖出去的部件
+		// 像是飘在虚空里。
+		gridExtend:  true,
 		viewport:    IdentityTransform(),
 		busSubs:     make(map[int]func(command.Event)),
 		busUnsub:    make(map[int]func()),
@@ -281,6 +288,62 @@ func (c *Controller) GridEnabled() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.gridEnabled
+}
+
+// GridExtend 报告网格是否延伸到页面的粘贴板区域（默认开启）。
+func (c *Controller) GridExtend() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.gridExtend
+}
+
+// SetGridExtend 开关"网格延伸到画布外"。
+func (c *Controller) SetGridExtend(on bool) {
+	c.mu.Lock()
+	changed := c.gridExtend != on
+	c.gridExtend = on
+	c.mu.Unlock()
+	if changed {
+		c.notify()
+	}
+}
+
+// ToggleGridExtend 翻转"网格延伸到画布外"，返回新状态。
+func (c *Controller) ToggleGridExtend() bool {
+	c.mu.Lock()
+	c.gridExtend = !c.gridExtend
+	on := c.gridExtend
+	c.mu.Unlock()
+	c.notify()
+	return on
+}
+
+// RulersEnabled 报告标尺是否打开。
+func (c *Controller) RulersEnabled() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.rulersOn
+}
+
+// SetRulers 开关标尺。
+func (c *Controller) SetRulers(on bool) {
+	c.mu.Lock()
+	changed := c.rulersOn != on
+	c.rulersOn = on
+	c.mu.Unlock()
+	if changed {
+		c.notify()
+	}
+}
+
+// ToggleRulers 翻转标尺开关，返回新状态。
+func (c *Controller) ToggleRulers() bool {
+	c.mu.Lock()
+	c.rulersOn = !c.rulersOn
+	on := c.rulersOn
+	c.mu.Unlock()
+	c.notify()
+	return on
 }
 
 // GridSize 返回网格步长。

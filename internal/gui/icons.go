@@ -40,6 +40,10 @@ var (
 	iconCheck = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2"/><path d="M5.1 8.2 7.1 10.1 10.9 5.9"/></g></svg>`)
 	// 定位变更（与本套同风格）：十字准星。
 	iconLocate = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><circle cx="8" cy="8" r="3.1"/><path d="M8 1.75V3.6M8 12.4v1.85M1.75 8H3.6M12.4 8h1.85"/></g></svg>`)
+	// 标尺（与本套同风格）：尺身上的主刻度。
+	iconRuler = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><rect x="1.75" y="5.25" width="12.5" height="5.5" rx="1"/><path d="M5 5.25v2.2M7.5 5.25v3.4M10 5.25v2.2M12.5 5.25v3.4"/></g></svg>`)
+	// 网格延伸（与本套同风格）：方框+向外扩散的虚线点。
+	iconExtend = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><rect x="4.75" y="4.75" width="6.5" height="6.5" rx="1"/><path d="M8 1.75v1.4M8 12.85v1.4M1.75 8h1.4M12.85 8h1.4M3.2 3.2l1 1M11.8 11.8l1 1M12.8 3.2l-1 1M4.2 11.8l-1 1"/></g></svg>`)
 	iconError  = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round"><g><circle cx="8" cy="8" r="6.1"/><line x1="8" y1="4.9" x2="8" y2="8.8"/><line x1="8" y1="10.85" x2="8" y2="11.05"/></g></svg>`)
 
 	// 21 种语义控件图标（用于左侧控件托盘与大纲树行首）。

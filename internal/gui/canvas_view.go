@@ -20,14 +20,22 @@ import (
 //   - 滚轮：以指针为锚点缩放；
 //   - 拖拽与缩放过程中只更新本地预览框，松手提交唯一一条事务。
 func (a *App) canvasPane() {
+	// 画布的光标随交互状态变化：平移中=抓握、按住空格=手掌、手柄上=方向箭头。
+	// KeyDown 读的是 mygo 的"按住的键"信号（响应式），因此按下空格的那一帧
+	// 就会重绘成手掌，松开立刻恢复，不需要额外轮询。
+	ctx := ui.Current()
+	cursor := s.Dynamic(func() s.Attr {
+		return s.Cursor(a.canvasCursor(ctx))
+	})
 	box := ui.Box().
-		Style(s.Of(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0))).
+		Style(s.Of(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0), cursor)).
 		Role(ui.RoleRegion).
 		// 区域必须有名字（U-301 / C-118）：空标签的地标在读屏里只是一串
 		// "region"，用户不知道自己在哪。页面上下文放在 RoleDescription 里，
 		// 名字保持稳定（"画布"），测试与快捷键提示都按这个名字找。
 		Label(a11yCanvas).
-		RoleDescription("线框画布：方向键微调选中部件（Shift 十像素），空格或中键平移").
+		RoleDescription("线框画布：方向键微调选中部件（Shift 十像素），空格或中键平移，" +
+			"Ctrl+R 开关标尺，Ctrl+G 开关网格").
 		Focusable()
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
 		// 记下真实画布尺寸：首帧与"适应窗口"都依赖它。
@@ -46,6 +54,16 @@ func (a *App) canvasPane() {
 		ui.Show(a.isBlankDocument, a.emptyGuide)
 	})
 	box.OnPointer(a.onCanvasPointer)
+	// 不按键的移动只走 hover 通道（mygo 的 OnPointer 只在按键期间收到 Move），
+	// 标尺指示线与"手柄上的缩放光标"都要靠它。
+	box.OnPointerMove(func(x, y float32) { a.onCanvasHover(x, y) })
+	box.OnHover(func(in bool) {
+		if !in {
+			a.pointerIn = false
+			a.setHoverHandle(HandleNone)
+			a.requestRefresh()
+		}
+	})
 	box.OnScroll(a.onCanvasScroll)
 	box.OnKey(a.onCanvasKey)
 	box.OnPinch(func(pn ui.Pinch) {
@@ -152,6 +170,8 @@ func (a *App) onCanvasPointer(ev ui.PointerEvent) {
 		}
 
 	case ui.PointerMove:
+		// 标尺的指示线与悬停光标都跟着指针走：先记下来再处理拖拽。
+		a.trackPointer(ev.X, ev.Y, cx, cy, z)
 		if a.panning {
 			a.ctl.PanBy(float64(ev.X)-a.lastX, float64(ev.Y)-a.lastY)
 			a.lastX, a.lastY = float64(ev.X), float64(ev.Y)
@@ -174,6 +194,7 @@ func (a *App) onCanvasPointer(ev ui.PointerEvent) {
 
 	case ui.PointerRelease:
 		a.panning = false
+		a.setHoverHandle(HandleNone)
 		draft, dragging := a.ctl.Dragging()
 		if !dragging {
 			return
@@ -193,6 +214,74 @@ func (a *App) onCanvasPointer(ev ui.PointerEvent) {
 		a.panning = false
 		a.ctl.CancelDrag()
 	}
+}
+
+// onCanvasHover 处理"没按键的指针移动"：更新标尺指示线与悬停光标。
+//
+// x/y 是画布元素内的像素（DIP），换算成画布坐标后交给 trackPointer。
+func (a *App) onCanvasHover(x, y float32) {
+	snap := a.snap.Peek()
+	if snap == nil || snap.Page == nil {
+		return
+	}
+	cx, cy := a.canvasPoint(float64(x), float64(y))
+	a.trackPointer(x, y, cx, cy, snap.VP.Normalized().Zoom)
+}
+
+// canvasCursor 返回画布当前该显示的光标。
+//
+// 优先级：正在平移（含空格拖、中键拖）→ 抓握；按住空格准备平移 → 手掌；
+// 悬停在选中部件的手柄上 → 对应方向的缩放箭头；其余是默认箭头。
+func (a *App) canvasCursor(ctx *ui.Context) s.CursorShape {
+	if a.panning {
+		return s.CursorGrabbing
+	}
+	if ctx != nil && ctx.KeyDown(ui.KeySpace) {
+		return s.CursorGrab
+	}
+	return handleCursor(Handle(a.hoverHandle.Peek()))
+}
+
+// handleCursor 把 8 向手柄映射成对应的缩放光标。
+func handleCursor(h Handle) s.CursorShape {
+	switch h {
+	case HandleN, HandleS:
+		return s.CursorResizeNS
+	case HandleE, HandleW:
+		return s.CursorResizeEW
+	case HandleNW, HandleSE:
+		return s.CursorResizeNWSE
+	case HandleNE, HandleSW:
+		return s.CursorResizeNESW
+	}
+	return s.CursorDefault
+}
+
+// setHoverHandle 更新悬停手柄（只在真的变了时写信号，避免鼠标移动刷爆重绘）。
+func (a *App) setHoverHandle(h Handle) {
+	if a.hoverHandle.Peek() == int(h) {
+		return
+	}
+	a.hoverHandle.Set(int(h))
+}
+
+// trackPointer 记录指针在画布里的画布坐标，并刷新悬停手柄。
+//
+// 标尺的指示线与"手柄上的缩放光标"都读这两个状态；坐标只在四舍五入到
+// 0.5px 后发生变化时才重绘，鼠标划过时的开销可以忽略。
+func (a *App) trackPointer(sx, sy float32, cx, cy, zoom float64) {
+	changed := !a.pointerIn ||
+		math.Abs(a.pointerX-cx) >= 0.5 || math.Abs(a.pointerY-cy) >= 0.5
+	a.pointerX, a.pointerY, a.pointerIn = cx, cy, true
+	if changed && a.ctl.RulersEnabled() {
+		a.requestRefresh()
+	}
+	snap := a.snap.Peek()
+	if snap == nil || snap.SelectedNode == nil {
+		a.setHoverHandle(HandleNone)
+		return
+	}
+	a.setHoverHandle(HitTestHandle(snap.RectOf(snap.SelectedNode), cx, cy, zoom))
 }
 
 // onCanvasScroll 用滚轮以指针为锚点缩放；触控板捏合走 OnPinch。

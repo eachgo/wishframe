@@ -60,12 +60,19 @@ type WorkspaceSnapshot struct {
 	Selected     string
 	SelectedNode *document.Node
 
-	Draft       *DragDraft
-	Guides      []Guide
-	GridOn      bool
-	GridSize    float64
-	VP          ViewportTransform
-	Highlighted []string
+	Draft    *DragDraft
+	Guides   []Guide
+	GridOn   bool
+	GridSize float64
+	// GridExtend 为真时网格延伸到页面外的粘贴板区（默认）。
+	GridExtend bool
+	// RulersOn 打开标尺；指针位置用于标尺上的位置指示线。
+	RulersOn        bool
+	PointerCanvasX  float64
+	PointerCanvasY  float64
+	PointerInCanvas bool
+	VP              ViewportTransform
+	Highlighted     []string
 
 	OpenCounts          map[string]int
 	PageAnnotationCount int
@@ -108,6 +115,11 @@ func (w *WorkspaceSnapshot) RenderState() RenderState {
 		Guides:          w.Guides,
 		GridOn:          w.GridOn,
 		GridSize:        w.GridSize,
+		GridExtend:      w.GridExtend,
+		RulersOn:        w.RulersOn,
+		PointerCanvasX:  w.PointerCanvasX,
+		PointerCanvasY:  w.PointerCanvasY,
+		PointerInCanvas: w.PointerInCanvas,
 		Highlighted:     w.Highlighted,
 		OpenAnnotations: w.OpenCounts,
 		PageAnnotations: w.PageAnnotationCount,
@@ -131,6 +143,8 @@ func buildSnapshot(c *Controller) *WorkspaceSnapshot {
 		Guides:      c.Guides(),
 		GridOn:      c.GridEnabled(),
 		GridSize:    c.GridSize(),
+		GridExtend:  c.GridExtend(),
+		RulersOn:    c.RulersEnabled(),
 		VP:          c.Viewport(),
 		Highlighted: c.HighlightedNodeIDs(),
 		OpenCounts:  make(map[string]int),
@@ -211,6 +225,11 @@ type App struct {
 
 	// revealNode 是"下一帧把这一行滚进大纲视野"的目标（N-101）。
 	revealNode string
+
+	// 指针在画布里的位置（标尺的指示线用）；hoverHandle 驱动悬停光标。
+	pointerX, pointerY float64
+	pointerIn          bool
+	hoverHandle        *ui.Signal[int]
 
 	// 检查器草稿
 	nameDraft    *ui.Signal[string]
@@ -444,6 +463,7 @@ func NewAppWithController(c *Controller) *App {
 		checkOpen:         ui.NewSignal(false),
 		bridgePaused:      ui.NewSignal(false),
 		discPath:          ui.NewSignal(""),
+		hoverHandle:       ui.NewSignal(0),
 		checkSet:          ui.NewSignalFunc[*document.CheckSet](nil, nil),
 		placementPosition: ui.NewSignal(document.PlacementFlow),
 		placementWMode:    ui.NewSignal(document.SizeFixed),
@@ -777,6 +797,7 @@ func (a *App) View() {
 	ui.Shortcut(0, ui.KeyF2, a.renameSelected)
 	ui.Shortcut(0, ui.KeyDelete, a.deleteSelected)
 	ui.Shortcut(ui.Cmd, ui.KeyG, a.toggleGrid)
+	ui.Shortcut(ui.Cmd, ui.KeyR, a.toggleRulers)
 	// 键盘缩放（U-303）：Ctrl+= 放大、Ctrl+- 缩小、Ctrl+0 适应窗口。
 	// 滚轮缩放只对鼠标可用，纯键盘用户此前没有缩放手段。
 	ui.Shortcut(ui.Cmd, ui.KeyEqual, func() { a.zoomBy(1.2) })
@@ -857,6 +878,8 @@ func (a *App) toolbar() {
 				ui.Divider()
 
 				a.gridButton()
+				a.gridExtendButton()
+				a.rulersButton()
 				a.checkButton()
 				// 智能体改了东西时给一个"定位变更"入口（C-207）：点一下跳到
 				// 第一个被改的部件，比在一堆高亮框里自己找快得多。
@@ -1031,6 +1054,74 @@ func (a *App) gridButton() {
 	el.Children(func() {
 		ui.Icon(iconGrid).Style(iconGlyphStyle)
 	})
+}
+
+// gridExtendButton 是"网格延伸到画布外"的开关：只在网格开启时出现，
+// 关掉它就退回"只在页面内画网格"的老行为。
+func (a *App) gridExtendButton() {
+	ui.Show(func() bool {
+		snap := a.snap.Get()
+		return snap != nil && snap.GridOn
+	}, func() {
+		el := ui.ButtonBase().
+			Label("网格延伸").
+			Role(ui.RoleToggleButton).
+			Checked(func() bool {
+				snap := a.snap.Get()
+				return snap != nil && snap.GridExtend
+			}).
+			Tooltip("网格铺满整个画布（含页面外的粘贴板区）；关掉只画页面内").
+			OnClick(func() {
+				on := a.ctl.ToggleGridExtend()
+				if on {
+					a.notifyOK("网格已延伸到画布外")
+					return
+				}
+				a.notify("网格只在页面内显示")
+			}).
+			Style(s.Of(iconButtonStyle, s.Dynamic(func() s.Attr {
+				if snap := a.snap.Get(); snap != nil && snap.GridExtend {
+					return s.Background(s.Palette.Selection)
+				}
+				return s.Background(s.Palette.Surface)
+			})))
+		el.Children(func() {
+			ui.Icon(iconExtend).Style(iconGlyphStyle)
+		})
+	})
+}
+
+// rulersButton 是标尺开关（Ctrl+R）。
+func (a *App) rulersButton() {
+	el := ui.ButtonBase().
+		Label("标尺").
+		Role(ui.RoleToggleButton).
+		Checked(func() bool {
+			snap := a.snap.Get()
+			return snap != nil && snap.RulersOn
+		}).
+		Tooltip("显示标尺：以页面原点为 0，负数刻度标出页面外的距离 (Ctrl+R)").
+		OnClick(func() { a.toggleRulers() }).
+		Style(s.Of(iconButtonStyle, s.Dynamic(func() s.Attr {
+			if snap := a.snap.Get(); snap != nil && snap.RulersOn {
+				return s.Background(s.Palette.Selection)
+			}
+			return s.Background(s.Palette.Surface)
+		})))
+	el.Children(func() {
+		ui.Icon(iconRuler).Style(iconGlyphStyle)
+	})
+}
+
+// toggleRulers 切换标尺并播报（读屏用户也要知道现在有没有标尺）。
+func (a *App) toggleRulers() {
+	on := a.ctl.ToggleRulers()
+	a.refresh()
+	if on {
+		a.notifyOK("标尺已开启：以页面原点为 0，负数刻度表示页面外")
+		return
+	}
+	a.notify("标尺已关闭")
 }
 
 // pageStateWidth 是工具栏"状态"控件的固定占位：下拉框与"＋ 页面状态"
