@@ -1794,3 +1794,51 @@ func TestToolPatchSetStateHidden(t *testing.T) {
 		t.Fatalf("hidden = %v", panel.States[0].Hidden)
 	}
 }
+
+// TestToolArgumentsRejectUnknownFields MCP 参数里的未知字段必须报错（B-01）。
+func TestToolArgumentsRejectUnknownFields(t *testing.T) {
+	backend := newTestBackend(t, t.TempDir())
+	h := newHarness(t, Config{Caller: handlerCaller{h: bridge.NewHandler(backend)}})
+
+	cases := []struct {
+		name, tool, want string
+		args             map[string]any
+	}{
+		{"patch 顶层", ToolPatch, "colour", map[string]any{
+			"summary": "x", "colour": "red",
+			"ops": []map[string]any{{"type": "rename", "page_id": "p_main",
+				"node_id": "n_tree", "name": "x"}},
+		}},
+		{"node 上的键", ToolPatch, "title", map[string]any{
+			"summary": "x",
+			"ops": []map[string]any{{"type": "add_node", "page_id": "p_main",
+				"node": map[string]any{"name": "n", "kind": "text", "title": "hi",
+					"rect": map[string]any{"x": 0, "y": 0, "w": 1, "h": 1}}}},
+		}},
+		{"props 上的键", ToolPatch, "fontSize", map[string]any{
+			"summary": "x",
+			"ops": []map[string]any{{"type": "update_props", "page_id": "p_main",
+				"node_id": "n_tree", "props": map[string]any{"fontSize": "lg"}}},
+		}},
+		{"tree 的未知参数", ToolTree, "colour", map[string]any{
+			"page": "main_window", "colour": "red",
+		}},
+	}
+	for _, tc := range cases {
+		res := h.callTool(1, tc.tool, tc.args)
+		if !res.IsError {
+			t.Fatalf("%s: the unknown field was accepted: %s", tc.name, res.text(t))
+		}
+		if body := res.text(t); !strings.Contains(body, tc.want) {
+			t.Fatalf("%s: error = %q, want it to name %q", tc.name, body, tc.want)
+		}
+	}
+
+	// 空 arguments 与合法参数仍然好用。
+	if res := h.callTool(2, ToolSummary, nil); res.IsError {
+		t.Fatalf("summary with no arguments: %s", res.text(t))
+	}
+	if res := h.callTool(3, ToolTree, map[string]any{"page": "main_window", "depth": 1}); res.IsError {
+		t.Fatalf("a valid tree call: %s", res.text(t))
+	}
+}

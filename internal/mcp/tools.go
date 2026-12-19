@@ -637,7 +637,10 @@ func decodeArgs(raw json.RawMessage, into any) error {
 	if trimmed == "" || trimmed == "null" {
 		return nil
 	}
-	if err := json.Unmarshal(raw, into); err != nil {
+	// 严格解码：写了不存在的字段就报错（否则模型以为改了，画布毫无变化）。
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(into); err != nil {
 		return fmt.Errorf("invalid arguments: %w", err)
 	}
 	return nil

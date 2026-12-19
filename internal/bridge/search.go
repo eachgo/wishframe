@@ -111,23 +111,25 @@ func matchNode(page *document.Page, n *document.Node, path []string, rects map[s
 			SpatialHint: document.SpatialHint(rect, page.Viewport),
 		}
 	}
+	// 每个字段独立判断、全部收集：同一个节点既命中 label 又命中某条 items 时，
+	// 两条命中都要返回（早先命中 label 就 return 了，items 永远看不到）。
+	var out []SearchHit
 	if containsFold(n.Name, needle) {
-		return []SearchHit{mk(searchFieldName, n.Name)}
+		out = append(out, mk(searchFieldName, n.Name))
 	}
 	props := n.Props
 	if props == nil {
-		return nil
+		return out
 	}
 	if containsFold(props.Label, needle) {
-		return []SearchHit{mk(searchFieldLabel, props.Label)}
+		out = append(out, mk(searchFieldLabel, props.Label))
 	}
 	if containsFold(props.Text, needle) {
-		return []SearchHit{mk(searchFieldText, props.Text)}
+		out = append(out, mk(searchFieldText, props.Text))
 	}
 	if containsFold(props.Placeholder, needle) {
-		return []SearchHit{mk(searchFieldPlaceholder, props.Placeholder)}
+		out = append(out, mk(searchFieldPlaceholder, props.Placeholder))
 	}
-	var out []SearchHit
 	for _, item := range props.Items {
 		if containsFold(item, needle) {
 			out = append(out, mk(searchFieldItems, item))

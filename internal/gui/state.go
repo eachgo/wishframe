@@ -1391,6 +1391,7 @@ func sameLayout(a, b *document.Layout) bool {
 	// 空串与显式的 start 是同一个意思：界面上的下拉永远给出 "start"，
 	// 不能因此把"没改过"的布局判成改动。
 	return na.Mode == nb.Mode && na.Gap == nb.Gap && na.Padding == nb.Padding &&
+		na.Columns == nb.Columns && // 只改列数也算变更
 		alignOrStart(na.Align) == alignOrStart(nb.Align) &&
 		justifyOrStart(na.Justify) == justifyOrStart(nb.Justify) && na.Clip == nb.Clip
 }

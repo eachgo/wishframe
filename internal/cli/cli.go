@@ -816,9 +816,18 @@ func parseOpsWithPage(data []byte) ([]command.Op, string, error) {
 	if len(trimmed) == 0 {
 		return nil, "", usagef("事务 JSON 为空")
 	}
+	// 严格解码：op / node 上写了不存在的字段就报错，而不是当成"生效了"。
+	strict := func(into any, label string) error {
+		dec := json.NewDecoder(bytes.NewReader(trimmed))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(into); err != nil {
+			return fmt.Errorf("%s: %w", label, err)
+		}
+		return nil
+	}
 	if trimmed[0] == '[' {
 		var ops []command.Op
-		if err := json.Unmarshal(trimmed, &ops); err != nil {
+		if err := strict(&ops, "解析事务 JSON"); err != nil {
 			return nil, "", err
 		}
 		return ops, "", nil
@@ -827,8 +836,8 @@ func parseOpsWithPage(data []byte) ([]command.Op, string, error) {
 		PageID string       `json:"page_id,omitempty"`
 		Ops    []command.Op `json:"ops"`
 	}
-	if err := json.Unmarshal(trimmed, &wrapped); err != nil {
-		return nil, "", fmt.Errorf("解析事务 JSON: %w", err)
+	if err := strict(&wrapped, "解析事务 JSON"); err != nil {
+		return nil, "", err
 	}
 	return wrapped.Ops, strings.TrimSpace(wrapped.PageID), nil
 }

@@ -543,6 +543,30 @@ func (a *App) layoutSection(n *document.Node) {
 		a.smallFieldKey("gap", errGap, a.layoutGap, a.commitLayout)
 		a.smallFieldKey("padding", errPadding, a.layoutPadding, a.commitLayout)
 	})
+	// columns 只对 grid 有意义：其它模式下显示但置灰，避免"填了没反应"。
+	// 说明文字与禁用态都跟着模式走，所以整块放在 Dynamic 里重建。
+	ui.Dynamic(func() {
+		grid := a.layoutMode.Get() == string(document.LayoutGrid)
+		a.fieldKeyHint("columns（仅 grid：固定列数，0 = 自动）", errLayout,
+			a.columnsHint(), func() ui.Element {
+				input := ui.TextInput(a.layoutColumns).
+					OnSubmit(a.commitLayout).
+					OnFocus(func(focused bool) {
+						if !focused {
+							a.commitLayout()
+						}
+					}).
+					Label("布局列数").
+					Style(s.Of(s.Width(s.Fill))).
+					Disabled(!grid)
+				input.OnChange(func() {
+					if a.errorLooksFixed(errLayout, a.layoutColumns.Peek()) {
+						a.clearFieldError(errLayout)
+					}
+				})
+				return input
+			})
+	})
 	a.field("align（跨轴对齐）", func() ui.Element {
 		return ui.Select(a.layoutAlign, layoutAlignValues).Label("跨轴对齐").OnChange(a.commitLayout)
 	})
@@ -552,7 +576,17 @@ func (a *App) layoutSection(n *document.Node) {
 	ui.Checkbox(a.layoutClip, "clip（按容器边界裁剪子节点）").OnChange(a.commitLayout)
 }
 
-// commitLayout 把检查器里的四个字段合成一套排布参数提交给命令总线。
+// columnsHint 是 columns 字段下面的常驻说明：当前模式用不上时直接讲清楚。
+//
+// 调用方一定在 Dynamic / 视图体内（那里 Get 是被跟踪的），所以这里读信号是安全的。
+func (a *App) columnsHint() string {
+	if a.layoutMode.Get() == string(document.LayoutGrid) {
+		return "按固定列数均分；0 表示按容器宽度自动推算"
+	}
+	return "只有 grid 模式使用这一项"
+}
+
+// commitLayout 把检查器里的字段合成一套排布参数提交给命令总线。
 func (a *App) commitLayout() {
 	snap := a.snap.Peek()
 	if snap == nil || snap.SelectedNode == nil {
@@ -579,6 +613,17 @@ func (a *App) commitLayout() {
 	layout.Mode = document.LayoutMode(a.layoutMode.Peek())
 	layout.Gap = gap
 	layout.Padding = pad
+	cols, err := ParseNumber(a.layoutColumns.Peek())
+	if err != nil {
+		a.setFieldError(errLayout, humanError(err))
+		return
+	}
+	if cols < 0 {
+		a.setFieldError(errLayout, "列数不能为负（0 表示自动）")
+		return
+	}
+	a.clearFieldError(errLayout)
+	layout.Columns = int(cols)
 	layout.Align = a.layoutAlign.Peek()
 	layout.Justify = a.layoutJustify.Peek()
 	layout.Clip = a.layoutClip.Peek()
@@ -814,10 +859,18 @@ func (a *App) placementForm(n *document.Node) {
 func displayTextField(kind document.NodeKind) string {
 	switch kind {
 	case document.KindButton, document.KindCard, document.KindModal,
-		document.KindPlaceholder, document.KindBreadcrumb:
+		document.KindPlaceholder, document.KindBreadcrumb,
+		// 勾选框与开关把文案画在控件右侧，取的是 label；
+		// select 优先显示 label（没有才退回 placeholder）；
+		// slider 的标题同样来自 label。
+		document.KindCheckbox, document.KindToggle, document.KindSelect,
+		document.KindSlider:
 		return propLabel
 	case document.KindText, document.KindInput, document.KindTextarea:
 		return propText
+	case document.KindSegmented:
+		// 分段控件画的是 items 里的文案（激活项会被状态覆盖替换）。
+		return propItems
 	}
 	return ""
 }
@@ -834,6 +887,8 @@ func (a *App) nameHint(n *document.Node) string {
 		return "画布显示「显示文本 label」，不是这个图层名"
 	case propText:
 		return "画布显示「正文 text」，不是这个图层名"
+	case propItems:
+		return "画布显示「列表项 items」，不是这个图层名"
 	}
 	return "图层名只给大纲与智能体用，画布上不显示"
 }
@@ -873,7 +928,12 @@ func (a *App) activeStateOf(n *document.Node) (document.NodeState, string, bool)
 // 对着"没反应"的输入框发呆，不如直接落到他正在看的那条分支上，并在字段旁
 // 说明"这次改动写进了状态"。返回 true 表示已经处理。
 func (a *App) commitTextToActiveState(n *document.Node, field, value string) bool {
-	if n == nil || field != displayTextField(n.Kind) {
+	// 只有"单个文案字段"能被一条 state.text 覆盖：label 与 text。
+	// items / columns 是列表，把它们塞进覆盖文案会变成一整个字符串。
+	if n == nil || (field != propLabel && field != propText) {
+		return false
+	}
+	if field != displayTextField(n.Kind) {
 		return false
 	}
 	state, _, ok := a.activeStateOf(n)

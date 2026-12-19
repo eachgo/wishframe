@@ -878,3 +878,35 @@ func TestMCPAcceptsLateFileFlag(t *testing.T) {
 		}
 	}
 }
+
+// TestPatchRejectsUnknownFields 事务 JSON 里的未知字段必须报错（B-01），
+// 而不是被静默丢弃后让调用方以为改成功了。
+func TestPatchRejectsUnknownFields(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFixture(t, dir)
+
+	cases := []struct{ name, ops, want string }{
+		{"op 上的未知键", `[{"type":"rename","page_id":"p_main","node_id":"n_tree","name":"x","colour":"red"}]`, "colour"},
+		{"node 上的未知键", `[{"type":"add_node","page_id":"p_main","node":{"name":"n","kind":"text",
+			"rect":{"x":0,"y":0,"w":1,"h":1},"title":"hi"}}]`, "title"},
+		{"props 上的未知键", `[{"type":"update_props","page_id":"p_main","node_id":"n_tree",
+			"props":{"fontSize":"lg"}}]`, "fontSize"},
+		{"包装对象上的未知键", `{"ops":[],"revision":3}`, "revision"},
+	}
+	for _, tc := range cases {
+		code, out, errOut := run(t, tc.ops, "--file", path, "--headless",
+			"patch", "--summary", "x")
+		if code != ExitError {
+			t.Fatalf("%s: code = %d (stdout %q, stderr %q)", tc.name, code, out, errOut)
+		}
+		if !strings.Contains(errOut, tc.want) {
+			t.Fatalf("%s: stderr = %q, want it to name %q", tc.name, errOut, tc.want)
+		}
+	}
+	// 合法事务照常。
+	ok := `[{"type":"rename","page_id":"p_main","node_id":"n_tree","name":"sidebar_v2"}]`
+	if code, _, errOut := run(t, ok, "--file", path, "--headless",
+		"patch", "--summary", "rename"); code != ExitOK {
+		t.Fatalf("a valid patch failed: %d %q", code, errOut)
+	}
+}

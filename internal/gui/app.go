@@ -260,6 +260,7 @@ type App struct {
 	layoutMode    *ui.Signal[string]
 	layoutGap     *ui.Signal[string]
 	layoutPadding *ui.Signal[string]
+	layoutColumns *ui.Signal[string]
 	layoutAlign   *ui.Signal[string]
 	layoutJustify *ui.Signal[string]
 	layoutClip    *ui.Signal[bool]
@@ -474,6 +475,7 @@ func NewAppWithController(c *Controller) *App {
 		layoutMode:        ui.NewSignal(string(document.LayoutFree)),
 		layoutGap:         ui.NewSignal("0"),
 		layoutPadding:     ui.NewSignal("0"),
+		layoutColumns:     ui.NewSignal("0"),
 		layoutAlign:       ui.NewSignal(document.AlignStart),
 		layoutJustify:     ui.NewSignal(document.JustifyStart),
 		layoutClip:        ui.NewSignal(false),
@@ -712,6 +714,7 @@ func (a *App) refresh() {
 		a.layoutMode.Set(string(layout.Mode))
 		a.syncDraft(draftKeyLayout+"gap", a.layoutGap, FormatNumber(layout.Gap))
 		a.syncDraft(draftKeyLayout+"padding", a.layoutPadding, FormatNumber(layout.Padding))
+		a.syncDraft(draftKeyLayout+"columns", a.layoutColumns, FormatNumber(float64(layout.Columns)))
 		a.layoutAlign.Set(firstNonEmpty(layout.Align, document.AlignStart))
 		a.layoutJustify.Set(firstNonEmpty(layout.Justify, document.JustifyStart))
 		a.layoutClip.Set(layout.Clip)
@@ -1668,8 +1671,11 @@ func (a *App) commitGeometry() {
 		return
 	}
 
-	// P-102：宽高小于画布最小可点尺寸时，之前会被静默改写成 24×20，用户
-	// 完全看不出自己的输入被改过。现在明确报错，让用户自己决定填多少。
+	// 宽高小于画布最小可点尺寸时明确报错，而不是静默改写成 24×20。
+	//
+	// 两种"最小尺寸"分工不同：拖手柄是**交互**（夹紧到 MinNodeWidth/Height，
+	// 见 canvas_math），检查器输入是**显式赋值**（这里给内联报错，由人决定）。
+	// 命令层不再做任何静默夹紧，因此"输 10 就得到 10"要么成立、要么有红字。
 	if vals[2] < MinNodeWidth {
 		a.setFieldError(errW, fmt.Sprintf("宽不能小于 %g px（再小就点不中了）", MinNodeWidth))
 		return

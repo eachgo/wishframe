@@ -463,11 +463,30 @@ func decodeParams(raw json.RawMessage, into any) *RPCError {
 	if trimmed == "" || trimmed == "null" {
 		return nil
 	}
-	if err := json.Unmarshal(raw, into); err != nil {
+	// 严格解码：未知字段必须报错，不能静默丢弃。
+	//
+	// encoding/json 默认把结构体里没有的键直接忽略，于是 `{"summary":"x",
+	// "colour":"red"}` 看起来"成功了"，调用方却以为它生效了。NodeProps 自己有
+	// 严格的 UnmarshalJSON，但 node / op / 参数这一层没有——这里统一兜住。
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(into); err != nil {
 		return newError(CodeInvalidParams, &ErrorData{Reason: err.Error()},
-			"invalid params")
+			"invalid params: %s", unknownFieldHint(err))
 	}
 	return nil
+}
+
+// unknownFieldHint 把 encoding/json 的"unknown field"错误说得更可操作。
+//
+// 原文是 `json: unknown field "colour"`，对智能体足够，但补一句"去看
+// wishframe_schema"能省掉一次试错。
+func unknownFieldHint(err error) string {
+	msg := err.Error()
+	if strings.Contains(msg, "unknown field") {
+		return msg + " (check wf schema / wishframe_schema for the valid fields)"
+	}
+	return msg
 }
 
 // resolvePage 按 ID 或语义名解析页面；want 为空时取文档首页。

@@ -51,19 +51,23 @@ func searchDoc(t *testing.T) *document.Document {
 func TestSearchNodesAcrossPages(t *testing.T) {
 	doc := searchDoc(t)
 
+	// 同一个节点可以有多条命中（名字与文案都含 "save"），因此是 3 条：
+	// 工具条的 items、设置页按钮的 name 与 label。
 	res := SearchNodes(doc, nil, "save")
-	if res.Count != 2 || len(res.Hits) != 2 {
+	if res.Count != 3 || len(res.Hits) != 3 {
 		t.Fatalf("hits = %+v", res.Hits)
 	}
-	// 第一条：工具条的 items 命中；第二条：设置页的按钮名/文案命中。
 	if res.Hits[0].PageID != "p_main" || res.Hits[0].Field != "items" || res.Hits[0].Match != "Save" {
 		t.Fatalf("first hit = %+v", res.Hits[0])
 	}
 	if res.Hits[0].Path != "main_root/toolbar" {
 		t.Fatalf("path = %q", res.Hits[0].Path)
 	}
-	if res.Hits[1].PageID != "p_settings" {
+	if res.Hits[1].PageID != "p_settings" || res.Hits[1].Field != "name" {
 		t.Fatalf("second hit = %+v", res.Hits[1])
+	}
+	if res.Hits[2].Field != "label" || res.Hits[2].Match != "Save" {
+		t.Fatalf("third hit = %+v", res.Hits[2])
 	}
 }
 
@@ -71,8 +75,13 @@ func TestSearchNodesAcrossPages(t *testing.T) {
 func TestSearchNodesSinglePage(t *testing.T) {
 	doc := searchDoc(t)
 	res := SearchNodes(doc, []string{"p_settings"}, "save")
-	if res.Count != 1 || res.Hits[0].PageID != "p_settings" {
+	if res.Count != 2 {
 		t.Fatalf("hits = %+v", res.Hits)
+	}
+	for _, h := range res.Hits {
+		if h.PageID != "p_settings" {
+			t.Fatalf("a hit came from another page: %+v", h)
+		}
 	}
 	// 中文占位提示也能搜到。
 	res = SearchNodes(doc, []string{"p_main"}, "搜索")
@@ -105,7 +114,7 @@ func TestSearchNodesEdgeCases(t *testing.T) {
 	if res := SearchNodes(nil, nil, "x"); res.Count != 0 {
 		t.Fatalf("nil doc = %+v", res)
 	}
-	if res := SearchNodes(doc, nil, "SAVE"); res.Count != 2 {
+	if res := SearchNodes(doc, nil, "SAVE"); res.Count != 3 {
 		t.Fatalf("search is not case-insensitive: %+v", res.Hits)
 	}
 	if res := SearchNodes(doc, nil, "nope"); res.Count != 0 || len(res.Hits) != 0 {
@@ -127,7 +136,7 @@ func TestTreeWithQuerySearches(t *testing.T) {
 	if err := json.Unmarshal(raw, &res); err != nil {
 		t.Fatal(err)
 	}
-	if res.Count != 2 {
+	if res.Count != 3 {
 		t.Fatalf("hits = %+v", res.Hits)
 	}
 
@@ -138,7 +147,7 @@ func TestTreeWithQuerySearches(t *testing.T) {
 	if err := json.Unmarshal(raw, &res); err != nil {
 		t.Fatal(err)
 	}
-	if res.Count != 1 {
+	if res.Count != 2 {
 		t.Fatalf("page-scoped hits = %+v", res.Hits)
 	}
 
@@ -216,5 +225,35 @@ func TestSchemaCoversV05Additions(t *testing.T) {
 				t.Fatalf("font_size enum = %v", p.Enum)
 			}
 		}
+	}
+}
+
+// TestSearchNodeWithLabelAndItemsBothMatch 同一节点命中 label 与 items 时两条都要返回。
+func TestSearchNodeWithLabelAndItemsBothMatch(t *testing.T) {
+	doc := document.NewDocument("multi")
+	doc.Pages = []document.Page{{
+		ID: "p", Name: "p", Viewport: document.Viewport{W: 400, H: 300},
+		Root: &document.Node{ID: "n_root", Name: "root", Kind: document.KindContainer,
+			Rect: document.Rect{W: 400, H: 300},
+			Children: []*document.Node{{
+				ID: "n_sel", Name: "picker", Kind: document.KindSelect,
+				Rect: document.Rect{X: 0, Y: 0, W: 200, H: 32},
+				Props: &document.NodeProps{
+					Label: "模型 sensevoice",
+					Items: []string{"sensevoice-small", "whisper-large-v3"},
+				},
+			}}},
+	}}
+	res := SearchNodes(doc, nil, "sensevoice")
+	if res.Count != 2 {
+		t.Fatalf("hits = %+v", res.Hits)
+	}
+	fields := []string{res.Hits[0].Field, res.Hits[1].Field}
+	if fields[0] != "label" || fields[1] != "items" {
+		t.Fatalf("fields = %v, want both label and items", fields)
+	}
+	// 两条命中指向同一个节点。
+	if res.Hits[0].NodeID != res.Hits[1].NodeID {
+		t.Fatalf("hits point at different nodes: %+v", res.Hits)
 	}
 }

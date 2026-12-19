@@ -193,10 +193,9 @@ func applyAddNode(doc *document.Document, op Op) error {
 		return fmt.Errorf("unknown page %q", op.PageID)
 	}
 	node := op.Node.Clone()
-	if !node.Kind.Valid() {
-		return fmt.Errorf("invalid kind %q", node.Kind)
-	}
-	if err := validateOpProps(node.Kind, node.Props); err != nil {
+	// 整棵子树都要校验：children 里的非法 kind 或"该 kind 不支持的 props"
+	// 以前会被放过，等到 Validate/渲染时才暴露（或干脆静默失效）。
+	if err := validateNodeTree(node, "node"); err != nil {
 		return err
 	}
 	// 允许把定位参数单独挂上来（与写在 node 里等价，便于智能体分开表达）。
@@ -420,6 +419,27 @@ func applySetState(doc *document.Document, op Op) error {
 	}
 	if op.Activate {
 		*active = name
+	}
+	return nil
+}
+
+// validateNodeTree 递归校验一棵待插入的子树：kind 合法、props 属于该 kind。
+//
+// path 用于错误定位（"node.children[1]"），这样深层嵌套里写错时调用方不用猜。
+func validateNodeTree(n *document.Node, path string) error {
+	if n == nil {
+		return nil
+	}
+	if !n.Kind.Valid() {
+		return fmt.Errorf("%s: invalid kind %q", path, n.Kind)
+	}
+	if err := validateOpProps(n.Kind, n.Props); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	for i, c := range n.Children {
+		if err := validateNodeTree(c, fmt.Sprintf("%s.children[%d]", path, i)); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -45,13 +45,11 @@ func (c *Controller) UpdateSelectedGeometry(rect document.Rect) (command.Event, 
 	if err != nil {
 		return command.Event{}, err
 	}
-	// 与 ApplyResize 用同一套最小尺寸：数值输入也不能把部件抹成不可见的碎片。
-	if rect.W < MinNodeWidth {
-		rect.W = MinNodeWidth
-	}
-	if rect.H < MinNodeHeight {
-		rect.H = MinNodeHeight
-	}
+	// 这里**不**再静默夹紧到 MinNodeWidth/MinNodeHeight。
+	//
+	// 拖拽手柄时的最小尺寸是"交互尺寸"，属于画布；检查器里的数值输入是
+	// 显式赋值，小于画布下限时由 app.commitGeometry 给出内联报错，让人类自己
+	// 决定填多少——静默改写会让人以为"输 10 就得到 10"。
 	if rectEqual(node.Rect, rect) {
 		return command.Event{}, ErrNoChange
 	}
@@ -278,6 +276,22 @@ func PropTextValue(n *document.Node, field string) string {
 		return strconv.FormatBool(p.Disabled)
 	case propChecked:
 		return strconv.FormatBool(p.Checked)
+	case propFontSize:
+		return p.FontSize
+	case propFontWeight:
+		return p.FontWeight
+	case propColumnWidths:
+		// 逗号分隔的数字列表：与 items/columns 的输入风格一致。
+		parts := make([]string, 0, len(p.ColumnWidths))
+		for _, w := range p.ColumnWidths {
+			parts = append(parts, strconv.FormatFloat(w, 'f', -1, 64))
+		}
+		return strings.Join(parts, ", ")
+	case propSelectedRow:
+		if p.SelectedRow == nil {
+			return ""
+		}
+		return strconv.Itoa(*p.SelectedRow)
 	}
 	return ""
 }

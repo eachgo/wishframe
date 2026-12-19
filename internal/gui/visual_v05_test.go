@@ -152,3 +152,50 @@ func TestInspectorTableSelection(t *testing.T) {
 
 // intPtr 是测试用的小工具：构造 *int 字面量。
 func intPtr(v int) *int { return &v }
+
+// TestTextWeightTiersDistinct 三个字重档在画布上真的不同（medium 不再被压成 normal）。
+func TestTextWeightTiersDistinct(t *testing.T) {
+	ink := func(props *document.NodeProps) int {
+		r := document.Rect{X: 20, Y: 20, W: 240, H: 60}
+		page := &document.Page{ID: "p", Name: "p", Viewport: document.Viewport{W: 300, H: 120},
+			Root: &document.Node{ID: "n_root", Name: "root", Kind: document.KindContainer,
+				Rect: document.Rect{W: 300, H: 120},
+				Children: []*document.Node{{
+					ID: "n_t", Name: "t", Kind: document.KindText, Rect: r, Props: props,
+				}}}}
+		img, box := renderCanvas(t, RenderState{
+			Page: page, Viewport: IdentityTransform(),
+			ComputedRects: document.ComputePageLayout(page),
+		})
+		return inkIn(img, ui.Rect{X: box.X + 20, Y: box.Y + 20, W: 240, H: 60})
+	}
+	normal := ink(&document.NodeProps{Text: "Weight"})
+	medium := ink(&document.NodeProps{Text: "Weight", FontWeight: document.FontWeightMedium})
+	bold := ink(&document.NodeProps{Text: "Weight", FontWeight: document.FontWeightBold})
+	if !(normal < medium && medium < bold) {
+		t.Fatalf("weights are not distinct: normal=%d medium=%d bold=%d", normal, medium, bold)
+	}
+}
+
+// TestPlaceholderFollowsFontTier 占位符的文字跟随 font_size（不再写死 11px）。
+func TestPlaceholderFollowsFontTier(t *testing.T) {
+	ink := func(props *document.NodeProps) int {
+		r := document.Rect{X: 20, Y: 20, W: 260, H: 120}
+		page := &document.Page{ID: "p", Name: "p", Viewport: document.Viewport{W: 300, H: 200},
+			Root: &document.Node{ID: "n_root", Name: "root", Kind: document.KindContainer,
+				Rect: document.Rect{W: 300, H: 200},
+				Children: []*document.Node{{
+					ID: "n_ph", Name: "ph", Kind: document.KindPlaceholder, Rect: r, Props: props,
+				}}}}
+		img, box := renderCanvas(t, RenderState{
+			Page: page, Viewport: IdentityTransform(),
+			ComputedRects: document.ComputePageLayout(page),
+		})
+		return inkIn(img, ui.Rect{X: box.X + 20, Y: box.Y + 20, W: 260, H: 120})
+	}
+	base := ink(&document.NodeProps{Label: "Chart"})
+	large := ink(&document.NodeProps{Label: "Chart", FontSize: document.FontSizeXL})
+	if large <= base {
+		t.Fatalf("the placeholder label ignored font_size: %d vs %d ink pixels", large, base)
+	}
+}

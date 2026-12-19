@@ -404,7 +404,7 @@ func drawKind(p *ui.Painter, n *document.Node, r ui.Rect, zoom float32, override
 	case document.KindText:
 		paintText(p, firstNonEmpty(override, props.Text, props.Label, name), r,
 			float32(document.ResolvedFontSize(n.Kind, props)), zoom,
-			weightOf(document.FontWeightValue(props.FontWeight) >= 600), wireText, false, true)
+			textWeight(props), wireText, false, true)
 
 	case document.KindToolbar:
 		p.Fill(r, wireFill, 0)
@@ -927,6 +927,19 @@ func minf(a, b float32) float32 {
 //
 // 线框阶段不追求具体图形：图标统一画成带对角线的圆角方块（一眼是"图形占位"），
 // 具体图标名留在 props.Icon 里，进入视觉阶段后替换即可。
+// textWeight 是正文的字重：normal/缺省=Regular，medium=Medium(500)，bold=Bold(700)。
+//
+// 早先只看"是否 >= 600"，于是 medium 被压成 Regular——与 svg.go 的 500 不一致。
+func textWeight(props *document.NodeProps) s.Weight {
+	switch w := document.ResolvedFontWeight(props); {
+	case w >= 700:
+		return s.Bold
+	case w >= 500:
+		return s.Medium
+	}
+	return s.Regular
+}
+
 // buttonTextSize / buttonTextWeight 是按钮文案的字号与字重（可被 props 覆盖）。
 func buttonTextSize(props *document.NodeProps) float32 {
 	return float32(document.ResolvedFontSize(document.KindButton, props))
@@ -1158,7 +1171,10 @@ func drawPlaceholder(p *ui.Painter, props *document.NodeProps, r ui.Rect, zoom f
 	}
 
 	p.Fill(chip, wirePaper, 0)
-	paintText(p, label, chip, 11, zoom, s.Medium, wireText, true, false)
+	// 占位名跟随 font_size / font_weight（默认 12px、SemiBold 档），与 svg.go 对齐。
+	paintText(p, label, chip,
+		float32(document.ResolvedFontSize(document.KindPlaceholder, props)), zoom,
+		weightOf(document.ResolvedFontWeight(props) >= 600), wireText, true, false)
 	if props.Ref != "" {
 		refH := minf(16*zoom, r.H)
 		refChip := ui.Rect{X: r.X + 4, Y: r.Y + 2, W: maxf(0, r.W-8), H: refH}
