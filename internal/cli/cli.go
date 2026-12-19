@@ -292,7 +292,7 @@ var knownCommands = map[string]bool{
 
 func (a *app) run() error {
 	if !knownCommands[a.opts.cmd] {
-		return usagef("未知子命令 %q（可用：ping summary tree inspect diff patch save schema new mcp pack unpack）", a.opts.cmd)
+		return usagef("未知子命令 %q（可用：ping summary tree inspect diff patch save annotations check snapshot schema new mcp pack unpack）", a.opts.cmd)
 	}
 
 	// 子命令自己的 --help/-h 先处理：连 Bridge、查 --file 之前就该能看用法。
@@ -343,7 +343,7 @@ func (a *app) run() error {
 	case "mcp":
 		return a.runMCP(sess)
 	default:
-		return usagef("未知子命令 %q（可用：ping summary tree inspect diff patch save schema new mcp pack unpack）", a.opts.cmd)
+		return usagef("未知子命令 %q（可用：ping summary tree inspect diff patch save annotations check snapshot schema new mcp pack unpack）", a.opts.cmd)
 	}
 }
 

@@ -130,6 +130,8 @@ type Controller struct {
 	preview map[string]previewState
 
 	// agentPaused 是 Bridge 写入开关（C-204）；agentLog 是最近的智能体变更（C-207）。
+	// agentMu 让"检查暂停 + 提交事务"成为一个原子动作（见 WithAgentWrite）。
+	agentMu     sync.Mutex
 	agentPaused bool
 	agentLog    []AgentChange
 
@@ -652,10 +654,12 @@ func (c *Controller) ClearHighlighted() { c.SetHighlighted(nil) }
 func (c *Controller) apply(tx command.Transaction) (command.Event, error) {
 	// 总线在返回前同步派发事件，onBusEvent 已经把脏标记、选区与高亮更新好了。
 	//
-	// 刻意不在持锁状态下调用 Apply：派发回调会回到本控制器取锁，
-	// 长时间持读锁会把 Open / Reset 卡住，反而更容易出问题。
-	// 代价是 Open/Reset 与编辑并发时，这次事务可能落在被替换掉的旧总线上，
-	// 属于可接受的取舍（此时用户正在换文档）。
+	// 持 replaceMu 到提交完成：Open / Reset 换总线是多步操作（解绑、换指针、
+	// 重绑），事务若在换到一半时提交到**旧**总线，调用方会拿到"成功"，而新
+	// 文档里根本没有这次修改（B-02）。replaceMu 只在这一层与 replaceDocument
+	// 之间竞争，onBusEvent 不碰它，因此不会自锁。
+	c.replaceMu.Lock()
+	defer c.replaceMu.Unlock()
 	return c.currentBus().Apply(tx)
 }
 

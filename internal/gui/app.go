@@ -843,7 +843,7 @@ func (a *App) toolbar() {
 				OnChange(a.switchPage)
 
 			// 页面级动态状态：没有自定义状态时不再挂一个永远禁用的下拉
-			// （C-301），换成一个能点的"＋ 页面状态"入口；宽度固定为 118，
+			// （C-301），换成一个能点的"＋ 页面状态"入口；宽度固定为 pageStateWidth，
 			// 两种形态占位一致，切页时右侧控件不会横向跳动（C-105）。
 			ui.Text("状态").Style(descHint)
 			ui.Show(func() bool {

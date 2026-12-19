@@ -3,6 +3,7 @@ package document
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -96,6 +97,10 @@ func (d *Document) Validate() error {
 			return fmt.Errorf("document: duplicate page name %q", page.Name)
 		}
 		pageNames[page.Name] = struct{}{}
+		if !finite(page.Viewport.W) || !finite(page.Viewport.H) {
+			return fmt.Errorf("document: page %q has a non-finite viewport %gx%g",
+				page.ID, page.Viewport.W, page.Viewport.H)
+		}
 		if page.Viewport.W <= 0 || page.Viewport.H <= 0 {
 			return fmt.Errorf("document: page %q has non-positive viewport %gx%g", page.ID, page.Viewport.W, page.Viewport.H)
 		}
@@ -159,6 +164,12 @@ func validateAnnotationTarget(a *Annotation, nodePage map[string]string, pageIDs
 
 // validateNodeLayout 校验排布参数：模式、枚举、非负的 gap/padding。
 func validateNodeLayout(n *Node) error {
+	if l := n.Layout; l != nil {
+		if !finite(l.Gap) || !finite(l.Padding) {
+			return fmt.Errorf("document: node %q has a non-finite layout gap/padding %g/%g",
+				n.ID, l.Gap, l.Padding)
+		}
+	}
 	l := n.Layout
 	if l == nil {
 		return nil
@@ -207,6 +218,19 @@ func validateNodeProps(n *Node) error {
 
 // validateNodePlacement 校验 PlacementSpec 的枚举与非法负值。
 func validateNodePlacement(n *Node) error {
+	if p := n.Placement; p != nil {
+		values := []float64{p.Weight, p.MinW, p.MinH, p.MaxW, p.MaxH, p.OffsetX, p.OffsetY}
+		for _, ref := range []*float64{p.WPct, p.HPct, p.XPct, p.YPct} {
+			if ref != nil {
+				values = append(values, *ref)
+			}
+		}
+		for _, v := range values {
+			if !finite(v) {
+				return fmt.Errorf("document: node %q has a non-finite placement value", n.ID)
+			}
+		}
+	}
 	pl := n.Placement
 	if pl == nil {
 		return nil
@@ -252,8 +276,14 @@ func validateNodePlacement(n *Node) error {
 func validateTree(root *Node, pageID string, nodePage map[string]string) error {
 	names := make(map[string]struct{})
 	path := make(map[*Node]struct{})
-	var walk func(n *Node) error
-	walk = func(n *Node) error {
+	var walk func(n *Node, depth int) error
+	walk = func(n *Node, depth int) error {
+		// 深度上限：合法原型不会嵌套这么深，而深层树会让布局求解与渲染
+		// 递归到爆栈（外部来的 .wfp 尤其不能信）。
+		if depth > MaxNodeDepth {
+			return fmt.Errorf("document: page %q nests deeper than %d levels (at node %q)",
+				pageID, MaxNodeDepth, n.Name)
+		}
 		if n == nil {
 			return fmt.Errorf("document: page %q contains nil node", pageID)
 		}
@@ -282,6 +312,11 @@ func validateTree(root *Node, pageID string, nodePage map[string]string) error {
 		if !n.Kind.Valid() {
 			return fmt.Errorf("document: node %q has invalid kind %q", n.ID, n.Kind)
 		}
+		// NaN / Inf 会污染整棵布局求解的结果（比较永远为假、坐标变 NaN），
+		// 而且它们的 JSON 表示不是合法 JSON——必须在入口挡住。
+		if !finiteRect(n.Rect) {
+			return fmt.Errorf("document: node %q has a non-finite rect %+v", n.ID, n.Rect)
+		}
 		if n.Rect.W < 0 || n.Rect.H < 0 {
 			return fmt.Errorf("document: node %q has negative size %gx%g", n.ID, n.Rect.W, n.Rect.H)
 		}
@@ -295,13 +330,26 @@ func validateTree(root *Node, pageID string, nodePage map[string]string) error {
 			return err
 		}
 		for _, c := range n.Children {
-			if err := walk(c); err != nil {
+			if err := walk(c, depth+1); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-	return walk(root)
+	return walk(root, 1)
+}
+
+// MaxNodeDepth 是允许的最大嵌套层数（页面根本身算第 1 层）。
+const MaxNodeDepth = 64
+
+// finite 报告浮点数是否既不是 NaN 也不是无穷大。
+func finite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+// finiteRect 报告矩形的四个分量都是有限值。
+func finiteRect(r Rect) bool {
+	return finite(r.X) && finite(r.Y) && finite(r.W) && finite(r.H)
 }
 
 // FindPage 按页面 ID 或语义名查找页面。

@@ -7,6 +7,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/eachgo/wishframe/internal/bridge"
 	"github.com/eachgo/wishframe/internal/command"
 	"github.com/eachgo/wishframe/internal/document"
 )
@@ -70,20 +71,41 @@ func (c *Controller) recordAgentChange(ev command.Event, doc *document.Document)
 
 // AgentPaused 报告当前是否暂停接收智能体的写入。
 func (c *Controller) AgentPaused() bool {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
+	c.agentMu.Lock()
+	defer c.agentMu.Unlock()
 	return c.agentPaused
 }
+
+// WithAgentWrite 在"未暂停"时执行 fn，与 SetAgentPaused 互斥。
+//
+// 早先的做法是先 AgentPaused() 再 Bus.Apply()：人类在这两步之间点下暂停，
+// 这次写入照样会落地（TOCTOU）。现在两件事在同一把锁里，暂停会等正在提交的
+// 事务结束，之后的写入才被拒。
+func (c *Controller) WithAgentWrite(fn func() error) error {
+	if fn == nil {
+		return nil
+	}
+	c.agentMu.Lock()
+	defer c.agentMu.Unlock()
+	if c.agentPaused {
+		return bridge.ErrAgentPaused
+	}
+	return fn()
+}
+
+var _ bridge.AgentWriteGate = (*Controller)(nil)
 
 // SetAgentPaused 暂停/恢复 Bridge 接收智能体的写事务。
 //
 // 暂停只挡住**写入**（tx.apply / save）：读取接口照常，人类可以一边看
 // 智能体的分析一边决定放不放它继续改。状态栏与连接面板都会显示当前状态。
 func (c *Controller) SetAgentPaused(paused bool) {
-	c.mu.Lock()
+	// 先拿 agentMu：若有一笔智能体写入正在提交，等它结束后再翻开关，
+	// 这样"暂停"生效之后的写入一定不会溜过去。
+	c.agentMu.Lock()
 	changed := c.agentPaused != paused
 	c.agentPaused = paused
-	c.mu.Unlock()
+	c.agentMu.Unlock()
 	if changed {
 		c.notify()
 	}

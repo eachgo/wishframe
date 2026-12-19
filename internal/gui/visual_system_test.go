@@ -67,9 +67,12 @@ func TestGuardSpacingGrid(t *testing.T) {
 		}
 	}
 
-	// 面板与控件样式里不再出现 3/6/9 的裸数字。
-	bad := regexp.MustCompile(`s\.(Padding|Gap)\(\s*(3|6|9)\b`)
-	for _, name := range []string{"app.go", "inspector.go", "outline.go", "canvas_view.go"} {
+	// 面板与控件样式里不再出现"非 4px 倍数"的裸数字（1/2/3/5/6/9…）。
+	bad := regexp.MustCompile(`s\.(Padding|Gap)\(\s*(1|2|3|5|6|7|9|10|11|13|14)\b`)
+	for _, name := range []string{
+		"app.go", "inspector.go", "outline.go", "canvas_view.go",
+		"pagebar.go", "checkpanel.go",
+	} {
 		src, err := os.ReadFile(filepath.Clean(name))
 		if err != nil {
 			t.Fatal(err)

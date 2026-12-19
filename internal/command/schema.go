@@ -89,14 +89,16 @@ func OpShapes() []OpShape {
 			Fields: []FieldShape{
 				{Name: "page_id", Type: "string"},
 				{Name: "node_id", Type: "string", Desc: "省略时作用于页面级状态"},
-				{Name: "state", Type: "object", Desc: "{name, text, visible[]}"},
+				{Name: "state", Type: "object", Desc: "{name, text, visible[], hidden[]}：" +
+					"visible 是可见白名单、hidden 是隐藏黑名单（两者互斥），" +
+					"都填直接子节点的 id；都留空表示全部按默认显示"},
 				{Name: "activate", Type: "bool"},
 				{Name: "remove", Type: "bool"},
 			},
 		},
 		{
 			Type: OpAddAnnotation,
-			Desc: "新增一条批注（作者由服务端决定：智能体一律记为 agent）",
+			Desc: "新增一条批注。author 省略时由服务端记为 agent（写了 human 也会被改写成 agent）",
 			Fields: []FieldShape{
 				{Name: "annotation", Type: "object", Desc: "{target, kind, body, status}"},
 			},

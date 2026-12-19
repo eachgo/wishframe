@@ -30,7 +30,6 @@ computed_rect（与声明不同时）/layout.mode/spatial_hint（派生方位）
   --kind K    只保留该类型的节点（祖先仍保留，便于定位）
   --query Q   按文字搜索（name / label / text / placeholder / items 的子串）：
               输出命中列表（页、节点、路径、命中的字段），省略 --page 时搜全文档
-  --kind k    只保留该 kind 的节点（其祖先仍保留，便于看出位置）
 `,
 	"inspect": `wf inspect — 单个部件详情
 
@@ -111,7 +110,7 @@ layout 语义、批注分类、placement 字段、全部事务原语与字段形
 
 用法: wf check [--page <id|name>] [--all] [--pages a,b] [--strict]
 
-输出五类诊断（每条带 node_id、severity、说明）：
+输出七类诊断（每条带 node_id、severity、说明）：
   overlaps           同级兄弟重叠（排除 overlay/百分比锚点定位的浮动节点）
   out_of_parent      子节点超出父容器
   out_of_viewport    节点超出页面视口

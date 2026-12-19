@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/eachgo/wishframe/internal/command"
@@ -25,6 +27,15 @@ type Backend interface {
 	Save(path string) error
 }
 
+// AgentWriteGate 是可选能力：把"检查暂停 + 提交事务"做成一个原子动作。
+//
+// 只查 AgentPaused() 再提交有 TOCTOU：人类恰好在两步之间点下暂停，这次写入
+// 仍然落地。实现方应当与暂停开关共用一把锁，让暂停等在这笔提交之后。
+type AgentWriteGate interface {
+	// WithAgentWrite 在未暂停时执行 fn；暂停时返回 ErrAgentPaused。
+	WithAgentWrite(fn func() error) error
+}
+
 // AgentGate 是可选能力：后端可以声明"人类暂时不接受智能体写入"。
 //
 // 只有 GUI 后端实现它（人在界面上点暂停）；CLI 无头模式没人守着，也就不需要。
@@ -33,8 +44,12 @@ type AgentGate interface {
 	AgentPaused() bool
 }
 
-// ErrAgentPaused 是暂停期间拒绝写入的错误文案（GUI 与 CLI 共用同一句）。
-const ErrAgentPaused = "人类已在 Wishframe 中暂停接收智能体改动（读取接口仍然可用）"
+// ErrAgentPausedMsg 是暂停期间拒绝写入的错误文案（GUI 与 CLI 共用同一句）。
+const ErrAgentPausedMsg = "人类已在 Wishframe 中暂停接收智能体改动（读取接口仍然可用）"
+
+// ErrAgentPaused 是同一句话的 error 形式：供 AgentWriteGate 的实现返回、
+// 调用方用 errors.Is 判断（暂停不是"提交失败"，不该走回滚错误码）。
+var ErrAgentPaused = errors.New(ErrAgentPausedMsg)
 
 // Handler 把 JSON-RPC 请求分发到 document / command 的原语上。
 // 它不持有可变状态，可以安全地被多个 HTTP 处理协程并发调用。
@@ -237,20 +252,40 @@ func (h *Handler) apply(raw json.RawMessage) (any, *RPCError) {
 		return nil, invalidParams("tx.apply requires at least one op")
 	}
 	// 人类按下"暂停接收"时，写入直接拒绝并说明原因；读取接口不受影响。
-	if g, ok := h.backend.(AgentGate); ok && g.AgentPaused() {
-		return nil, newError(CodeUnavailable, nil, ErrAgentPaused)
+	var result command.Event
+	submit := func() error {
+		// 作者强制为 agent：智能体的每一次批量修改在人类撤销栈里都是可识别的原子条目。
+		ops := defaultOpPage(h.backend.Bus().Document(), p.Ops)
+		ev, applyErr := h.backend.Bus().Apply(command.Transaction{
+			Author:  document.AuthorAgent,
+			Summary: p.Summary,
+			Ops:     ops,
+		})
+		if applyErr != nil {
+			return applyErr
+		}
+		result = ev
+		return nil
 	}
-	// 作者强制为 agent：智能体的每一次批量修改在人类撤销栈里都是可识别的原子条目。
-	ops := defaultOpPage(h.backend.Bus().Document(), p.Ops)
-	ev, err := h.backend.Bus().Apply(command.Transaction{
-		Author:  document.AuthorAgent,
-		Summary: p.Summary,
-		Ops:     ops,
-	})
+
+	var err error
+	if gate, ok := h.backend.(AgentWriteGate); ok {
+		// 原子门控：检查暂停与提交在同一把锁里，暂停不会再被"卡在中间"。
+		if gateErr := gate.WithAgentWrite(submit); gateErr != nil {
+			if errors.Is(gateErr, ErrAgentPaused) {
+				return nil, newError(CodeUnavailable, nil, ErrAgentPausedMsg)
+			}
+			err = gateErr
+		}
+	} else if g, ok := h.backend.(AgentGate); ok && g.AgentPaused() {
+		return nil, newError(CodeUnavailable, nil, ErrAgentPausedMsg)
+	} else {
+		err = submit()
+	}
 	if err != nil {
 		return nil, applyError(err)
 	}
-	return ev, nil
+	return result, nil
 }
 
 func (h *Handler) save(raw json.RawMessage) (any, *RPCError) {
@@ -259,8 +294,18 @@ func (h *Handler) save(raw json.RawMessage) (any, *RPCError) {
 		return nil, err
 	}
 	path := strings.TrimSpace(p.Path)
+	cur := h.backend.FilePath()
+	// Live 模式下只有 GUI 是"写盘的主人"：请求指定另一个路径等于让智能体
+	// 用人类的进程写任意文件（而且发现文件里的 FilePath 会与磁盘脱节）。
+	// 无头模式（backend.FilePath 由 --file 给定、Save 直接写它）没有 GUI 可
+	// 代劳，因此保留显式路径——那本来就是调用方自己的文件。
+	if path != "" && cur != "" && !samePath(path, cur) && h.liveMode() {
+		return nil, invalidParams("doc.save cannot write another path in Live mode: "+
+			"the GUI owns %q; calling doc.save with no path saves there, "+
+			"and \"save as\" must be started from the desktop app", cur)
+	}
 	if path == "" {
-		path = h.backend.FilePath()
+		path = cur
 	}
 	if path == "" {
 		return nil, unavailable("no file path: pass \"path\" or save the document in the GUI first")
@@ -560,6 +605,44 @@ func resolvePage(doc *document.Document, want string) (*document.Page, *RPCError
 		return nil, notFound("unknown page %q", want)
 	}
 	return page, nil
+}
+
+// liveMode 报告后端是否有"桌面前端"在替我们决定保存位置。
+//
+// 判定方式很直接：后端声明了 LiveSaver 接口就说明它是 GUI（参见
+// gui.BridgeBackend）。无头 CLI 后端是纯 Go 的，不实现它。
+func (h *Handler) liveMode() bool {
+	_, ok := h.backend.(LiveSaver)
+	return ok
+}
+
+// LiveSaver 标记"后端有桌面前端，保存位置由它决定"。
+//
+// 实现了这个接口的后端，doc.save 只允许写回当前已打开的文件；换路径属于
+// GUI 的动作（另存为），不能由远程请求触发。
+type LiveSaver interface {
+	// OwnsSavePath 恒为真，仅用于标记身份（方法存在即表示 Live）。
+	OwnsSavePath() bool
+}
+
+// samePath 判断两个路径是否指向同一个文件（尽力而为）。
+//
+// 只做"能确定相同"的比较：绝对化 + Clean + 大小写（Windows 不敏感）。
+// 不做 EvalSymlinks——那会碰到磁盘，而且失败时反而该保守地认为"不同"。
+func samePath(a, b string) bool {
+	if a == b {
+		return true
+	}
+	aa, errA := filepath.Abs(a)
+	bb, errB := filepath.Abs(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	aa, bb = filepath.Clean(aa), filepath.Clean(bb)
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		return strings.EqualFold(aa, bb)
+	}
+	return aa == bb
 }
 
 // applyError 把命令总线的错误翻译成协议错误码：语义错误是"整批回滚"，

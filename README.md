@@ -236,9 +236,12 @@ wf --file scratch/app.wfp --headless snapshot --out preview.svg         # 5 出�
 ### 连接与安全
 
 - Bridge 只监听 `127.0.0.1` 的**随机空闲端口**，每次启动生成新的 32 字节随机 token；
+  `/rpc` 还校验 `Host` 必须是该回环地址、并拒绝带 `Origin` 的请求（防 DNS 重绑定）；
 - 发现文件 `.wf-bridge.json`（`0600`，已在 `.gitignore` 中排除）记录 `{pid, addr, token, file_path, started_at}`；
 - 每个请求必须带 `X-Wishframe-Token`，不匹配直接 `401`；
-- GUI 正常退出会删掉发现文件；被强杀留下的残骸由 `wf` 探活失败时自动清理；
+- GUI 正常退出会删掉发现文件（只删 token 属于本实例的那份，多窗口不会互删）；
+  被强杀留下的残骸由 `wf` 探活失败时自动清理；
+- Live 模式下 `doc.save` 只能写回 GUI 当前打开的文件；换路径请用桌面端的"另存为"；
 - `--no-bridge` 可以完全关掉上述能力（纯离线画图）。
 
 ### 一次完整的人机来回

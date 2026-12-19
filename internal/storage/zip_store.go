@@ -44,6 +44,9 @@ var zipEntryTime = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 // ErrUnsafeArchiveEntry 表示归档里出现了会逃出目标目录的条目名。
 var ErrUnsafeArchiveEntry = errors.New("storage: unsafe entry name in archive")
 
+// ErrArchiveTooLarge 表示解压后的总字节数（或单个条目）超过上限。
+var ErrArchiveTooLarge = errors.New("storage: archive is too large to unpack")
+
 // ZipManifest 是 manifest.json 的结构。显式字段而非 map，保证人机双方
 // 对清单的理解一致，也让缺字段能在读盘时立刻发现。
 type ZipManifest struct {
@@ -107,9 +110,17 @@ func (s *ZipStore) Load(path string) (*document.Document, error) {
 	defer func() { _ = r.Close() }()
 
 	entries := make(map[string]*zip.File, len(r.File))
+	var declared uint64
 	for _, f := range r.File {
 		if err := checkArchiveName(f.Name); err != nil {
 			return nil, fmt.Errorf("storage: %s: %w", path, err)
+		}
+		// 先把"声明的解压体积"加总：一个几千条目的包在开始解压之前就该被拒，
+		// 而不是等到内存已经吃掉一半。
+		declared += f.UncompressedSize64
+		if declared > maxTotalBytes {
+			return nil, fmt.Errorf("storage: archive %s expands to more than %d MiB: %w",
+				path, maxTotalBytes>>20, ErrArchiveTooLarge)
 		}
 		entries[f.Name] = f
 	}
@@ -127,6 +138,9 @@ func (s *ZipStore) Load(path string) (*document.Document, error) {
 		return nil, decodeError(ZipManifestName+" of "+path, err, manifestData)
 	}
 
+	// 运行时的累计读数：zip 头里的 UncompressedSize64 是可以撒谎的，真正
+	// 解出来的字节才能作数。
+	read := int64(len(manifestData))
 	doc := &document.Document{
 		SchemaVersion: manifest.SchemaVersion,
 		Revision:      manifest.Revision,
@@ -144,6 +158,10 @@ func (s *ZipStore) Load(path string) (*document.Document, error) {
 		if err != nil {
 			return nil, fmt.Errorf("storage: %s: %w", name, err)
 		}
+		if read += int64(len(data)); read > maxTotalBytes {
+			return nil, fmt.Errorf("storage: archive %s expands to more than %d MiB: %w",
+				path, maxTotalBytes>>20, ErrArchiveTooLarge)
+		}
 		var page document.Page
 		if err := json.Unmarshal(data, &page); err != nil {
 			return nil, decodeError(name+" of "+path, err, data)
@@ -155,6 +173,10 @@ func (s *ZipStore) Load(path string) (*document.Document, error) {
 		data, err := readArchiveEntry(f)
 		if err != nil {
 			return nil, fmt.Errorf("storage: %s: %w", ZipAnnotationsName, err)
+		}
+		if read += int64(len(data)); read > maxTotalBytes {
+			return nil, fmt.Errorf("storage: archive %s expands to more than %d MiB: %w",
+				path, maxTotalBytes>>20, ErrArchiveTooLarge)
 		}
 		var anns annotationsFile
 		if err := json.Unmarshal(data, &anns); err != nil {
@@ -271,16 +293,37 @@ func writeArchiveJSON(zw *zip.Writer, name string, v any) error {
 	return nil
 }
 
+// 归档解压上限：单条目与整包各一条线。
+//
+// 单条目防"一个超大 JSON 把堆吃光"，整包防"几千个 64 MiB 条目"——后者的
+// 每一条都合法，加起来却不是。两者都只在解压时生效（写盘不管）。
+const (
+	maxEntryBytes = 64 << 20  // 64 MiB
+	maxTotalBytes = 128 << 20 // 128 MiB
+)
+
 func readArchiveEntry(f *zip.File) ([]byte, error) {
+	data, err := readEntryLimited(f, maxEntryBytes)
+	if err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+// readEntryLimited 读一个条目，最多 limit 字节（超出即报错，而不是截断）。
+func readEntryLimited(f *zip.File, limit int64) ([]byte, error) {
 	rc, err := f.Open()
 	if err != nil {
 		return nil, fmt.Errorf("read: %w", err)
 	}
 	defer func() { _ = rc.Close() }()
 	var buf bytes.Buffer
-	// 单条目上限 64 MiB：归档来自外部，不跟它比内存。
-	if _, err := io.Copy(&buf, io.LimitReader(rc, 64<<20)); err != nil {
+	// 归档来自外部，不跟它比内存：多读 1 字节即可判定"超限"。
+	if _, err := io.Copy(&buf, io.LimitReader(rc, limit+1)); err != nil {
 		return nil, fmt.Errorf("read: %w", err)
+	}
+	if int64(buf.Len()) > limit {
+		return nil, fmt.Errorf("entry %s exceeds the %d MiB limit", f.Name, limit>>20)
 	}
 	return buf.Bytes(), nil
 }

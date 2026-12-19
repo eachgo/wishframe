@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -187,10 +188,16 @@ func (s *Server) Close() error {
 		}
 		s.discMu.RLock()
 		path := s.discPath
+		token := s.disc.Token
 		s.discMu.RUnlock()
+		// 只删属于本实例的发现文件：两个窗口共用一个目录时，后启动的那个
+		// 会覆盖 .wf-bridge.json；先退出的窗口若无条件删除，就把活着的那份
+		// 发现文件删掉了（与 RelocateDiscovery 的归属校验保持一致）。
 		if path != "" {
-			if rmErr := RemoveDiscovery(path); rmErr != nil && err == nil {
-				err = rmErr
+			if cur, readErr := ReadDiscovery(path); readErr == nil && cur.Token == token {
+				if rmErr := RemoveDiscovery(path); rmErr != nil && err == nil {
+					err = rmErr
+				}
 			}
 		}
 	})
@@ -216,6 +223,15 @@ func (s *Server) serveRPC(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "bridge: use POST "+PathRPC, http.StatusMethodNotAllowed)
+		return
+	}
+	// 防 DNS 重绑定：浏览器把某个域名解析到 127.0.0.1 后，页面就能用
+	// fetch 打到本机端口（同源策略只在 host 不同时生效，而攻击者的域名
+	// 就是"自己的源"）。两道闸：Host 必须是我们的回环地址，且请求不得
+	// 携带 Origin（本工具没有浏览器前端，任何 Origin 都是可疑的）。
+	if reason := s.sameOrigin(r); reason != "" {
+		s.requests.Add(1)
+		http.Error(w, "bridge: "+reason, http.StatusForbidden)
 		return
 	}
 	if !s.authorized(r) {
@@ -246,6 +262,24 @@ func (s *Server) serveRPC(w http.ResponseWriter, r *http.Request) {
 
 	s.noteActivity()
 	writeJSON(w, http.StatusOK, s.handler.Handle(req))
+}
+
+// sameOrigin 校验请求来自本机客户端，返回空串表示放行。
+//
+// 判据刻意写死而不是"配置"：
+//   - Host 必须等于监听地址（127.0.0.1:<port>）：重绑定攻击的请求会带
+//     攻击者域名做 Host；
+//   - Origin 必须为空：命令行 / MCP 客户端（curl、wf、node）从不发 Origin，
+//     而浏览器发的任何请求都带。
+func (s *Server) sameOrigin(r *http.Request) string {
+	want := s.Discovery().Addr
+	if want != "" && !strings.EqualFold(r.Host, want) {
+		return "host " + r.Host + " is not the loopback listener " + want
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		return "requests with an Origin header are refused (this bridge serves local clients only)"
+	}
+	return ""
 }
 
 func (s *Server) authorized(r *http.Request) bool {

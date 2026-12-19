@@ -64,6 +64,43 @@ func NewBus(doc *document.Document) *Bus {
 	}
 }
 
+// 历史窗口上限。
+//
+// 每格都是一份完整文档快照，长会话里不加限制就是内存泄漏。超过上限后淘汰
+// 最旧的一份，并把 baseRev 前移——DiffSince 因此会把"太旧"的请求报成
+// "older than the oldest retained revision"，调用方本来就该回退到全量读取。
+const (
+	// HistoryLimit 是保留的修订快照数（含当前）。
+	HistoryLimit = 200
+	// StackLimit 是撤销 / 重做栈各自的深度上限。
+	StackLimit = 200
+)
+
+// trimLocked 把历史与撤销栈裁剪到上限内（调用方已持写锁）。
+func (b *Bus) trimLocked() {
+	// history[i] 的 revision 恒为 baseRev+i，因此只能从头部删、并同步前移
+	// baseRev，否则 DiffSince 的下标会整体错位。
+	for len(b.history) > HistoryLimit {
+		b.history = b.history[1:]
+		b.baseRev++
+	}
+	if len(b.undo) > StackLimit {
+		b.undo = b.undo[len(b.undo)-StackLimit:]
+	}
+	if len(b.redo) > StackLimit {
+		b.redo = b.redo[len(b.redo)-StackLimit:]
+	}
+}
+
+// RetainedRange 返回"仍能做增量 diff 的修订区间"（含首尾）。
+//
+// 供 Bridge / CLI 判断要不要提示调用方回退到全量读取。
+func (b *Bus) RetainedRange() (oldest, current int64) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.baseRev, b.doc.Revision
+}
+
 // Document 返回当前文档的安全副本。
 func (b *Bus) Document() *document.Document {
 	b.mu.RLock()
@@ -117,6 +154,7 @@ func (b *Bus) Apply(tx Transaction) (Event, error) {
 	b.redo = nil
 	b.summary = tx.Summary
 	b.history = append(b.history, work)
+	b.trimLocked()
 
 	ev := Event{
 		Revision:       work.Revision,
@@ -153,6 +191,7 @@ func (b *Bus) Undo() (Event, error) {
 	b.doc = next
 	b.summary = entry.summary
 	b.history = append(b.history, next)
+	b.trimLocked()
 
 	ev := Event{
 		Revision:       next.Revision,
@@ -187,6 +226,7 @@ func (b *Bus) Redo() (Event, error) {
 	b.doc = next
 	b.summary = entry.summary
 	b.history = append(b.history, next)
+	b.trimLocked()
 
 	ev := Event{
 		Revision:       next.Revision,

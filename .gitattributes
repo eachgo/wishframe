@@ -18,6 +18,7 @@ Makefile    text eol=lf
 # 前缀更长的规则优先，因此 *.wishframe.json 会命中第一条。
 *.wishframe.json  text eol=lf
 *.wishframe       binary
+*.wfp             binary
 
 # 位图与归档
 *.png  binary
@@ -32,4 +33,5 @@ Makefile    text eol=lf
 
 # 语言统计（GitHub 语言栏）
 *.wishframe linguist-vendored=false
+*.wfp       linguist-vendored=false
 doc/**/*.md linguist-documentation

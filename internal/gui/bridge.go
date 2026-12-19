@@ -17,11 +17,19 @@ type BridgeBackend struct {
 
 var _ bridge.Backend = BridgeBackend{}
 
+// OwnsSavePath 标记"保存位置由桌面端决定"：实现了它，Bridge 就会拒绝
+// 写往别的路径的 doc.save（换路径只能在 GUI 里"另存为"）。
+func (b BridgeBackend) OwnsSavePath() bool { return true }
+
+var _ bridge.LiveSaver = BridgeBackend{}
+
 // FilePath 返回当前文档的落地路径，未保存时为空。
 func (b BridgeBackend) FilePath() string { return b.Controller.Path() }
 
 // Save 把当前文档写到 path；path 为空时写回当前文件。
-// 成功后 GUI 的当前路径与脏标记都会跟着更新（由 WriteTo 统一处理）。
+//
+// 换路径的请求在 Handler 层就被拒了（LiveSaver），所以这里只会收到空路径
+// 或与当前路径相同的值；函数仍保留 SaveAs 分支，供内部调用与无头后端复用。
 func (b BridgeBackend) Save(path string) error {
 	if path == "" {
 		return b.Controller.Save()

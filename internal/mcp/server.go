@@ -1,5 +1,5 @@
 // Package mcp 实现愿型（Wishframe）的 MCP（Model Context Protocol）服务器：
-// 一个只走 stdin/stdout 的 JSON-RPC 2.0 端点，把 Bridge 的七个原语包装成
+// 一个只走 stdin/stdout 的 JSON-RPC 2.0 端点，把 Bridge 的能力包装成
 // 强类型工具，供 Claude Desktop、Cursor 等 MCP 客户端直接调用。
 //
 // 硬性约束：

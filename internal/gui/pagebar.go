@@ -34,7 +34,7 @@ func (a *App) pageBar(snap *WorkspaceSnapshot, renaming string) {
 				}
 				// 页面行组成一个 Tab 站点，组内上下键漫游。
 				ui.Column().
-					Style(s.Of(s.Direction(s.Vertical), s.Gap(2), s.Width(s.Fill))).
+					Style(s.Of(s.Direction(s.Vertical), s.Gap(gapTight), s.Width(s.Fill))).
 					Role(ui.RoleListBox).
 					Label("页面列表").
 					FocusGroup(ui.Vertical).
@@ -236,7 +236,7 @@ func (a *App) commitPageRename(pageID string) {
 // pageStateButton 是"没有自定义状态"时替代下拉框的入口：一个能点的按钮，
 // 而不是一个永远禁用的控件。
 func (a *App) pageStateButton() {
-	// 宽度写死成和下拉框一样（118），两种形态占位一致（C-105）。
+	// 宽度写死成和下拉框一样（pageStateWidth = 140），两种形态占位一致（C-105）。
 	ui.Button("＋ 页面状态").
 		Style(s.Of(compactButtonSty, s.Width(s.Fill), s.MinWidth(0), s.Overflow(s.Clip))).
 		Tooltip("为当前页新建一个动态状态（之后可在下拉框里切换预览）").

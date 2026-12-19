@@ -15,7 +15,7 @@ import (
 //	浅色  TextMuted #5B5B66（6.1:1）  Border #8A8A93（3.2:1）
 //	深色  TextMuted #B4B4C0（7.0:1）  Border #75758A（3.2:1）
 //
-// 具体比值由 theme_test.go 直接计算锁定。
+// 具体比值由 a11y_test.go 的 TestGuardThemeContrast 直接计算锁定。
 
 // 字号阶梯（V-201 / V-202 / P-204）。
 //

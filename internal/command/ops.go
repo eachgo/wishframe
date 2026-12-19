@@ -51,8 +51,9 @@ func (t OpType) Valid() bool {
 	return false
 }
 
-// Op 是一条写入原语。字段按原语分组，未使用的字段留空，因此一个 JSON 对象
-// 就能表达全部原语，同时每个原语仍然逐字段做强类型校验。
+// Op 是一条写入原语（共 17 种，见 AllOpTypes）。字段按原语分组，未使用的
+// 字段留空，因此一个 JSON 对象就能表达全部原语，同时每个原语仍然逐字段做强
+// 类型校验。
 type Op struct {
 	Type OpType `json:"type"`
 

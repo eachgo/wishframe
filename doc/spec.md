@@ -312,6 +312,19 @@ annotations.json      {annotations[]}
 
 - **联机模式（Live Bridge）**：`mygo` GUI 启动时自动在本地监听回环端口（`127.0.0.1` 或 Unix Socket / Windows Named Pipe），并在工作目录或用户运行时目录写入连接发现信息，智能体可实时读取并驱动当前打开的画布。
 - **无头模式（Headless CLI）**：当 GUI 未启动时，CLI 可直接对磁盘上的原型文件执行 `tree`、`inspect`、`patch` 等操作，适合纯终端自动化工作流。
+- **安全边界**（Live 模式）：
+  - 只监听回环地址，每次启动生成新 token，`X-Wishframe-Token` 常量时间比较；
+  - `/rpc` 校验 `Host` 必须等于监听地址、且**拒绝任何带 `Origin` 的请求**（403）——
+    浏览器把域名解析到 127.0.0.1 的 DNS 重绑定攻击因此打不进来；
+  - `doc.save` 只允许写回 GUI 当前打开的文件：请求里指定别的路径直接拒绝
+    （换路径属于桌面端的"另存为"，不能由远程请求触发，否则既等于任意路径写盘，
+    也会让发现文件里的 `FilePath` 与磁盘脱节）。无头模式（`--file`）没有这个限制；
+  - 关闭时只删**属于本实例 token** 的发现文件：两个窗口共用一个目录时，先退出的
+    那个不会把后来居上的活实例"删掉连接"。
+- **资源边界**：单次请求体 8 MiB；归档单条目解压 64 MiB、整包累计 128 MiB；
+  命令总线保留 200 条修订快照与 200 层撤销栈（超出淘汰最旧，`doc.diff` 对太旧的
+  `since_revision` 报"落后于保留窗口"，调用方回退全量读取）；文档树上限 64 层，
+  `Viewport`/`Rect`/`Layout`/`Placement` 里的 NaN / Inf 一律拒绝。
 - **双入口适配**：底层统一为 JSON-RPC 2.0 协议，向上薄封装出 **CLI 命令（`wf` / `wishframe`）** 与 **MCP Server**（`wf mcp`，stdio 传输，**11** 个工具与 §6.2/§6.3 方法一一对应：ping / summary / tree / inspect / diff / patch / save / annotations / check / snapshot / **schema**），
   兼容任意终端 Coding Agent 与 MCP 客户端。两个入口共用同一份 `bridge.Handler`，语义不会漂移。
 
