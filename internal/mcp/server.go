@@ -201,6 +201,38 @@ func (s *Server) initialize(raw json.RawMessage) any {
 	}
 }
 
+// toolError 是"带结构化信封的失败"。
+//
+// 工具失败时缺省只回一句人话（err.Error()），模型要自己解析。像 patch 这种
+// "整批回滚"的失败，机器可读的 {dry_run, valid, error} 更有用——于是允许工具
+// 返回 toolError：isError 仍为 true，但 content 里是那份 JSON。
+type toolError struct {
+	// Payload 会编成 JSON 放进 content[0].text。
+	Payload any
+	// Err 只用于日志与回退文案（Payload 编码失败时）。
+	Err error
+}
+
+// Error 实现 error。
+func (e *toolError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return "tool failed"
+}
+
+// toolErrorPayload 把 err 里的结构化信封取出来（没有则返回 false）。
+func toolErrorPayload(err error) (any, bool) {
+	var te *toolError
+	if errors.As(err, &te) && te.Payload != nil {
+		return te.Payload, true
+	}
+	return nil, false
+}
+
 // callTool 执行工具；失败按 MCP 规范返回 isError 结果而不是协议错误。
 func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcError) {
 	var params struct {
@@ -219,6 +251,14 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 	if err != nil {
 		// 事务回滚、页面不存在等都属于"工具执行失败"：模型能读、会话不断。
 		s.log.Printf("tool %s failed: %v", tool.Name, err)
+		if payload, ok := toolErrorPayload(err); ok {
+			if text, encErr := json.Marshal(payload); encErr == nil {
+				return toolResult{
+					Content: []content{{Type: "text", Text: string(text)}},
+					IsError: true,
+				}, nil
+			}
+		}
 		return toolResult{
 			Content: []content{{Type: "text", Text: err.Error()}},
 			IsError: true,

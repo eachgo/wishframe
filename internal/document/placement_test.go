@@ -98,7 +98,7 @@ func TestNodePropsValidation(t *testing.T) {
 		{"direction horizontal", KindSegmented, &NodeProps{Direction: "horizontal"}, true},
 		{"direction vertical", KindSegmented, &NodeProps{Direction: "vertical"}, true},
 		{"direction bogus", KindSegmented, &NodeProps{Direction: "diagonal"}, false},
-		{"negative active_index", KindSegmented, &NodeProps{ActiveIndex: -1}, false},
+		{"negative active_index", KindSegmented, &NodeProps{ActiveIndex: intPtrDoc(-1)}, false},
 		{"slider ok", KindSlider, &NodeProps{Min: 0, Max: 100, Value: 40}, true},
 		{"slider min above max", KindSlider, &NodeProps{Min: 200, Max: 100}, false},
 		{"slider negative value", KindSlider, &NodeProps{Min: -50, Max: 50, Value: -20}, true},
@@ -207,7 +207,7 @@ func TestPlacementCloneIsDeep(t *testing.T) {
 
 func TestPlacementJSONRoundTrip(t *testing.T) {
 	n := leaf("n_a", KindSegmented)
-	n.Props = &NodeProps{Items: []string{"A", "B"}, ActiveIndex: 1, Direction: "horizontal"}
+	n.Props = &NodeProps{Items: []string{"A", "B"}, ActiveIndex: intPtrDoc(1), Direction: "horizontal"}
 	n.Placement = &PlacementSpec{
 		Position: PlacementOverlay, Anchor: AnchorBottomCenter,
 		OffsetY: -16, Weight: 3, XPct: f64(50),
@@ -219,7 +219,7 @@ func TestPlacementJSONRoundTrip(t *testing.T) {
 	}
 	if back.Placement == nil || back.Placement.Anchor != AnchorBottomCenter ||
 		back.Placement.OffsetY != -16 || *back.Placement.XPct != 50 ||
-		back.Props.ActiveIndex != 1 {
+		back.Props.ActiveIndex == nil || *back.Props.ActiveIndex != 1 {
 		t.Fatalf("round trip = %+v / %+v", back.Placement, back.Props)
 	}
 	// 未设置的 placement 不出现在 JSON 里（omitempty）。

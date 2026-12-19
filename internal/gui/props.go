@@ -158,10 +158,16 @@ func (c *Controller) SetSelectedPropNumber(field string, v float64) (command.Eve
 		case propValue:
 			p.Value = v
 		case propActiveIndex:
+			// -1 表示"不指定"（清空），其余负数仍然拒绝——与 selected_row 同一套约定。
 			if v < 0 {
-				return errors.New("gui: active_index must not be negative")
+				if v != -1 {
+					return errors.New("gui: active_index must not be negative")
+				}
+				p.ActiveIndex = nil
+				break
 			}
-			p.ActiveIndex = int(v)
+			idx := int(v)
+			p.ActiveIndex = &idx
 		case propMin:
 			p.Min = v
 		case propMax:
@@ -264,7 +270,10 @@ func PropTextValue(n *document.Node, field string) string {
 	case propArrange:
 		return p.Arrange
 	case propActiveIndex:
-		return strconv.Itoa(p.ActiveIndex)
+		if p.ActiveIndex == nil {
+			return ""
+		}
+		return strconv.Itoa(*p.ActiveIndex)
 	case propDisabled:
 		return strconv.FormatBool(p.Disabled)
 	case propChecked:

@@ -72,7 +72,7 @@ func (p *NodeProps) PresentKeys() []string {
 	add(p.Shape != "", PropShape)
 	add(p.Icon != "", PropIcon)
 	add(p.Arrange != "", PropArrange)
-	add(p.ActiveIndex != 0, PropActiveIndex)
+	add(p.ActiveIndex != nil, PropActiveIndex)
 	add(p.Value != 0, PropValue)
 	add(p.Min != 0, PropMin)
 	add(p.Max != 0, PropMax)

@@ -320,7 +320,7 @@ func TestDrawCanvasNewKindsAndShapes(t *testing.T) {
 	}
 	// 三个新控件
 	add("seg", document.KindSegmented, document.Rect{X: 20, Y: 20, W: 300, H: 36},
-		&document.NodeProps{Items: []string{"Auto", "Manual", "Off"}, ActiveIndex: 1})
+		&document.NodeProps{Items: []string{"Auto", "Manual", "Off"}, ActiveIndex: intPtr(1)})
 	add("slider", document.KindSlider, document.Rect{X: 20, Y: 80, W: 300, H: 48},
 		&document.NodeProps{Label: "Level", Min: 0, Max: 100, Value: 62})
 	add("card", document.KindCard, document.Rect{X: 20, Y: 150, W: 300, H: 180},

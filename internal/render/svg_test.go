@@ -50,7 +50,7 @@ func defaultPropsFor(k document.NodeKind) *document.NodeProps {
 	case document.KindSelect:
 		return &document.NodeProps{Label: "Option"}
 	case document.KindSegmented:
-		return &document.NodeProps{Items: []string{"Eco", "Comfort", "Sport"}, ActiveIndex: 1}
+		return &document.NodeProps{Items: []string{"Eco", "Comfort", "Sport"}, ActiveIndex: activeIndexPtr(1)}
 	case document.KindSlider:
 		return &document.NodeProps{Label: "Level", Min: 0, Max: 100, Value: 60}
 	case document.KindText:
@@ -433,3 +433,6 @@ func TestSVGContainerNameHidden(t *testing.T) {
 		t.Fatal("child was not rendered")
 	}
 }
+
+// activeIndexPtr 是测试用的小工具：构造 *int 字面量。
+func activeIndexPtr(v int) *int { return &v }

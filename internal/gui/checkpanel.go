@@ -195,6 +195,8 @@ func issueKindLabel(kind string) string {
 		return "压住标题"
 	case document.IssueUnknownIcon:
 		return "图标名未知"
+	case document.IssueStaleStateRef:
+		return "状态引用失效"
 	}
 	return kind
 }

@@ -149,3 +149,6 @@ func TestInspectorTableSelection(t *testing.T) {
 		t.Fatalf("selected_row = %v, want nil", got)
 	}
 }
+
+// intPtr 是测试用的小工具：构造 *int 字面量。
+func intPtr(v int) *int { return &v }

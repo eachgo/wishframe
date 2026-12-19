@@ -215,3 +215,6 @@ func TestNewPropsAreOptionalForOldDocuments(t *testing.T) {
 		}
 	}
 }
+
+// intPtrDoc 是测试用的小工具：构造 *int 字面量。
+func intPtrDoc(v int) *int { return &v }

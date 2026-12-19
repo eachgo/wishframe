@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"strings"
+
 	"github.com/eachgo/wishframe/internal/bridge"
 )
 
@@ -18,6 +20,18 @@ type Schema = bridge.Schema
 func BuildSchema() Schema { return bridge.BuildSchema() }
 
 // runSchema 输出单行紧凑 JSON 的自描述文档。
+//
+// --section 按分片拉取（完整版 20 KB+，上下文受限的客户端会截断）。
 func (a *app) runSchema() error {
-	return a.printJSON(bridge.BuildSchema())
+	fs := a.flagSet("schema")
+	section := fs.String("section", "", "只输出一个分片："+
+		strings.Join(bridge.SchemaSections, " | "))
+	if err := parseFlags(fs, a.opts.rest); err != nil {
+		return usagef("schema: %v", err)
+	}
+	out, err := bridge.BuildSchemaSection(*section)
+	if err != nil {
+		return usagef("schema: %v", err)
+	}
+	return a.printJSON(out)
 }

@@ -102,7 +102,7 @@ GUI 与 CLI 共用一套 JSON-RPC 2.0 方法与同一份命令总线：智能体
 | `wf diff --since <rev>` | 增量变更 | 人类自 `rev` 以来的移动/缩放/改名/增删/批注变化 |
 | `wf patch --summary "<msg>"` | 提交事务 | `--ops '<json>'`、`--ops-file <path>` 或 stdin；`--ops-file -` 读 stdin；可加 `--check` 顺带体检 |
 | `wf save [--path <p>]` | 落盘 | 写回当前文件或指定路径 |
-| `wf schema` | **离线自描述** | 全部 kind 与 props（键/类型/枚举）、坐标空间约定、批注分类、placement 字段、全部原语与字段形状 |
+| `wf schema [--section s]` | **离线自描述** | 全部 kind 与 props（键/类型/枚举）、坐标空间约定、批注分类、placement 字段、全部原语与字段形状；`--section` 按节拉取（`overview` / `kinds` / `ops` / `rules` / `examples`，省略为全量） |
 | `wf new <path>` | **离线新建** | `--title`、`--page`、`--viewport WxH`、`--layout free\|column\|row\|grid`；按后缀写 JSON 或 `.wfp` 归档；返回带 `page_id` / `root_node_id` |
 | `wf annotations [--page] [--kind] [--status]` | 批注列表 | 完整批注（id/target/author/kind/body/status）与总数，可按页/分类/状态过滤 |
 | `wf check [--page <p>] [--all] [--strict]` | **几何与文本体检** | `overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` / `caption_collision` 五类诊断，每条带 `node_id`、`severity` 与中文说明 |
@@ -120,7 +120,8 @@ GUI 与 CLI 共用一套 JSON-RPC 2.0 方法与同一份命令总线：智能体
 ### 写入原语（`tx.apply`）
 
 节点：`add_node`、`move_resize`、`rename`、`update_props`、`reparent`、`delete_node`。
-状态与批注：`set_state`、`add_annotation`（省略 `author` 默认记为 `agent`）、
+状态与批注：`set_state`（`visible` 白名单 / `hidden` 排除名单，互斥，写直接子节点 ID）、
+`add_annotation`（省略 `author` 默认记为 `agent`）、
 `update_annotation`（改正文/分类，只改给出的字段）、`delete_annotation`、`resolve_annotation`。
 
 属性修改默认**整份替换** props；加 `"merge": true` 时只覆盖给出的非零字段，
@@ -194,6 +195,9 @@ Claude Desktop、Cursor 等客户端（stdio 传输，stdout 只有协议帧，�
 - `wishframe_schema`：与 `wf schema` **逐字节同源**（共建 `bridge.BuildSchema()`），
   一次调用拿全 21 种 kind 与 props、20 个内置图标名、layout 字段与示例、批注 target 规则、
   `table` 的 `|` 分列说明与全部 ops 形状。不要在 MCP 里猜字段。
+  完整输出约 27 KB，**上下文有限的客户端会截断**，所以支持 `section`：
+  `overview`（5.5 KB）/ `kinds`（10 KB）/ `ops`（5 KB）/ `rules`（5 KB）/ `examples`（1.7 KB），
+  省略或 `all` 为全量；`wf schema --section <name>` 是同一份实现。
 - `wishframe_patch` 的 `dry_run`（只在文档副本上试跑，不落盘、不自动保存）、
   `check`（把受影响页面的体检一并返回）、`page_id`（op 省略 page_id 时的默认值）。
 - `wishframe_tree` 的 `depth`（`0` 只给根，`1` 根加直接子节点）与 `kind`（按类型过滤，

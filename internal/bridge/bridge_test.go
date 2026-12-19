@@ -1707,7 +1707,7 @@ func TestInspectExposesStates(t *testing.T) {
 
 	ops := []command.Op{{
 		Type: command.OpSetState, PageID: "p_main", NodeID: "n_tb", Activate: true,
-		State: &document.NodeState{Name: "compact", Text: "工具条", Visible: []string{"n_tb"}},
+		State: &document.NodeState{Name: "compact", Text: "工具条"},
 	}}
 	if resp := h.Handle(mustRequest(t, MethodApply, ApplyParams{Summary: "state", Ops: ops})); resp.Error != nil {
 		t.Fatalf("set_state: %+v", resp.Error)
@@ -1731,8 +1731,8 @@ func TestInspectExposesStates(t *testing.T) {
 	if len(out.States) != 1 || out.States[0].Name != "compact" || out.States[0].Text != "工具条" {
 		t.Fatalf("states = %+v", out.States)
 	}
-	if len(out.States[0].Visible) != 1 || out.States[0].Visible[0] != "n_tb" {
-		t.Fatalf("visible whitelist = %+v", out.States[0].Visible)
+	if out.States[0].Text != "工具条" {
+		t.Fatalf("state text = %q", out.States[0].Text)
 	}
 }
 

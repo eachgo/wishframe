@@ -950,10 +950,7 @@ func drawSegmented(p *ui.Painter, props *document.NodeProps, r ui.Rect, zoom flo
 	if len(items) == 0 {
 		items = []string{"One", "Two"}
 	}
-	active := props.ActiveIndex
-	if active < 0 || active >= len(items) {
-		active = 0
-	}
+	active := document.ActiveIndexOr(props, len(items), 0)
 	radius := minf(6*zoom, minf(r.W, r.H)/2)
 	p.Fill(r, wireFillSoft, radius)
 	p.Border(r, wireInk, 1, radius)

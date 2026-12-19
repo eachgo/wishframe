@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/eachgo/wishframe/internal/command"
 	"github.com/eachgo/wishframe/internal/document"
@@ -44,31 +45,31 @@ type Schema struct {
 	SchemaVersion   string `json:"schema_version"`
 	Tool            string `json:"tool"`
 	BridgeVersion   string `json:"bridge_version"`
-	CoordinateSpace string `json:"coordinate_space"`
-	NodeIDRule      string `json:"node_id_rule"`
-	AddNodeExample  string `json:"add_node_example"`
+	CoordinateSpace string `json:"coordinate_space,omitempty"`
+	NodeIDRule      string `json:"node_id_rule,omitempty"`
+	AddNodeExample  string `json:"add_node_example,omitempty"`
 
 	// Layout 展开 Layout 的完整字段（含 padding 是标量、columns 只对 grid 有效）。
-	Layout           schemaLayoutSpec              `json:"layout"`
-	AnnotationTarget string                        `json:"annotation_target_rule"`
-	AddAnnotationEx  string                        `json:"add_annotation_example"`
-	RectOutput       string                        `json:"rect_output_rule"`
-	Icons            []string                      `json:"icons"`
-	Kinds            []schemaKind                  `json:"kinds"`
-	Layouts          []schemaLayout                `json:"layouts"`
-	Annotations      []document.AnnotationKindInfo `json:"annotations"`
-	Placements       []schemaPlacement             `json:"placement"`
+	Layout           *schemaLayoutSpec             `json:"layout,omitempty"`
+	AnnotationTarget string                        `json:"annotation_target_rule,omitempty"`
+	AddAnnotationEx  string                        `json:"add_annotation_example,omitempty"`
+	RectOutput       string                        `json:"rect_output_rule,omitempty"`
+	Icons            []string                      `json:"icons,omitempty"`
+	Kinds            []schemaKind                  `json:"kinds,omitempty"`
+	Layouts          []schemaLayout                `json:"layouts,omitempty"`
+	Annotations      []document.AnnotationKindInfo `json:"annotations,omitempty"`
+	Placements       []schemaPlacement             `json:"placement,omitempty"`
 	// OverlayExample 是一段可直接抄的 overlay 定位（含偏移方向）。
-	OverlayExample string            `json:"overlay_example"`
-	Ops            []command.OpShape `json:"ops"`
+	OverlayExample string            `json:"overlay_example,omitempty"`
+	Ops            []command.OpShape `json:"ops,omitempty"`
 
 	// RenderRules / CheckRules 是渲染与体检的"隐性规则"：它们直接决定
 	// 画布长什么样、wf check 会不会报错，但单纯从 props 的字段表看不出来。
-	RenderRules []SchemaRule `json:"render_rules"`
-	CheckRules  []SchemaRule `json:"check_rules"`
+	RenderRules []SchemaRule `json:"render_rules,omitempty"`
+	CheckRules  []SchemaRule `json:"check_rules,omitempty"`
 
 	// SearchRule 说明 page.tree / wishframe_tree 的 query 搜索语义。
-	SearchRule string `json:"search_rule"`
+	SearchRule string `json:"search_rule,omitempty"`
 }
 
 // SchemaRule 是一条带键的规则说明，便于智能体按 key 检索。
@@ -93,7 +94,48 @@ type schemaPlacement struct {
 	Desc  string   `json:"desc"`
 }
 
-// BuildSchema 组装自描述文档。
+// Schema 分片名：BuildSchemaSection 认这几个取值。
+//
+// 完整自描述单次输出超过 20 KB，上下文有限的 MCP 客户端（如 Pi）会把它截断在
+// 中间，于是"文档明明写了"却拿不到那一段。分片让客户端按需拉取：
+//
+//	overview  版本、坐标/ID/rect/search 规则、layout、placement、icons
+//	kinds     21 种控件与各自的 props
+//	ops       全部事务原语与字段形状
+//	rules     render_rules + check_rules + 批注分类
+//	examples  可粘贴示例（add_node / add_annotation / overlay / layout）
+//	all       全量（默认，与无参 wf schema 逐字节一致）
+const (
+	SchemaSectionAll      = "all"
+	SchemaSectionOverview = "overview"
+	SchemaSectionKinds    = "kinds"
+	SchemaSectionOps      = "ops"
+	SchemaSectionRules    = "rules"
+	SchemaSectionExamples = "examples"
+)
+
+// SchemaSections 按建议顺序列出全部分片名（供 wf schema --help 与 MCP 校验）。
+var SchemaSections = []string{
+	SchemaSectionAll, SchemaSectionOverview, SchemaSectionKinds,
+	SchemaSectionOps, SchemaSectionRules, SchemaSectionExamples,
+}
+
+// NormalizeSchemaSection 把用户输入规整成合法的分片名：空串视为 all。
+// 未知分片返回 false，调用方据此报错并列出合法值。
+func NormalizeSchemaSection(section string) (string, bool) {
+	name := strings.ToLower(strings.TrimSpace(section))
+	if name == "" {
+		return SchemaSectionAll, true
+	}
+	for _, known := range SchemaSections {
+		if name == known {
+			return name, true
+		}
+	}
+	return "", false
+}
+
+// BuildSchema 组装完整的自描述文档（等价于 section=all）。
 func BuildSchema() Schema {
 	kinds := make([]schemaKind, 0, len(document.AllNodeKinds))
 	for _, k := range document.AllNodeKinds {
@@ -119,7 +161,7 @@ func BuildSchema() Schema {
 		CoordinateSpace: document.CoordinateSpace,
 		NodeIDRule:      document.NodeIDRule,
 		AddNodeExample:  document.AddNodeExample,
-		Layout: schemaLayoutSpec{
+		Layout: &schemaLayoutSpec{
 			Fields:   document.LayoutFields(),
 			Examples: document.LayoutExamples,
 			RootLayoutNote: `add_page 的 page.root_layout 收的就是这个 Layout 对象（不是字符串）：` +
@@ -168,6 +210,53 @@ func BuildSchema() Schema {
 	}
 }
 
+// BuildSchemaSection 返回自描述的一个分片。
+//
+// section 空串等价于 all；未知分片返回错误（错误里列出合法值），因此 CLI 与
+// MCP 都不必自己维护一份清单。
+func BuildSchemaSection(section string) (Schema, error) {
+	name, ok := NormalizeSchemaSection(section)
+	if !ok {
+		return Schema{}, fmt.Errorf("unknown schema section %q: valid values are %s",
+			section, strings.Join(SchemaSections, ", "))
+	}
+	full := BuildSchema()
+	if name == SchemaSectionAll {
+		return full, nil
+	}
+	// 只留这一片的字段：其余置空，靠 omitempty 从 JSON 里消失。
+	out := Schema{SchemaVersion: full.SchemaVersion, Tool: full.Tool, BridgeVersion: full.BridgeVersion}
+	switch name {
+	case SchemaSectionOverview:
+		out.CoordinateSpace = full.CoordinateSpace
+		out.NodeIDRule = full.NodeIDRule
+		out.RectOutput = full.RectOutput
+		out.SearchRule = full.SearchRule
+		out.Layout = full.Layout
+		out.Layouts = full.Layouts
+		out.Placements = full.Placements
+		out.Icons = full.Icons
+	case SchemaSectionKinds:
+		out.Kinds = full.Kinds
+	case SchemaSectionOps:
+		out.Ops = full.Ops
+		// ops 里引用了 kind 与参数名，给一句话指向另外两片。
+		out.NodeIDRule = full.NodeIDRule
+	case SchemaSectionRules:
+		out.RenderRules = full.RenderRules
+		out.CheckRules = full.CheckRules
+		out.Annotations = full.Annotations
+		out.AnnotationTarget = full.AnnotationTarget
+	case SchemaSectionExamples:
+		out.AddNodeExample = full.AddNodeExample
+		out.AddAnnotationEx = full.AddAnnotationEx
+		out.OverlayExample = full.OverlayExample
+		// 只带示例，不带字段表：Layout 里只填 Examples。
+		out.Layout = &schemaLayoutSpec{Examples: full.Layout.Examples}
+	}
+	return out, nil
+}
+
 // renderRules 描述"画布实际会画成什么样"里那些看不出来的约定。
 func renderRules() []SchemaRule {
 	return []SchemaRule{
@@ -178,14 +267,25 @@ func renderRules() []SchemaRule {
 			"text 字号 13px、行高 1.35 倍（约 17.6px/行），textarea/input 12px。" +
 			"折行以字符为界，但 ASCII 词块（字母数字与 - _ .）在放不下时整体移到下一行，" +
 			"因此 sensevoice-small 这类标识符不会被从中间劈开；比整行还宽的词仍按字符切。"},
+		{Key: "ai_zero", Rule: "active_index / selected_row 用指针表达：显式写 0 指的是第一项，" +
+			"省略则是「没有指定」（渲染时回落到第 0 项）。两者的 JSON 里 0 都会被保留。"},
+		{Key: "table_metrics", Rule: "table 的行高固定 24px，表头 26px（表头 + N 行 = 26 + 24N）；" +
+			"放不下的行会被截掉（wf check 会报行数不足）。列宽按 column_widths 权重分配，" +
+			"每格左右各留 6px。"},
+		{Key: "anchor_overrides_rect", Rule: "placement.anchor（以及 x_pct / y_pct / offset_*）会**覆盖**节点声明的 " +
+			"rect.x / rect.y：写了 anchor 就以父容器的 9 点锚点 + 偏移算落点，rect 的坐标只剩" +
+			"声明意义（w/h 仍参与尺寸计算，除非 w_mode/h_mode 另行指定）。要对齐子节点，请读 " +
+			"abs_rect（最终落点），不要拿 rect 相加。"},
 		{Key: "table_cells", Rule: "table 的行用 | 分列：第 N 段填第 N 列，多出的段被丢弃。" +
 			"没有 | 时整行只画在第一列。列宽 = 表宽 / len(columns)，每格左右各留 6px。"},
 		{Key: "select_text", Rule: "select 显示 props.label（选中项标题）；没有 label 时显示 placeholder。" +
 			"两者都只画一行，超出按列宽截断加省略号。"},
 		{Key: "icon_fallback", Rule: "props.icon 取 20 个内置名之一；其他名字不会静默变空框，" +
 			"而是在图标框里画前 2–3 个字符，并由 wf check 报 unknown_icon 警告。"},
-		{Key: "state_visible", Rule: "state.visible 是**白名单**：列出了哪些直接子节点可见，" +
-			"没列出的隐藏；空数组表示不限制（全部可见），不是全部隐藏。" +
+		{Key: "state_visible", Rule: "state.visible 是**白名单**：只显示列出的直接子节点，" +
+			"没列出的隐藏；state.hidden 是**排除名单**：隐藏列出的，其余照常显示。" +
+			"两者互斥（同时非空会整批拒绝），都空表示全部显示。" +
+			"名单里必须写直接子节点的 **id**（不是 name、不是孙节点）；写错会报错并提示正确 id。" +
 			"state.text 覆盖该节点当前的文案（为空则沿用 props）。"},
 		{Key: "font_hierarchy", Rule: "props.font_size（xs=10 / sm=11 / md=13（默认）/ lg=18 / xl=24）" +
 			"与 props.font_weight（normal / medium / bold）控制文案的字号与字重，适用于 text / card / " +

@@ -97,23 +97,42 @@ func findState(states []NodeState, name string) (NodeState, bool) {
 	return NodeState{}, false
 }
 
-// visibleChildren 按状态白名单过滤直接子节点，顺序沿用原文档顺序。
+// visibleChildren 按状态过滤直接子节点，顺序沿用原文档顺序。
+//
+// 两种过滤互为镜像，且 Visible 优先（命令层保证两者不同时非空）：
+//   - Visible 非空：**白名单**，只显示列出的；
+//   - Hidden 非空：**黑名单**，隐藏列出的，其余照常显示；
+//   - 两者都空：全部显示（沿用默认）。
 func visibleChildren(n *Node, state NodeState, stateful bool) []*Node {
 	if n == nil {
 		return nil
 	}
-	if !stateful || len(state.Visible) == 0 {
+	if !stateful || (len(state.Visible) == 0 && len(state.Hidden) == 0) {
 		return n.Children
 	}
-	allow := make(map[string]struct{}, len(state.Visible))
-	for _, id := range state.Visible {
-		allow[id] = struct{}{}
-	}
-	out := make([]*Node, 0, len(state.Visible))
-	for _, c := range n.Children {
-		if _, ok := allow[c.ID]; ok {
-			out = append(out, c)
+	if len(state.Visible) > 0 {
+		allow := make(map[string]struct{}, len(state.Visible))
+		for _, id := range state.Visible {
+			allow[id] = struct{}{}
 		}
+		out := make([]*Node, 0, len(state.Visible))
+		for _, c := range n.Children {
+			if _, ok := allow[c.ID]; ok {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+	deny := make(map[string]struct{}, len(state.Hidden))
+	for _, id := range state.Hidden {
+		deny[id] = struct{}{}
+	}
+	out := make([]*Node, 0, len(n.Children))
+	for _, c := range n.Children {
+		if _, hidden := deny[c.ID]; hidden {
+			continue
+		}
+		out = append(out, c)
 	}
 	return out
 }

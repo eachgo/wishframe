@@ -1031,8 +1031,9 @@ func TestToolPatchDryRun(t *testing.T) {
 	}
 }
 
-// TestToolPatchDryRunInvalid dry_run 遇到会被拒绝的批次：valid=false + 原因。
-func TestToolPatchDryRunInvalid(t *testing.T) {
+// TestToolPatchErrorEnvelope 事务失败在两种模式下都是 isError + 同一组键
+// （dry_run / valid:false / error），调用方不必写两套分支。
+func TestToolPatchErrorEnvelope(t *testing.T) {
 	backend := newTestBackend(t, t.TempDir())
 	h := newHarness(t, Config{Caller: handlerCaller{h: bridge.NewHandler(backend)}})
 
@@ -1040,21 +1041,60 @@ func TestToolPatchDryRunInvalid(t *testing.T) {
 		"type": "move_resize", "page_id": "p_main", "node_id": "n_tree",
 		"rect": map[string]any{"x": 0, "y": 0, "w": -5, "h": 10},
 	}}
-	res := h.callTool(1, ToolPatch, map[string]any{
-		"summary": "bad size", "ops": ops, "dry_run": true,
-	})
-	if res.IsError {
-		t.Fatalf("dry run of an invalid batch should still return a result: %s", res.text(t))
+
+	type envelope struct {
+		DryRun bool   `json:"dry_run"`
+		Valid  bool   `json:"valid"`
+		Error  string `json:"error"`
 	}
-	var preview bridge.PreviewResult
-	if err := json.Unmarshal([]byte(res.text(t)), &preview); err != nil {
-		t.Fatal(err)
+	for _, dry := range []bool{true, false} {
+		res := h.callTool(1, ToolPatch, map[string]any{
+			"summary": "bad size", "ops": ops, "dry_run": dry,
+		})
+		if !res.IsError {
+			t.Fatalf("dry_run=%v: a rejected batch must be isError: %s", dry, res.text(t))
+		}
+		var env envelope
+		if err := json.Unmarshal([]byte(res.text(t)), &env); err != nil {
+			t.Fatalf("dry_run=%v: the error content is not JSON: %v (%s)", dry, err, res.text(t))
+		}
+		if env.DryRun != dry {
+			t.Fatalf("dry_run=%v: envelope says dry_run=%v", dry, env.DryRun)
+		}
+		if env.Valid {
+			t.Fatalf("dry_run=%v: an invalid batch was reported valid", dry)
+		}
+		if env.Error == "" {
+			t.Fatalf("dry_run=%v: no reason in the envelope", dry)
+		}
 	}
-	if preview.Valid {
-		t.Fatal("an invalid batch was previewed as valid")
+
+	// 两种模式的键集合一致（dry_run 的失败多带 revision/event，是 PreviewResult）。
+	keys := func(dry bool) map[string]bool {
+		res := h.callTool(2, ToolPatch, map[string]any{
+			"summary": "bad size", "ops": ops, "dry_run": dry,
+		})
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(res.text(t)), &raw); err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]bool{}
+		for k := range raw {
+			out[k] = true
+		}
+		return out
 	}
-	if preview.Error == "" {
-		t.Fatal("an invalid preview carries no reason")
+	real := keys(false)
+	for _, want := range []string{"dry_run", "valid", "error"} {
+		if !real[want] {
+			t.Fatalf("the non-dry-run envelope lacks %q: %v", want, real)
+		}
+	}
+	preview := keys(true)
+	for k := range real {
+		if !preview[k] {
+			t.Fatalf("the dry-run envelope lacks %q (preview keys: %v)", k, preview)
+		}
 	}
 }
 
@@ -1601,5 +1641,156 @@ func TestToolsV05Additions(t *testing.T) {
 	}
 	if found.Count == 0 {
 		t.Fatalf("search with depth lost the hits: %+v", found)
+	}
+}
+
+// TestToolSchemaSections wishframe_schema 支持按节拉取，未知节点名报错。
+func TestToolSchemaSections(t *testing.T) {
+	backend := newTestBackend(t, t.TempDir())
+	h := newHarness(t, Config{Caller: handlerCaller{h: bridge.NewHandler(backend)}})
+
+	full := h.callTool(1, ToolSchema, nil)
+	if full.IsError {
+		t.Fatalf("schema = %s", full.text(t))
+	}
+	var whole map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(full.text(t)), &whole); err != nil {
+		t.Fatal(err)
+	}
+
+	overview := h.callTool(2, ToolSchema, map[string]any{"section": "overview"})
+	if overview.IsError {
+		t.Fatalf("overview = %s", overview.text(t))
+	}
+	var ov map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(overview.text(t)), &ov); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"kinds", "ops", "render_rules"} {
+		if _, ok := ov[key]; ok {
+			t.Fatalf("the overview slice carries %q", key)
+		}
+	}
+	if _, ok := ov["icons"]; !ok {
+		t.Fatal("the overview slice lacks icons")
+	}
+	// 每个分片都明显小于全量。
+	if len(overview.text(t)) >= len(full.text(t))/2 {
+		t.Fatalf("overview is %d bytes vs %d for the whole", len(overview.text(t)), len(full.text(t)))
+	}
+
+	// 未知分片是工具错误，且列出合法值。
+	bad := h.callTool(3, ToolSchema, map[string]any{"section": "nope"})
+	if !bad.IsError {
+		t.Fatal("an unknown section was accepted")
+	}
+	if body := bad.text(t); !strings.Contains(body, "overview") {
+		t.Fatalf("error = %q, want the valid sections", body)
+	}
+
+	// all 与默认一致。
+	all := h.callTool(4, ToolSchema, map[string]any{"section": "all"})
+	if all.text(t) != full.text(t) {
+		t.Fatal("section=all differs from the default")
+	}
+}
+
+// TestToolTreeQuerySearch tree 的 query 在 MCP 上返回命中列表。
+func TestToolTreeQuerySearch(t *testing.T) {
+	backend := newTestBackend(t, t.TempDir())
+	h := newHarness(t, Config{Caller: handlerCaller{h: bridge.NewHandler(backend)}})
+
+	res := h.callTool(1, ToolTree, map[string]any{"query": "sidebar"})
+	if res.IsError {
+		t.Fatalf("search = %s", res.text(t))
+	}
+	var found bridge.SearchResult
+	if err := json.Unmarshal([]byte(res.text(t)), &found); err != nil {
+		t.Fatal(err)
+	}
+	if found.Count == 0 || found.Hits[0].NodeID != "n_tree" {
+		t.Fatalf("hits = %+v", found.Hits)
+	}
+	if found.Hits[0].Path == "" || found.Hits[0].Field == "" {
+		t.Fatalf("hit lacks path/field: %+v", found.Hits[0])
+	}
+}
+
+// TestToolPatchSetStateHidden set_state 的 hidden 名单经 MCP 生效；
+// 写成名字会得到带正确 id 的错误。
+func TestToolPatchSetStateHidden(t *testing.T) {
+	backend := newTestBackend(t, t.TempDir())
+	h := newHarness(t, Config{Caller: handlerCaller{h: bridge.NewHandler(backend)}})
+
+	// 先加一个容器，作为状态宿主（它的直接子节点才是名单的合法取值）。
+	res := h.callTool(1, ToolPatch, map[string]any{
+		"summary": "panel",
+		"ops": []map[string]any{
+			{"type": "add_node", "page_id": "p_main", "node": map[string]any{
+				"id": "n_panel", "name": "panel", "kind": "container",
+				"rect": map[string]any{"x": 10, "y": 10, "w": 300, "h": 200},
+			}},
+			{"type": "add_node", "page_id": "p_main", "parent_id": "n_panel", "node": map[string]any{
+				"id": "n_keep", "name": "keep", "kind": "text",
+				"rect": map[string]any{"x": 20, "y": 20, "w": 100, "h": 20},
+			}},
+			{"type": "add_node", "page_id": "p_main", "parent_id": "n_panel", "node": map[string]any{
+				"id": "n_drop", "name": "drop", "kind": "text",
+				"rect": map[string]any{"x": 20, "y": 50, "w": 100, "h": 20},
+			}},
+		},
+	})
+	if res.IsError {
+		t.Fatalf("seed = %s", res.text(t))
+	}
+
+	// 写名字：错误里带正确 ID。
+	res = h.callTool(2, ToolPatch, map[string]any{
+		"summary": "bad state",
+		"ops": []map[string]any{{
+			"type": "set_state", "page_id": "p_main", "node_id": "n_panel", "activate": true,
+			"state": map[string]any{"name": "lean", "hidden": []any{"drop"}},
+		}},
+	})
+	if !res.IsError {
+		t.Fatal("a name in hidden was accepted")
+	}
+	if body := res.text(t); !strings.Contains(body, "n_drop") {
+		t.Fatalf("error = %q, want the correct id", body)
+	}
+
+	// 写 ID：生效并可从 tree 读回。
+	res = h.callTool(3, ToolPatch, map[string]any{
+		"summary": "lean state",
+		"ops": []map[string]any{{
+			"type": "set_state", "page_id": "p_main", "node_id": "n_panel", "activate": true,
+			"state": map[string]any{"name": "lean", "hidden": []any{"n_drop"}},
+		}},
+	})
+	if res.IsError {
+		t.Fatalf("valid hidden = %s", res.text(t))
+	}
+	res = h.callTool(4, ToolTree, map[string]any{"page": "main_window"})
+	var tree document.TreeNode
+	if err := json.Unmarshal([]byte(res.text(t)), &tree); err != nil {
+		t.Fatal(err)
+	}
+	var panel *document.TreeNode
+	var walk func(n *document.TreeNode)
+	walk = func(n *document.TreeNode) {
+		if n.ID == "n_panel" {
+			panel = n
+			return
+		}
+		for i := range n.Children {
+			walk(&n.Children[i])
+		}
+	}
+	walk(&tree)
+	if panel == nil || len(panel.States) != 1 || len(panel.States[0].Hidden) != 1 {
+		t.Fatalf("panel states = %+v", panel)
+	}
+	if panel.States[0].Hidden[0] != "n_drop" {
+		t.Fatalf("hidden = %v", panel.States[0].Hidden)
 	}
 }

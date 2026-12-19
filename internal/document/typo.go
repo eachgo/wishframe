@@ -175,3 +175,18 @@ func TableSelectedRow(props *NodeProps, rows int) int {
 	}
 	return row
 }
+
+// ActiveIndexOr 返回分段控件的高亮下标：nil 或不合法时回落到 def。
+//
+// 渲染层（SVG / 画布）都用它，因此"没写 active_index"与"写了 0"在画面上一样，
+// 但在 JSON 与 diff 里能区分开（这正是把字段改成指针的原因）。
+func ActiveIndexOr(props *NodeProps, count, def int) int {
+	if props == nil || props.ActiveIndex == nil {
+		return def
+	}
+	v := *props.ActiveIndex
+	if v < 0 || v >= count {
+		return def
+	}
+	return v
+}

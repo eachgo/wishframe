@@ -1124,3 +1124,53 @@ func TestCheckStrictExitCode(t *testing.T) {
 		t.Fatalf("plain check: code = %d", code)
 	}
 }
+
+// TestSchemaSectionCLI wf schema --section 只输出一片，未知分片是用法错误。
+func TestSchemaSectionCLI(t *testing.T) {
+	code, full, errOut := run(t, "", "schema")
+	if code != ExitOK {
+		t.Fatalf("schema: %d %q", code, errOut)
+	}
+	code, all, _ := run(t, "", "schema", "--section", "all")
+	if code != ExitOK {
+		t.Fatalf("schema --section all: %d", code)
+	}
+	if all != full {
+		t.Fatal("--section all differs from no flag")
+	}
+
+	for _, section := range []string{"overview", "kinds", "ops", "rules", "examples"} {
+		code, out, errOut := run(t, "", "schema", "--section", section)
+		if code != ExitOK {
+			t.Fatalf("--section %s: %d %q", section, code, errOut)
+		}
+		if len(out) >= len(full)/2 {
+			t.Errorf("--section %s is %d bytes, want well under half of %d", section, len(out), len(full))
+		}
+		if !strings.Contains(out, `"schema_version"`) {
+			t.Errorf("--section %s lost the header", section)
+		}
+	}
+
+	// overview 带 icons 但不带 kinds。
+	_, out, _ := run(t, "", "schema", "--section", "overview")
+	var ov map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(out), &ov); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ov["icons"]; !ok {
+		t.Fatal("overview lacks icons")
+	}
+	if _, ok := ov["kinds"]; ok {
+		t.Fatal("overview carries kinds")
+	}
+
+	// 未知分片：用法错误，并列出合法值。
+	code, _, errOut = run(t, "", "schema", "--section", "nope")
+	if code != ExitUsage {
+		t.Fatalf("code = %d, want usage error", code)
+	}
+	if !strings.Contains(errOut, "valid values are") || !strings.Contains(errOut, "overview") {
+		t.Fatalf("stderr = %q", errOut)
+	}
+}

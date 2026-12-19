@@ -159,16 +159,25 @@ func TestGuardSegmentedActiveIndex(t *testing.T) {
 	if _, err := a.ctl.SetSelectedPropNumber(propActiveIndex, 2); err != nil {
 		t.Fatalf("set active_index: %v", err)
 	}
-	if got := mustNodeIn(t, a.ctl, id).Props.ActiveIndex; got != 2 {
-		t.Fatalf("active_index = %d", got)
+	got := mustNodeIn(t, a.ctl, id).Props.ActiveIndex
+	if got == nil || *got != 2 {
+		t.Fatalf("active_index = %v", got)
 	}
-	if _, err := a.ctl.SetSelectedPropNumber(propActiveIndex, -1); err == nil {
+	if _, err := a.ctl.SetSelectedPropNumber(propActiveIndex, -3); err == nil {
 		t.Fatal("a negative active_index must be rejected")
 	}
 	if _, err := a.ctl.Undo(); err != nil {
 		t.Fatal(err)
 	}
-	if got := mustNodeIn(t, a.ctl, id).Props.ActiveIndex; got != 0 {
-		t.Fatalf("active_index after undo = %d, want the original 0", got)
+	// 撤销回到"没有指定"（v0.5 起 active_index 是指针，nil 表示沿用默认第一项）。
+	if got := mustNodeIn(t, a.ctl, id).Props.ActiveIndex; got != nil {
+		t.Fatalf("active_index after undo = %v, want nil", *got)
+	}
+	// 显式写 0 必须能被表达（曾经被 omitempty 吞掉）：渲染高亮第一项，JSON 里也在。
+	if _, err := a.ctl.SetSelectedPropNumber(propActiveIndex, 0); err != nil {
+		t.Fatalf("set active_index 0: %v", err)
+	}
+	if got := mustNodeIn(t, a.ctl, id).Props.ActiveIndex; got == nil || *got != 0 {
+		t.Fatalf("active_index = %v, want an explicit 0", got)
 	}
 }

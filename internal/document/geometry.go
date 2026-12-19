@@ -34,6 +34,9 @@ const (
 	// IssueUnknownIcon 表示 props.icon 写了内置清单之外的名字：渲染层会降级成
 	// 前几个字符，但多半是拼写错了，提示一下比让人对着缩写文字猜要快。
 	IssueUnknownIcon = "unknown_icon"
+	// IssueStaleStateRef 表示 visible/hidden 里引用了已经不存在的子节点 ID
+	// （删节点或重挂载之后留下的悬空引用）。
+	IssueStaleStateRef = "stale_state_ref"
 )
 
 // 标题带的固定高度（与渲染层一致）。
@@ -208,6 +211,12 @@ func CheckPage(page *Page) CheckReport {
 
 		// caption_collision：容器内部的标题带有没有被直接子节点压住。
 		for _, issue := range checkCaptionCollision(n, abs) {
+			issue.PageID = page.ID
+			add(issue)
+		}
+
+		// stale_state_ref：动态状态里的 visible/hidden 引用了不存在的直接子节点。
+		for _, issue := range checkStateRefs(n) {
 			issue.PageID = page.ID
 			add(issue)
 		}
@@ -389,6 +398,41 @@ func TextWidthPx(s string, size float64) float64 {
 
 // TextLines 已移到 wrap.go：它现在直接数 WrapLines 的结果，
 // 与快照渲染共用同一套折行（含中英混排的词块换行）。
+
+// checkStateRefs 报告动态状态里指向"已经不存在的直接子节点"的引用。
+//
+// 删除节点、reparent 之后，state.visible / state.hidden 里可能留下悬空 ID：
+// 渲染层只会静默忽略它，于是"这个状态看起来少了一个部件"却查不出原因。
+func checkStateRefs(n *Node) []Issue {
+	if n == nil || len(n.States) == 0 {
+		return nil
+	}
+	ids := make(map[string]struct{}, len(n.Children))
+	for _, c := range n.Children {
+		ids[c.ID] = struct{}{}
+	}
+	var out []Issue
+	check := func(stateName, field string, refs []string) {
+		for _, ref := range refs {
+			if _, ok := ids[ref]; ok {
+				continue
+			}
+			rr := n.Rect
+			out = append(out, Issue{
+				Kind: IssueStaleStateRef, Severity: SeverityWarning,
+				NodeID: n.ID, NodeName: n.Name,
+				Message: sprintf("状态「%s」的 %s 引用了已不存在的子节点「%s」", stateName, field, ref),
+				Detail:  sprintf("state=%q field=%s ref=%q", stateName, field, ref),
+				Rect:    &rr,
+			})
+		}
+	}
+	for _, st := range n.States {
+		check(st.Name, "visible", st.Visible)
+		check(st.Name, "hidden", st.Hidden)
+	}
+	return out
+}
 
 // checkIconName 报告写在 props.icon 里的未知图标名。
 //

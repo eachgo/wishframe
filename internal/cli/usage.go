@@ -86,11 +86,19 @@ add_page / set_viewport / update_document …）。整批要么全部生效要�
 `,
 	"schema": `wf schema — 输出协议自描述（离线，无需 --file 或 GUI）
 
-用法: wf schema
+用法: wf schema [--section <name>]
 
 单行紧凑 JSON：合法 kind 与其 props（键/类型/枚举/说明）、坐标空间约定、
 layout 语义、批注分类、placement 字段、全部事务原语与字段形状。
 写 patch 之前先读它，比试错省时间。
+
+完整输出 20 KB+，上下文受限的客户端可以按节拉取：
+  --section overview  版本、坐标/ID/rect/search 规则、layout、placement、icons
+  --section kinds     21 种控件与各自的 props
+  --section ops       全部事务原语与字段形状
+  --section rules     render_rules + check_rules + 批注分类
+  --section examples  add_node / add_annotation / overlay / layout 示例
+  省略 --section 等价于 all（全量，与旧输出一致）
 `,
 	"annotations": `wf annotations — 列出批注
 
@@ -111,6 +119,7 @@ layout 语义、批注分类、placement 字段、全部事务原语与字段形
                      （button 的 arrange=icon_only 不画文案，因此不参与文字检查）
   caption_collision  子节点压住了容器的内部标题带（card / modal），并给出所需顶部留白
   unknown_icon       props.icon 不在内置的 20 个图标名里（画布会降级显示前几个字符）
+  stale_state_ref    动态状态的 visible / hidden 引用了已不存在的直接子节点
 
   --page p    只查这一页，返回单页报告
   --pages a,b 查列举的页面，返回按页分组的结果

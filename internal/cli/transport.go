@@ -61,7 +61,7 @@ func takesValue(arg string) bool {
 	switch strings.TrimLeft(arg, "-") {
 	case "page", "file", "bridge", "ops", "ops-file", "summary", "since", "path",
 		"title", "viewport", "layout", "name",
-		"depth", "kind", "status", "out", "query":
+		"depth", "kind", "status", "out", "query", "section":
 		return true
 	}
 	return false

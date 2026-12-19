@@ -196,8 +196,8 @@ func validateNodeProps(n *Node) error {
 	if !ValidDirection(p.Direction) {
 		return fmt.Errorf("document: node %q has invalid direction %q", n.ID, p.Direction)
 	}
-	if p.ActiveIndex < 0 {
-		return fmt.Errorf("document: node %q has negative active_index %d", n.ID, p.ActiveIndex)
+	if p.ActiveIndex != nil && *p.ActiveIndex < 0 {
+		return fmt.Errorf("document: node %q has negative active_index %d", n.ID, *p.ActiveIndex)
 	}
 	if p.Max != 0 && p.Min > p.Max {
 		return fmt.Errorf("document: node %q has slider min %g above max %g", n.ID, p.Min, p.Max)

@@ -191,8 +191,9 @@ type NodeProps struct {
 	Icon    string `json:"icon,omitempty"`
 	Arrange string `json:"arrange,omitempty"`
 
-	// segmented：当前选中项下标（0 起）。
-	ActiveIndex int `json:"active_index,omitempty"`
+	// segmented：当前选中项下标（0 起）。用指针是为了让"显式写 0"能区分于
+	// "没写"——int + omitempty 会把选中第一项的 0 吞掉。
+	ActiveIndex *int `json:"active_index,omitempty"`
 	// slider：当前值、下界、上界（Max <= Min 时按 Min+100 处理）。
 	Value float64 `json:"value,omitempty"`
 	Min   float64 `json:"min,omitempty"`
@@ -228,6 +229,10 @@ func (p *NodeProps) Clone() *NodeProps {
 	if p.SelectedRow != nil {
 		row := *p.SelectedRow
 		cp.SelectedRow = &row
+	}
+	if p.ActiveIndex != nil {
+		idx := *p.ActiveIndex
+		cp.ActiveIndex = &idx
 	}
 	return &cp
 }
@@ -415,9 +420,14 @@ func cloneFloatPtr(v *float64) *float64 {
 // NodeState 是动态面板的一个命名状态（如 default / empty / loading / error）。
 // 状态本身只描述“与默认相比的差异”，避免为每个分支复制整棵子树。
 type NodeState struct {
-	Name    string   `json:"name"`
-	Text    string   `json:"text,omitempty"`    // 该状态覆盖的文案
-	Visible []string `json:"visible,omitempty"` // 该状态下可见的子节点 ID；为空表示沿用默认
+	Name string `json:"name"`
+	Text string `json:"text,omitempty"` // 该状态覆盖的文案
+	// Visible 是**可见白名单**：只显示列出的直接子节点（ID），未列出的隐藏。
+	Visible []string `json:"visible,omitempty"`
+	// Hidden 是**排除名单**：隐藏列出的直接子节点（ID），其余照常显示。
+	// 与 Visible 互斥——同时非空时命令层直接拒绝，免得"到底谁说了算"要靠猜。
+	// Visible 与 Hidden 都为空 = 全部按默认显示。
+	Hidden []string `json:"hidden,omitempty"`
 }
 
 // Clone 深拷贝状态。
@@ -425,6 +435,9 @@ func (s NodeState) Clone() NodeState {
 	cp := s
 	if s.Visible != nil {
 		cp.Visible = append([]string(nil), s.Visible...)
+	}
+	if s.Hidden != nil {
+		cp.Hidden = append([]string(nil), s.Hidden...)
 	}
 	return cp
 }

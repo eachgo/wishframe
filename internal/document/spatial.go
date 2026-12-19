@@ -116,6 +116,8 @@ type StateSummary struct {
 	Name    string   `json:"name"`
 	Text    string   `json:"text,omitempty"`
 	Visible []string `json:"visible,omitempty"`
+	// Hidden 是排除名单（与 Visible 互斥，二者都空表示全部显示）。
+	Hidden []string `json:"hidden,omitempty"`
 	// Active 标记它是不是当前激活（或 GUI 正在预览）的那一条。
 	Active bool `json:"active,omitempty"`
 }
@@ -131,6 +133,7 @@ func StateSummaries(states []NodeState, active string) []StateSummary {
 			Name:    st.Name,
 			Text:    st.Text,
 			Visible: append([]string(nil), st.Visible...),
+			Hidden:  append([]string(nil), st.Hidden...),
 			Active:  active != "" && st.Name == active,
 		})
 	}

@@ -16,6 +16,19 @@ import "strings"
 //     不会被从中间劈成两半；
 //  4. 词块比整行还宽时按字符切分（否则永远放不下）。
 
+// closingPunct 是"不能出现在行首"的收尾标点（CJK 避头点规则的基础集）。
+//
+// 中文排版里逗号、句号、右括号这类收尾标点如果被折行推到下一行开头，读起来
+// 像句子断了一半。这里先兜住最常见的一批，让 SVG、画布与体检的行数一致。
+var closingPunct = map[rune]bool{
+	'，': true, '。': true, '、': true, '；': true, '：': true, '！': true, '？': true,
+	'）': true, '」': true, '】': true, '》': true, '”': true, '’': true,
+	'…': true, '％': true, '·': true,
+}
+
+// isClosingPunct 报告该字符是不是行首禁用的收尾标点。
+func isClosingPunct(r rune) bool { return closingPunct[r] }
+
 // wordBreakRunes 判断一个字符是否属于"不该被劈开的词块"：
 // ASCII 字母、数字，以及标识符里常见的 - _ . 。
 func wordBreakRune(r rune) bool {
@@ -67,7 +80,12 @@ func wrapParagraph(para string, size, maxW float64) []string {
 		}
 		// 放不下了：决定换行点。
 		cut := i
-		if wordBreakRune(runes[i]) {
+		if isClosingPunct(runes[i]) && cut > start {
+			// 避头点：把这一行的最后**一个**字符也带到下一行，让标点先落在
+			// 行尾、下移的字符去行首（比让标点孤零零地起头好看得多）。
+			cut--
+		}
+		if cut == i && wordBreakRune(runes[i]) {
 			if wordStart := wordBlockStart(runes, start, i); wordStart > start {
 				// 词块 = [wordStart, 词块结束)
 				wordEnd := wordBlockEnd(runes, i)

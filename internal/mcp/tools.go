@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -281,13 +282,25 @@ func (s *Server) defineTools() []Tool {
 		},
 		{
 			Name: ToolSchema,
-			Description: "Read the complete writing reference in one call: all 21 node kinds " +
-				"with their prop keys, types and enums, the 20 built-in icon names, the layout " +
-				"fields and examples, the annotation target rule, the table cell separator, " +
-				"coordinate-space conventions, and every transaction op with its field shape. " +
-				"Call this before your first patch instead of guessing.",
-			InputSchema: json.RawMessage(emptySchema),
-			Call:        s.toolSchema,
+			Description: "Read the writing reference: all 21 node kinds with their prop keys, " +
+				"types and enums, the 20 built-in icon names, the layout fields and examples, " +
+				"the annotation target rule, the table cell separator, coordinate-space " +
+				"conventions, render/check rules, and every transaction op with its field " +
+				"shape. Call this before your first patch instead of guessing. The full " +
+				"document is 27 KB; if your context is limited, pass section \"overview\" " +
+				"first and pull \"kinds\", \"ops\", \"rules\" and \"examples\" only when needed.",
+			InputSchema: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"section": {
+						"type": "string",
+						"enum": ["all", "overview", "kinds", "ops", "rules", "examples"],
+						"description": "Slice to return. all (default) is the whole document; overview covers versions, coordinate/id/rect/search rules, layout, placement and icons; kinds covers the 21 node kinds; ops covers the transaction ops; rules covers render_rules, check_rules and annotation kinds; examples covers copy-pasteable snippets."
+					}
+				},
+				"additionalProperties": false
+			}`),
+			Call: s.toolSchema,
 		},
 	}
 }
@@ -424,6 +437,12 @@ func (s *Server) toolPatch(ctx context.Context, raw json.RawMessage) (any, error
 		}, &preview); err != nil {
 			return nil, err
 		}
+		if !preview.Valid {
+			// 预检判定整批会被拒：与真实提交失败**同一个信封**（isError + JSON），
+			// 调用方只写一套分支。payload 就是 PreviewResult 本身。
+			return nil, &toolError{Payload: preview,
+				Err: errors.New(preview.Error)}
+		}
 		return preview, nil
 	}
 
@@ -432,7 +451,11 @@ func (s *Server) toolPatch(ctx context.Context, raw json.RawMessage) (any, error
 		Summary: args.Summary,
 		Ops:     args.Ops,
 	}, &out); err != nil {
-		return nil, err
+		// 真实提交失败：与 dry_run 的失败同构（dry_run:false + valid:false + error）。
+		return nil, &toolError{
+			Payload: patchFailure{DryRun: false, Error: err.Error()},
+			Err:     err,
+		}
 	}
 	// Headless 模式：事务成功后立刻原子写回磁盘（Live 模式由 GUI 决定何时保存）。
 	if s.autosave != nil {
@@ -448,6 +471,17 @@ func (s *Server) toolPatch(ctx context.Context, raw json.RawMessage) (any, error
 		return nil, fmt.Errorf("transaction applied (revision %d) but the check failed: %w", out.Revision, err)
 	}
 	return patchResult{Event: out, Check: check}, nil
+}
+
+// patchFailure 是 patch 失败的统一信封。
+//
+// 两种模式（dry_run 真/假）失败时都回同一组键：dry_run、valid=false、error。
+// dry_run 的失败还带 revision 与预检事件（见 PreviewResult），这里只保证
+// "同一组键都在"，调用方因此不必写两套错误处理。
+type patchFailure struct {
+	DryRun bool   `json:"dry_run"`
+	Valid  bool   `json:"valid"`
+	Error  string `json:"error"`
 }
 
 // patchResult 是带体检的 patch 结果：与 CLI 的 `wf patch --check` 同构。
@@ -510,9 +544,21 @@ func affectedPages(ops []command.Op, defaultPage string) []string {
 	return ids
 }
 
-// toolSchema 返回完整的自描述文档：与 `wf schema` 逐字节同源。
-func (s *Server) toolSchema(_ context.Context, _ json.RawMessage) (any, error) {
-	return bridge.BuildSchema(), nil
+// toolSchema 返回自描述文档（或其中一个分片）：与 `wf schema` 逐字节同源。
+func (s *Server) toolSchema(_ context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		Section string `json:"section"`
+	}
+	if len(raw) > 0 {
+		if err := decodeArgs(raw, &args); err != nil {
+			return nil, err
+		}
+	}
+	out, err := bridge.BuildSchemaSection(args.Section)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *Server) toolSave(ctx context.Context, raw json.RawMessage) (any, error) {

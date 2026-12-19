@@ -40,7 +40,7 @@ func TestNodePropsAcceptsKnownKeys(t *testing.T) {
 	}`), &p); err != nil {
 		t.Fatalf("known keys rejected: %v", err)
 	}
-	if p.Shape != ShapeCapsule || p.Icon != "play" || p.ActiveIndex != 1 || p.Max != 100 {
+	if p.Shape != ShapeCapsule || p.Icon != "play" || p.ActiveIndex == nil || *p.ActiveIndex != 1 || p.Max != 100 {
 		t.Fatalf("decoded props = %+v", p)
 	}
 }

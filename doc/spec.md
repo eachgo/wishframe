@@ -68,7 +68,7 @@
 | `layout` | object | 容器排布：`mode`（`free` / `row` / `column` / `grid`）+ `gap`（`float64` 像素）、`padding`（`float64` 像素，标量而非四边对象）、`columns`（`int`，仅 grid，0 = 自动）、`clip`（`bool`）、`align`（`start` / `center` / `end` / `stretch`）、`justify`（`start` / `center` / `end` / `space-between` / `space-evenly`） |
 | `placement` | object | 可选定位与尺寸策略，见 3.2.1；决定部件参与流式排布还是按父容器做百分比/锚点定位 |
 | `text` / `props` | object | 控件语义属性（按钮文案、输入框 placeholder、表格列头、当前激活 tab、`shape`、`arrange`、字号字重、表格列宽与选中行等，见 3.2.2） |
-| `states` | array | 可选动态状态定义 `{name, text, visible[]}`。**`visible` 是白名单**：列出可见的直接子节点 ID，未列出的隐藏；空数组表示「不限制，全部可见」而不是全部隐藏。`text` 覆盖该节点文案，空串表示沿用 `props`。状态可读回：`doc.summary` 的页面、`page.tree` / `node.inspect` 的节点都会带 `states` 明细与 `active_state` |
+| `states` | array | 可选动态状态定义 `{name, text, visible[], hidden[]}`。`visible` 是**白名单**（只显示列出的直接子节点），`hidden` 是**排除名单**（隐藏列出的，其余照常显示）；两者互斥，同时非空整批拒绝；都空表示全部显示。名单里必须写直接子节点的 `id`（写名字会报错并提示正确 id）。`text` 覆盖该节点文案，空串表示沿用 `props`。状态可读回：`doc.summary` 的页面、`page.tree` / `node.inspect` 的节点都会带 `states` 明细与 `active_state` |
 | `children` | array | 子节点列表 |
 
 #### 3.2.1 `PlacementSpec`（定位与尺寸）
@@ -120,7 +120,12 @@
 | `selected_row` | `int`（0 起） | 高亮的行下标；`-1` 或省略表示没有选中行（用指针表达，所以"选中第 0 行"能区分于"没有选中"） |
 
 渲染：奇数行画极淡斑马纹，选中行画强调色淡底并加粗文字；体检的逐格溢出检查
-按**实际列宽**计算（不是平均分）。
+按**实际列宽**计算（不是平均分）。行高固定 24px、表头 26px（表头 + N 行 = 26 + 24N），
+放不下的行被截掉并由 `wf check` 报出。
+
+`active_index` / `selected_row` 用**指针**表达（`*int`）：显式写 `0` 指第一项，省略表示
+"没有指定"（渲染回落到第 0 项）。两者在 JSON 与 diff 里都保留 0——早期用
+`int + omitempty` 会把"选中第一项"吞成"未设置"。
 
 ### 3.3 内置语义控件集（21 种）
 
@@ -332,6 +337,22 @@ annotations.json      {annotations[]}
 `issues:null` 的空报告，问题与退出码一起被藏起来）。
 
 ### 6.2.1 自描述（`wf schema` / `wishframe_schema`）
+
+完整自描述约 27 KB，超出部分 MCP 客户端的单次内容上限（如 Pi）就会被截断在中间。
+因此自描述可以**按节拉取**（`wf schema --section <name>` / `wishframe_schema` 的
+`section` 参数）：
+
+| 分片 | 内容 | 约 |
+| :--- | :--- | :--- |
+| `all`（默认） | 全量，与无参 `wf schema` 逐字节一致 | 27 KB |
+| `overview` | 版本、坐标/ID/rect/search 规则、layout、placement、icons | 5.5 KB |
+| `kinds` | 21 种控件与各自的 props | 10 KB |
+| `ops` | 全部事务原语与字段形状 | 5 KB |
+| `rules` | `render_rules` + `check_rules` + 批注分类 | 5 KB |
+| `examples` | `add_node` / `add_annotation` / overlay / layout 示例 | 1.7 KB |
+
+分片由 `bridge.BuildSchemaSection` 唯一实现，CLI 与 MCP 都只是薄壳；未知分片名
+会返回列出合法值的错误。
 
 自描述文档由 `internal/bridge/schema.go` 的 `bridge.BuildSchema()` 唯一提供：
 CLI 与 MCP 都只是薄壳，因此两者输出逐字节同源（护栏测试直接比对两边的 JSON）。

@@ -356,21 +356,38 @@ func applySetState(doc *document.Document, op Op) error {
 
 	var states *[]document.NodeState
 	var active *string
+	// host 是被挂状态的容器（页面级状态挂在页面根容器上）：校验 visible/hidden
+	// 时用它取"直接子节点"集合。
+	var host *document.Node
 	switch {
 	case op.NodeID != "":
 		_, node, err := resolveNode(doc, op.PageID, op.NodeID)
 		if err != nil {
 			return err
 		}
-		states, active = &node.States, &node.ActiveState
+		states, active, host = &node.States, &node.ActiveState, node
 	case op.PageID != "":
 		page, ok := doc.FindPage(op.PageID)
 		if !ok {
 			return fmt.Errorf("unknown page %q", op.PageID)
 		}
-		states, active = &page.States, &page.ActiveState
+		states, active, host = &page.States, &page.ActiveState, page.Root
 	default:
 		return errors.New("set_state requires node_id or page_id")
+	}
+
+	// 两种过滤互斥：同时给出时"到底谁说了算"没有合理答案，直接拒绝。
+	if len(state.Visible) > 0 && len(state.Hidden) > 0 {
+		return errors.New("set_state: state.visible and state.hidden cannot both be set " +
+			"(visible is a whitelist, hidden is a blacklist; pick one)")
+	}
+	// 名单里的每一项必须是宿主的**直接子节点 ID**：这是渲染层唯一会读的东西，
+	// 写错了（或写成名字）不会报错但会静默失效，所以在这里拦住。
+	if err := checkStateIDs(host, "visible", state.Visible); err != nil {
+		return err
+	}
+	if err := checkStateIDs(host, "hidden", state.Hidden); err != nil {
+		return err
 	}
 
 	if name == "" {
@@ -405,6 +422,53 @@ func applySetState(doc *document.Document, op Op) error {
 		*active = name
 	}
 	return nil
+}
+
+// checkStateIDs 校验 state.visible / state.hidden 里的每一项都是 host 的直接子节点 ID。
+//
+// 写错时给出可执行的提示：如果那个字符串正好是某个直接子节点的**名字**，
+// 就把正确的 ID 直接写进错误里（did you mean id "n_0007"）——名字与 ID 长得像、
+// 写错了却完全静默，是这类字段最常见的坑。
+func checkStateIDs(host *document.Node, field string, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if host == nil {
+		return fmt.Errorf("set_state: %s refers to children of a container with no root", field)
+	}
+	byID := make(map[string]struct{}, len(host.Children))
+	byName := make(map[string]string, len(host.Children))
+	for _, c := range host.Children {
+		byID[c.ID] = struct{}{}
+		byName[c.Name] = c.ID
+	}
+	for _, want := range ids {
+		want = strings.TrimSpace(want)
+		if want == "" {
+			return fmt.Errorf("set_state: %s contains an empty id", field)
+		}
+		if _, ok := byID[want]; ok {
+			continue
+		}
+		if id, ok := byName[want]; ok {
+			return fmt.Errorf("set_state: state.%s lists %q, which is a name, not an id: "+
+				"did you mean id %q?", field, want, id)
+		}
+		return fmt.Errorf("set_state: state.%s lists %q, which is not a direct child of %q "+
+			"(use the child's id, not a nested node)", field, want, nodeLabel(host))
+	}
+	return nil
+}
+
+// nodeLabel 给错误信息用的容器标识（名字优先，退回 ID）。
+func nodeLabel(n *document.Node) string {
+	if n == nil {
+		return "?"
+	}
+	if n.Name != "" {
+		return n.Name
+	}
+	return n.ID
 }
 
 func applyAddAnnotation(doc *document.Document, op Op) error {

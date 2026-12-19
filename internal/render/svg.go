@@ -96,12 +96,14 @@ func PageSVG(page *document.Page, anns []document.Annotation, opts Options) stri
 	var badges []badge
 	renderNode(&b, page.Root, rects, seq, opts.Annotations, &badges)
 	for _, bd := range badges {
-		drawBadge(&b, bd.x, bd.y, bd.count)
+		x, y := clampBadge(bd.x, bd.y, page.Viewport)
+		drawBadge(&b, x, y, bd.count)
 	}
 	if opts.Annotations {
 		// 页面级批注从视口右上角往左排，不与第一个部件的徽标重叠。
 		for i, num := range pageSeq {
-			drawBadge(&b, page.Viewport.W-4-float64(i)*(badgeR*2+2), 4, num)
+			x, y := clampBadge(page.Viewport.W-4-float64(i)*(badgeR*2+2), 4, page.Viewport)
+			drawBadge(&b, x, y, num)
 		}
 	}
 	b.WriteString("</g>\n</svg>\n")
@@ -647,10 +649,7 @@ func drawSegmented(b *strings.Builder, props *document.NodeProps, r document.Rec
 	if len(items) == 0 {
 		items = []string{"One", "Two"}
 	}
-	active := props.ActiveIndex
-	if active < 0 || active >= len(items) {
-		active = 0
-	}
+	active := document.ActiveIndexOr(props, len(items), 0)
 	radius := math.Min(6, math.Min(r.W, r.H)/2)
 	fillRect(b, r, colFillSoft, colInk, 1, radius)
 	n := float64(len(items))
@@ -799,6 +798,25 @@ func irregularPoints(r document.Rect) string {
 		pts = append(pts, num(x)+","+num(y))
 	}
 	return strings.Join(pts, " ")
+}
+
+// clampBadge 把徽标圆心夹在页面视口内，避免满宽节点右边缘的批注钉压到画布边框。
+//
+// 徽标圆心在 (x, y)，半径 badgeR；留 2px 余量让圆整个落在视口里。页面比徽标
+// 还小时退化为居中，不至于把圆心算到负坐标去。
+func clampBadge(x, y float64, vp document.Viewport) (float64, float64) {
+	lo, hiX, hiY := badgeR+2, vp.W-badgeR-2, vp.H-badgeR-2
+	if hiX < lo {
+		x = vp.W / 2
+	} else {
+		x = math.Min(math.Max(x, lo), hiX)
+	}
+	if hiY < lo {
+		y = vp.H / 2
+	} else {
+		y = math.Min(math.Max(y, lo), hiY)
+	}
+	return x, y
 }
 
 func drawBadge(b *strings.Builder, x, y float64, count int) {
