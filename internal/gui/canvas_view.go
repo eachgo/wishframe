@@ -2,6 +2,7 @@ package gui
 
 import (
 	"math"
+	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -116,6 +117,35 @@ func (a *App) canvasPoint(x, y float64) (float64, float64) {
 	return snap.VP.ScreenToCanvas(x, y)
 }
 
+// followLink 沿节点的 link_page 跳到目标页（Ctrl/⌘ + 点击的落点）。
+//
+// 切页会清掉选中态（SetPage 自己就是"换页 + 清选区"），所以点完不会留下
+// 一个属于上一页的高亮框。目标无效时只提示、不改任何状态：原型里删掉一页
+// 之后旧链接还在，点它不该把编辑器带进一个不存在的页面。
+func (a *App) followLink(n *document.Node) {
+	if n == nil {
+		return
+	}
+	link := ""
+	if n.Props != nil {
+		link = strings.TrimSpace(n.Props.LinkPage)
+	}
+	if link == "" {
+		a.notify("「%s」没有设置跳转页面（检查器 → 跳转页面）", n.Name)
+		return
+	}
+	target, ok := a.ctl.Document().FindPage(link)
+	if !ok {
+		a.notify("「%s」指向的页面 %q 不存在，可在检查器里改或清空", n.Name, link)
+		return
+	}
+	if err := a.ctl.SetPage(target.ID); err != nil {
+		a.notifyErr("跳转失败：%s", humanError(err))
+		return
+	}
+	a.notify("已跳到「%s」", target.Name)
+}
+
 func (a *App) onCanvasPointer(ev ui.PointerEvent) {
 	snap := a.snap.Peek()
 	if snap == nil || snap.Page == nil {
@@ -140,6 +170,14 @@ func (a *App) onCanvasPointer(ev ui.PointerEvent) {
 		}
 		if ev.Button != 0 {
 			return
+		}
+		// Ctrl/⌘ + 点击：跟着 link_page 走一页。放在最前面，否则手柄与
+		// 拖动会先把这个组合键吃掉。
+		if ev.Mods&(ui.Ctrl|ui.Super) != 0 {
+			if node := HitTestNodeWithRects(snap.Page, snap.ComputedRects, cx, cy); node != nil {
+				a.followLink(node)
+				return
+			}
 		}
 		// 手柄优先：选中框下的角点/边点比部件本体更容易点中。
 		// 选中框画在"实际落点"上，命中判断也用同一个矩形。

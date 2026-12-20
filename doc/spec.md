@@ -151,6 +151,7 @@
 | 字段 | 取值 | 说明 |
 | :--- | :--- | :--- |
 | `column_widths` | `number[]` | 列宽**权重**：按比例分配表宽；省略、长度与 `columns` 不符、含非正数时退回等宽 |
+| `link_page` | `string` | 点击这个部件后跳转到的**页面 ID**（所有 kind 通用）。只记录目标页，不表达动画、条件分支或参数（那些写在 `behavior` 批注里）；空串表示没有跳转，显式写 `""` 在 `merge` 里等于清除。指向不存在的页面由体检的 `broken_link` 报出，GUI 与协议都不会自动改写它 |
 | `column_align` | `string[]` | 每列对齐：`left` / `center` / `right`（空串等于 left）；比 `columns` 短或缺项时，缺的列按 left 画 |
 | `selected_row` | `int`（0 起） | 高亮的行下标；**省略或 `-1` 表示没有选中行**（不会回落到第 0 行）。`0` 是有效值，指第一行 |
 
@@ -318,7 +319,7 @@ annotations.json      {annotations[]}
   - 中半区：语义节点大纲树，支持点击选中、双击或 `F2` 就地改名、`Delete` 删除、方向键在行间移动。画布上选中一个部件时，大纲会把那一行滚进视野（联动只滚动，不抢键盘焦点）。
   - 下半区：语义控件托盘，点击即插入到当前选中容器（或页面根）。
 - **体检（`wf check` 的界面入口）**：工具栏「体检」按钮跑一遍全文档检测（与 `wf check` / `wishframe_check` / `patch --check` **同一套规则**），有问题时按钮直接显示条数。
-  面板按页面分组列出全部 **7 类**诊断（`overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` / `caption_collision` / `unknown_icon` / `stale_state_ref`），**每条都能点**：点击即切到那一页、选中那个部件、并把画布移到它身上（已在可视区时不动）。清爽的页面只显示一行「通过」。
+  面板按页面分组列出全部 **8 类**诊断（`overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` / `caption_collision` / `unknown_icon` / `stale_state_ref` / `broken_link`），**每条都能点**：点击即切到那一页、选中那个部件、并把画布移到它身上（已在可视区时不动）。清爽的页面只显示一行「通过」。
 - **中央画布**：
   - 支持缩放、空格拖拽平移、网格开关与智能对齐吸附线（边缘/中线对齐）。
   - **光标反馈**：平移中显示抓握光标，按住空格（未按下鼠标）显示手掌光标，指针停在选中框的 8 向手柄上显示对应方向的缩放光标。键盘"按住即变、松开即恢复"读的是 mygo 的 `KeyDown` 信号，不轮询。
@@ -401,9 +402,9 @@ annotations.json      {annotations[]}
 | `page.tree` + `query` | **跨节点文本搜索** | 在 `name` / `label` / `text` / `placeholder` / `items` 里做大小写不敏感的子串匹配，返回 `{query, count, hits[]}`；每条命中带 `page_id` / `node_id` / `path`（从根到该节点的名字链）/ `field`（命中字段）/ `match` / `spatial_hint`。不传 `page` 搜全文档，传了只搜那一页；`items` 的每一项单独算一条命中（`wf tree --query`、MCP `wishframe_tree` 的 `query`） |
 | `node.inspect` | 检查单个部件详情 | 支持按 `name` 或 `id` 查询；返回完整 `rect`、计算后布局盒、父子关系、`props`、全部关联批注，以及节点 `states` 明细与 `active_state`。省略 `page` 时**遍历所有页面**：唯一命中直接返回，多页同名则返回列出候选页面的错误（不猜） |
 | `doc.diff` | 读取增量变更（高频） | 传入 `since_revision`，返回自上次读取以来的移动、缩放、重命名、增删节点与批注更新。快照来自**内存里的保留窗口**（200 条）：`since_revision` 太旧时返回"落后于保留窗口"，调用方回退全量读取；无头模式没有历史可回溯，请用 `git diff` 或重新读取全量 |
-| `page.snapshot` | 按需导出线框快照 | 纯 Go 渲染的自包含 SVG（`wf snapshot` 与 MCP `wishframe_snapshot` 共用），返回 SVG 文本与宽高元数据 |
+| `page.snapshot` | 按需导出线框快照 | `format` 省略或 `svg`：纯 Go 渲染的自包含 SVG，返回 SVG 文本与宽高元数据；`format:png`：由 GUI 进程用**同一份 Scene IR** 离屏栅格化（`scale` 0.5–3，默认 1），返回 `width_px` / `height_px` / `png_base64`。无头/离线模式要 PNG 得到 `CodeUnavailable`（提示改用 svg）。位图是纯页面内容，不含选中框/悬停框/标尺/网格（M5.3） |
 | `doc.annotations` | 列出批注 | 可按页面 / 分类 / 状态过滤（`wf annotations`） |
-| `doc.check` | 几何与文本体检 | **恒返回按页分组的 `CheckSet`**（`page` 给定时 `pages` 里只有那一页）。7 类诊断：`overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` / `caption_collision` / `unknown_icon` / `stale_state_ref`（`wf check`、`wf patch --check`）；`button` 的 `arrange=icon_only` 不参与文字检查；`placement.position=overlay` 豁免 `overlaps` |
+| `doc.check` | 几何与文本体检 | **恒返回按页分组的 `CheckSet`**（`page` 给定时 `pages` 里只有那一页）。8 类诊断：`overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` / `caption_collision` / `unknown_icon` / `stale_state_ref` / `broken_link`（`wf check`、`wf patch --check`）；`button` 的 `arrange=icon_only` 不参与文字检查；`placement.position=overlay` 豁免 `overlaps`；单页体检同样带着整份文档的页面 ID 集合，`broken_link` 不会因为只查一页而漏报 |
 | `doc.save` | 落盘 | 省略 `path` 写回当前文件；Live 模式下指定别的路径会被拒（换路径只能由桌面端"另存为"发起） |
 | `doc.search` | 跨节点文本搜索 | `{query, count, hits[]}`：在 name / label / text / placeholder / items 里做子串匹配。每条命中带 `page_id` / `node_id` / `path` / `field` / `match` / `spatial_hint`；`query` 为空是参数错误（`wf search`、`wishframe_search`） |
 | `doc.undo` / `doc.redo` | 共享撤销栈 | 与人类 `Ctrl+Z` / `Ctrl+Y` 同一条栈，事件作者记为 `agent`（GUI 会照常高亮）；受暂停门控；栈空返回 `CodeUnavailable`（`wf undo` / `wf redo`、`wishframe_undo` / `wishframe_redo`） |
@@ -443,6 +444,29 @@ annotations.json      {annotations[]}
 分片由 `bridge.BuildSchemaSection` 实现，未知分片名返回列出合法值的错误。
 它放在 `bridge` 而不是 `cli`，是为了让 `internal/mcp` 与 `internal/cli` 共用同一份元数据
 而互不依赖（两者都依赖 `bridge`，不会成环），且这一层不碰 `mygo`。
+
+#### 6.2.2 PNG 位图快照的依赖倒置
+
+`page.snapshot` 的 `format=png` 需要**离屏栅格化**，而栅格化要 mygo 的绘制与文字后端
+（字形、字重、CJK 折行），那是只有 GUI 进程里才有的东西。因此协议层只声明能力接口
+`bridge.LiveRasterizer`，由 `gui.BridgeBackend` 实现；`internal/render`、`internal/cli`、
+`internal/mcp` 一行 mygo 都不沾（`go list -deps ./cmd/wf` 仍是 0）。
+
+栅格化本身复用**同一份 Scene IR**（`render.BuildPageScene`），所以位图、画布、SVG 三点一致。
+实现细节与边界：
+
+- `ui.NewTester(view, w, h)` 起一个离屏窗口，`Tester.Image()` 拿到 CPU 光栅结果，
+  再用标准库 `image/png` 编码——纯 Go、零 cgo、无第三方依赖。
+- **只画页面内容**：页面背景 + 控件 + 文字；选中框、悬停框、标尺、编辑器网格、批注角标
+  属于编辑器辅助层，一律不进位图。
+- **无副作用**：每次抓取都在离屏窗口里画一页的深拷贝（`Bus.Document()` 本身就是克隆），
+  不切换当前页、不动选区、不动视口、不涨修订号；抓取全程串行化。
+- **边界（需要知道的一条）**：mygo 的 `Tester` 在构造时安装进程级诊断钩子
+  （`reactive.UntrackedRead` 等），公开 API 没有"卸载"。因此一次 PNG 抓取之后，
+  该进程内每一次未归类的信号读取都会向一个内部切片追加一条栈信息。对本项目影响有限
+  （抓图是按需动作，且 GUI 的读取几乎都在绑定里），但**不要**把它当成高频轮询的渲染器：
+  要连续出图就一次会话拍一张，或改用 `format=svg`。
+- 倍率 `scale` 限制在 0.5–3，并按边长 8192 px / 24 MP 设上限，避免荒谬参数变成 OOM。
 
 ### 6.3 核心写入原语（Transactional Write）
 
@@ -515,7 +539,8 @@ annotations.json      {annotations[]}
 | M4.3 安全与资源边界 | Live 保存路径限制、DNS 重绑定防护、发现文件归属、历史/归档/文档上限 | 对应单测通过（含 `-race`） | ✅ |
 | M5.1 单一渲染源 | `internal/render/scene.go` 的 Scene IR：21 种控件只排一次版，SVG 快照与画布共享 | 两个后端像素对照一致；`scene_test` 覆盖 21 种 kind 与坐标有限性 | ✅ |
 | M5.2 协议与查询面收口 | `doc.check` 单一封包、`doc.search`、`doc.undo/redo`、图标 20→28、`table.column_align`、`tx.preview` 的 `layout_notes` | 14 个 Bridge 方法 / 14 个 MCP 工具、28 图标、17 原语均有单测 | ✅ |
-| M5.3 对外分发 | 页面跳转连线（Flow，先评估）、位图快照、安装包与分发 | 待定 | — |
+| M5.3 轻量跳转与位图 | `props.link_page` + 检查器下拉 + `Ctrl+Click` 跳页；体检第 8 类 `broken_link`；`page.snapshot` 的 `format=png`（GUI 离屏栅格化，`scale` 0.5–3） | `link_test`（document / command / render / gui）全绿；位图有 PNG 头/尺寸/无副作用断言 | ✅ |
+| M5.4 对外分发 | 页面跳转连线（Flow，更强表达）、安装包与分发 | 待定 | — |
 
 ### 8.1 验证矩阵
 

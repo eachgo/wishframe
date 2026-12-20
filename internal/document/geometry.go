@@ -37,6 +37,9 @@ const (
 	// IssueStaleStateRef 表示 visible/hidden 里引用了已经不存在的子节点 ID
 	// （删节点或重挂载之后留下的悬空引用）。
 	IssueStaleStateRef = "stale_state_ref"
+	// IssueBrokenLink 表示 props.link_page 指向了一个不存在的页面 ID
+	// （页面被删掉、改名换了 ID，或者干脆是手写的错 ID）。
+	IssueBrokenLink = "broken_link"
 )
 
 // 标题带的固定高度（与渲染层一致）。
@@ -144,7 +147,27 @@ func (r CheckReport) IsClean() bool { return len(r.Issues) == 0 }
 //
 // 页面根自身不参与"溢出父容器"与"兄弟重叠"（它没有父/兄弟），
 // 但会参与"超出视口"（视口比根容器小的时候）。
+// CheckPage 对单页做体检。它不知道文档里还有哪些页面，因此不校验
+// props.link_page 指向的页面是否存在——需要那条诊断请用 CheckPages
+// （或 CheckPageKnown 并传入全部页面 ID）。
 func CheckPage(page *Page) CheckReport {
+	return checkPage(page, nil)
+}
+
+// CheckPageKnown 与 CheckPage 相同，但知道整份文档的页面 ID 集合，
+// 因此能报 broken_link。knownPageIDs 为 nil 时跳过这项检查。
+func CheckPageKnown(page *Page, knownPageIDs []string) CheckReport {
+	var known map[string]struct{}
+	if knownPageIDs != nil {
+		known = make(map[string]struct{}, len(knownPageIDs))
+		for _, id := range knownPageIDs {
+			known[id] = struct{}{}
+		}
+	}
+	return checkPage(page, known)
+}
+
+func checkPage(page *Page, knownPages map[string]struct{}) CheckReport {
 	report := CheckReport{
 		Issues: []Issue{},
 		Counts: map[string]int{},
@@ -223,6 +246,12 @@ func CheckPage(page *Page) CheckReport {
 
 		// unknown_icon：图标名不在内置清单里（渲染层会降级成缩写文字）。
 		if issue, ok := checkIconName(n); ok {
+			issue.PageID = page.ID
+			add(issue)
+		}
+
+		// broken_link：props.link_page 指向不存在的页面。
+		if issue, ok := checkPageLink(n, knownPages); ok {
 			issue.PageID = page.ID
 			add(issue)
 		}
@@ -453,6 +482,41 @@ func checkIconName(n *Node) (Issue, bool) {
 		NodeID: n.ID, NodeName: n.Name,
 		Message: sprintf("图标名「%s」不在内置清单里，画布会显示成缩写文字", icon),
 		Detail:  sprintf("icon=%q known=%s", icon, strings.Join(BuiltinIcons, ",")),
+		Rect:    &rr,
+	}, true
+}
+
+// pageIDSet 收集文档里全部页面 ID，供 broken_link 校验使用。
+func pageIDSet(doc *Document) map[string]struct{} {
+	out := make(map[string]struct{}, len(doc.Pages))
+	for i := range doc.Pages {
+		out[doc.Pages[i].ID] = struct{}{}
+	}
+	return out
+}
+
+// checkPageLink 报告 props.link_page 指向不存在的页面。
+//
+// knownPages 为 nil 表示调用方不知道文档里有哪些页面（直接调 CheckPage 的
+// 路径），此时一律不报——宁可少一条告警，也不要因为拿不到上下文就误报
+// 每一个跳转都是坏的。
+func checkPageLink(n *Node, knownPages map[string]struct{}) (Issue, bool) {
+	if n == nil || n.Props == nil || knownPages == nil {
+		return Issue{}, false
+	}
+	link := strings.TrimSpace(n.Props.LinkPage)
+	if link == "" {
+		return Issue{}, false
+	}
+	if _, ok := knownPages[link]; ok {
+		return Issue{}, false
+	}
+	rr := n.Rect
+	return Issue{
+		Kind: IssueBrokenLink, Severity: SeverityWarning,
+		NodeID: n.ID, NodeName: n.Name,
+		Message: sprintf("跳转目标页面「%s」不存在，点击不会跳转", link),
+		Detail:  sprintf("link_page=%q", link),
 		Rect:    &rr,
 	}, true
 }
@@ -758,8 +822,9 @@ func CheckPages(doc *Document, ids []string) (CheckSet, error) {
 		}
 	}
 
+	known := pageIDSet(doc)
 	for _, page := range pages {
-		report := CheckPage(page)
+		report := checkPage(page, known)
 		report.Revision = doc.Revision
 		out.Pages = append(out.Pages, report)
 		out.Errors += report.Errors
@@ -797,8 +862,9 @@ func CheckPagesUnknown(doc *Document, ids []string) CheckSet {
 			pages = append(pages, page)
 		}
 	}
+	known := pageIDSet(doc)
 	for _, page := range pages {
-		report := CheckPage(page)
+		report := checkPage(page, known)
 		report.Revision = doc.Revision
 		out.Pages = append(out.Pages, report)
 		out.Errors += report.Errors

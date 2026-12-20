@@ -605,6 +605,8 @@ func MergeProps(base, patch *document.NodeProps) *document.NodeProps {
 		case document.PropSelectedRow:
 			row := *patch.SelectedRow
 			out.SelectedRow = &row
+		case document.PropLinkPage:
+			out.LinkPage = patch.LinkPage
 		}
 	}
 	return out

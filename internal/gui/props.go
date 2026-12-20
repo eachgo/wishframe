@@ -34,6 +34,7 @@ const (
 	propFontWeight   = "font_weight"
 	propColumnWidths = "column_widths"
 	propColumnAlign  = "column_align"
+	propLinkPage     = "link_page"
 	propSelectedRow  = "selected_row"
 	propActiveIndex  = "active_index"
 	propDisabled     = "disabled"
@@ -120,6 +121,15 @@ func (c *Controller) SetSelectedPropText(field, value string) (command.Event, er
 				return err
 			}
 			p.ColumnWidths = widths
+		case propLinkPage:
+			// 空串是"清除跳转"；非空必须是文档里真实存在的页面 ID。
+			link := strings.TrimSpace(value)
+			if link != "" {
+				if _, ok := c.Document().FindPage(link); !ok {
+					return fmt.Errorf("gui: unknown page %q", link)
+				}
+			}
+			p.LinkPage = link
 		case propColumnAlign:
 			aligns := splitList(value)
 			for i, a := range aligns {
@@ -298,6 +308,8 @@ func PropTextValue(n *document.Node, field string) string {
 		return strings.Join(parts, ", ")
 	case propColumnAlign:
 		return strings.Join(p.ColumnAlign, ", ")
+	case propLinkPage:
+		return p.LinkPage
 	case propSelectedRow:
 		if p.SelectedRow == nil {
 			return ""

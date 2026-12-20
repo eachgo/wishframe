@@ -88,7 +88,7 @@ func PageSVG(page *document.Page, anns []document.Annotation, opts Options) stri
 	})
 	writeScene(&b, scene)
 	if opts.Annotations {
-		writeBadges(&b, page, anns)
+		writeBadges(&b, scene, page, anns)
 	}
 	b.WriteString("</g>\n</svg>\n")
 	return b.String()
@@ -284,12 +284,15 @@ func annotationSequence(anns []document.Annotation, pageID string) (map[string][
 }
 
 // writeBadges 在节点右上角画批注序号角标，再画页面级批注。
-func writeBadges(b *strings.Builder, page *document.Page, anns []document.Annotation) {
+//
+// 复用 PageSVG 已经构建好的 Scene 取节点矩形，不在这里重建一次排版：
+// 两次 BuildPageScene 的结果虽然相同，但会让"排版只有一处"这条约束在
+// 调用图里破功，也白白多做一遍遍历。
+func writeBadges(b *strings.Builder, scene *Scene, page *document.Page, anns []document.Annotation) {
 	seq, pageSeq := annotationSequence(anns, page.ID)
 	if len(seq) == 0 && len(pageSeq) == 0 {
 		return
 	}
-	scene := BuildPageScene(page, BuildOptions{})
 	for _, op := range scene.Ops {
 		if op.Kind != OpBeginNode {
 			continue

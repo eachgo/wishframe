@@ -23,6 +23,10 @@ func (b BridgeBackend) OwnsSavePath() bool { return true }
 
 var _ bridge.LiveSaver = BridgeBackend{}
 
+// SnapshotPNG（见 snapshot.go）让 GUI 后端同时是 Bridge 的栅格化能力：
+// page.snapshot 的 format=png 只有在线会话才拿得到。
+var _ bridge.LiveRasterizer = BridgeBackend{}
+
 // FilePath 返回当前文档的落地路径，未保存时为空。
 func (b BridgeBackend) FilePath() string { return b.Controller.Path() }
 

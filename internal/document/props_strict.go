@@ -43,7 +43,15 @@ func (p *NodeProps) UnmarshalJSON(data []byte) error {
 		}
 		return err
 	}
-	*p = NodeProps(tmp)
+	np := NodeProps(tmp)
+	// 记录 link_page 是否显式出现：空串用于 merge 时清除跳转。
+	var probe struct {
+		LinkPage *string `json:"link_page"`
+	}
+	if err := json.Unmarshal(data, &probe); err == nil && probe.LinkPage != nil {
+		np.linkPageSet = true
+	}
+	*p = np
 	return nil
 }
 
@@ -81,6 +89,7 @@ func (p *NodeProps) PresentKeys() []string {
 	add(len(p.ColumnWidths) > 0, PropColumnWidths)
 	add(len(p.ColumnAlign) > 0, PropColumnAlign)
 	add(p.SelectedRow != nil, PropSelectedRow)
+	add(p.LinkPage != "" || p.linkPageSet, PropLinkPage)
 	return out
 }
 

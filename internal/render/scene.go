@@ -91,6 +91,7 @@ const (
 	SceneTableHeadH = 26.0 // 表格表头
 	SceneCheckBox   = 14.0 // 勾选框边长
 	SceneBadgeR     = 8.0  // 批注角标半径
+	SceneLinkBadgeR = 5.5  // 页面跳转角标半径
 )
 
 // 与既有实现保持同名，避免内部调用点大改。
@@ -101,6 +102,7 @@ const (
 	tableHeadH = SceneTableHeadH
 	checkBox   = SceneCheckBox
 	badgeR     = SceneBadgeR
+	linkBadgeR = SceneLinkBadgeR
 )
 
 // OpKind 是绘制原语类型。
@@ -247,7 +249,39 @@ func buildNode(sb *sceneBuilder, n *document.Node, rects map[string]document.Rec
 	if clipped {
 		sb.add(DrawOp{Kind: OpPopClip})
 	}
+	// 页面跳转角标画在子节点之后：它是"这个部件可点"的提示，不该被自己的
+	// 内容盖住。只有真的写了 link_page 才画，没有跳转的文档输出零漂移。
+	if r.W > 2*SceneLinkBadgeR && r.H > 2*SceneLinkBadgeR {
+		if _, ok := nodeLinkPage(n); ok {
+			drawLinkBadge(sb, r)
+		}
+	}
 	sb.add(DrawOp{Kind: OpEndNode, NodeID: n.ID, NodeKind: n.Kind, Name: n.Name, NodeRect: r})
+}
+
+// nodeLinkPage 返回节点的跳转目标页面 ID（没写就是 false）。
+func nodeLinkPage(n *document.Node) (string, bool) {
+	if n == nil || n.Props == nil {
+		return "", false
+	}
+	link := strings.TrimSpace(n.Props.LinkPage)
+	return link, link != ""
+}
+
+// drawLinkBadge 在节点右上角画一枚克制的跳转角标：accent 实心圆 + 白色小箭头。
+//
+// 刻意不做成"鼠标手型 + 下划线"那种重提示：线框稿里满屏的跳转会让画面变吵，
+// 一枚 11px 的角标既能被看见，也不遮挡正文（正文从 r.X+内边距 起笔）。
+func drawLinkBadge(sb *sceneBuilder, r document.Rect) {
+	cx := r.X + r.W - linkBadgeR - 3
+	cy := r.Y + linkBadgeR + 3
+	sb.circle(cx, cy, linkBadgeR, ColorAccent, ColorNone, 0)
+	// 箭头 ">"：两段折线，笔画宽度 1.4，白色，压在同一枚圆心上。
+	sb.polyline([]Point{
+		{X: cx - 1.6, Y: cy - 2.4},
+		{X: cx + 1.4, Y: cy},
+		{X: cx - 1.6, Y: cy + 2.4},
+	}, ColorNone, ColorOnBadge, 1.4)
 }
 
 // ── 21 种控件的排版 ─────────────────────────────────────────────────────────

@@ -212,6 +212,20 @@ type NodeProps struct {
 	// table：高亮的行下标（0 起）。nil 或 -1 表示没有选中行——用指针是为了让
 	// "选中第 0 行"和"没有选中"能区分开（int 的 0 与省略在 JSON 里分不清）。
 	SelectedRow *int `json:"selected_row,omitempty"`
+
+	// linkPageSet 记录解码时 link_page 是否**出现过**（哪怕是空串）。
+	//
+	// merge:true 的语义是"只覆盖给了值的字段"，而 LinkPage 用 omitempty，
+	// "" 与"没写"在结构体里长得一样。要让 `{"link_page":""}` 真的清除跳转，
+	// 就必须在解码时把"出现过"这件事记下来。
+	linkPageSet bool
+
+	// LinkPage 是这个部件点击后要跳转到的页面 ID（如 "p_checkout"）。
+	//
+	// 只记录"跳到哪一页"，不表达转场动画、条件分支或参数——那是原型的
+	// 说明文字（behavior 批注）该写的事。空串表示没有跳转；显式写 "" 在
+	// merge 里等于清除。
+	LinkPage string `json:"link_page,omitempty"`
 }
 
 // Clone 深拷贝属性（切片与指针独立）。

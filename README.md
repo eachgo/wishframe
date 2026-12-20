@@ -77,6 +77,7 @@ go run ./cmd/wf --file proto.wfp --headless tree         # 归档同样能读、
 | 智能体改动 | 有改动时工具栏出现「定位变更」；连接面板里列出最近 8 次变更，可逐条定位 |
 | 暂停智能体 | 连接面板「暂停接收改动」：暂停后 `tx.apply` 被拒，读取与保存照常；状态栏常驻提示 |
 | 钉批注 | 画布上右键部件，或在检查器底部填 kind + body |
+| 页面跳转 | 检查器「跳转页面 link_page」下拉选目标页（取值是页面 ID，标签是「标题 (ID)」），旁边的「跳转」按钮直接预览；画布上 `Ctrl+Click`（macOS `⌘+Click`）带链接的部件即切页并清空选区，目标页不存在时只在状态栏提示 |
 | 撤销 / 重做 | `Ctrl+Z` / `Ctrl+Y`、`Ctrl+Shift+Z` |
 | 保存 / 另存为 | `Ctrl+S` / `Ctrl+Shift+S`（首次保存走原生对话框，默认补 `.wfp`） |
 | 打开 | `Ctrl+O`，或首屏「打开文件…」；「最近打开」可回到上次的文件 |
@@ -111,8 +112,8 @@ GUI 与 CLI 共用一套 JSON-RPC 2.0 方法与同一份命令总线：智能体
 | `wf annotations [--page] [--kind] [--status]` | 批注列表 | 完整批注（id/target/author/kind/body/status）与总数，可按页/分类/状态过滤 |
 | `wf search <文字> [--page <p>]` | **跨节点文本搜索** | `{query,count,hits[]}`：命中带页、节点、路径、命中字段与方位；不传 `--page` 搜全文档 |
 | `wf undo` / `wf redo` | **共享撤销栈** | 与人类 `Ctrl+Z` / `Ctrl+Y` 同一条栈，作者记为 `agent`；无头模式没有历史，会明确报错 |
-| `wf check [--page <p>] [--all] [--strict]` | **几何与文本体检** | 恒返回按页分组的报告（`--page` 时只有一页）；7 类诊断（`overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` / `caption_collision` / `unknown_icon` / `stale_state_ref`），每条带 `node_id`、`severity` 与中文说明 |
-| `wf snapshot [--page] [--out f.svg] [--annotations]` | **SVG 视觉快照** | 纯 Go 渲染整页线框；传 `--out` 写文件并输出元信息 JSON，省略则直接把 SVG 打到 stdout |
+| `wf check [--page <p>] [--all] [--strict]` | **几何与文本体检** | 恒返回按页分组的报告（`--page` 时只有一页）；8 类诊断（`overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` / `caption_collision` / `unknown_icon` / `stale_state_ref` / `broken_link`），每条带 `node_id`、`severity` 与中文说明 |
+| `wf snapshot [--page] [--format svg\|png] [--scale n] [--out f] [--annotations]` | **视觉快照** | `svg`（默认）纯 Go 渲染整页线框，省略 `--out` 直接把 SVG 打到 stdout；`png` 由在线 GUI 离屏栅格化，`--scale` 0.5–3，省略 `--out` 只回元数据与 base64（二进制不进终端） |
 
 全局选项：`--file <path>`（无头模式必需）、`--bridge <discovery.json>`、`--headless`。
 每个子命令都支持 `wf <cmd> --help`：**在连接 Bridge、检查 `--file` 之前**就打印用法并退出 0，
@@ -144,7 +145,7 @@ GUI 与 CLI 共用一套 JSON-RPC 2.0 方法与同一份命令总线：智能体
 ```bash
 wf --file proto.wfp --headless snapshot --out scratch/proto.svg   # 写 SVG + 元信息
 wf --file proto.wfp --headless snapshot | head -c 200             # 直接看 SVG 文本
-wf --file proto.wfp --headless check                              # 7 类几何/文本体检
+wf --file proto.wfp --headless check                              # 8 类几何/文本体检
 wf --file proto.wfp --headless annotations --status open          # 未解决批注
 ```
 
@@ -255,9 +256,9 @@ wf --file scratch/app.wfp --headless snapshot --out preview.svg         # 5 出�
 
 ## 当前状态
 
-**M0–M5.2 已完成**：文档内核与命令总线、`mygo` 线框画布、DevTools Bridge 与 `wf`、
+**M0–M5.3 已完成**：文档内核与命令总线、`mygo` 线框画布、DevTools Bridge 与 `wf`、
 动态状态与自动布局、布局引擎 v2（`PlacementSpec`）、21 种控件与 28 枚内置图标、MCP Server
-（14 个工具）、ZIP/JSON 双存储、单一 Scene 渲染源（M5.1），以及协议与查询面收口（M5.2）。
+（14 个工具）、ZIP/JSON 双存储、单一 Scene 渲染源（M5.1）、协议与查询面收口（M5.2）、轻量页面跳转与 PNG 位图快照（M5.3）。
 路线图与验收标准见 [`doc/spec.md` §8](doc/spec.md)。
 
 门禁：`gofmt` / `go build` / `go vet` / `go tool mygo vet` / `go test -race ./...` 全绿。
@@ -332,7 +333,8 @@ Wishframe/
 | M4.3 | 安全与资源边界：Live 保存路径、DNS 重绑定、历史/归档/文档上限 | ✅ |
 | M5.1 | 单一渲染源：`internal/render/scene.go` 的 Scene IR，SVG 与画布共享排版 | ✅ |
 | M5.2 | 协议收口：`doc.check` 单一封包、`doc.search`、`doc.undo/redo`、28 图标、`column_align`、`layout_notes` | ✅ |
-| M5.3 | 页面跳转连线（先评估）、位图快照、分发 | — |
+| M5.3 | 轻量页面跳转（`link_page` + `Ctrl+Click`）、`broken_link` 体检、PNG 位图快照 | ✅ |
+| M5.4 | 更强的跳转连线（Flow）、分发 | — |
 
 完整的目标范围与验收标准见 [`doc/spec.md` §8](doc/spec.md)（那才是权威版本，本表只做导航）。
 

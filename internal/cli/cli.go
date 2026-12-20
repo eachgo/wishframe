@@ -11,6 +11,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -67,7 +68,7 @@ const usage = `wf — 愿型（Wishframe）命令行工具
   undo / redo                           在共享撤销栈上回退/重做一步（Live GUI 会话内有效）
   annotations [--page|--kind|--status]  列出批注（可过滤）
   check [--page <id|name>]              页面几何与文本体检
-  snapshot [--page|--out|--annotations] SVG 线框快照（离线可用）
+  snapshot [--page|--format|--scale|--out] 线框快照：SVG 离线可用，PNG 需 GUI 在线
   schema                               输出协议自描述（离线，写 patch 前先读）
   new <path> [--title|--page|--viewport|--layout]
                                        离线创建一份干净原型
@@ -625,21 +626,67 @@ func (a *app) runCheck(sess *session) error {
 // checkIssueCount 取按页分组报告的诊断总数。
 func checkIssueCount(set document.CheckSet) int { return set.Errors + set.Warnings }
 
-// runSnapshot 渲染 SVG 快照：传 --out 写文件并输出元信息，否则把 SVG 打到 stdout。
+// runSnapshot 渲染快照。
+//
+// SVG（默认）：--out 写文件并输出元信息，否则把 SVG 文本打到 stdout（方便管道）。
+// PNG：只有 --out 会写出文件——二进制倒进终端只会毁掉终端，也让 JSON 契约失真，
+// 因此没有 --out 时只回一份元数据并提示怎么拿文件。
 func (a *app) runSnapshot(sess *session) error {
 	fs := a.flagSet("snapshot")
 	page := fs.String("page", "", "页面 ID 或语义名")
-	outPath := fs.String("out", "", "SVG 输出路径（省略则直接输出 SVG 文本）")
+	outPath := fs.String("out", "", "输出路径（省略时 SVG 打到 stdout，PNG 只回元数据）")
 	annotations := fs.Bool("annotations", false, "绘制未解决批注角标")
+	format := fs.String("format", "svg", "输出格式：svg 或 png")
+	scale := fs.Float64("scale", 1, "PNG 像素倍率（0.5–3，默认 1）")
 	if err := parseFlags(fs, a.opts.rest); err != nil {
 		return usagef("snapshot: %v", err)
+	}
+	want := strings.ToLower(strings.TrimSpace(*format))
+	switch want {
+	case "", "svg", "png":
+	default:
+		return usagef("snapshot: --format 只能是 svg 或 png")
 	}
 	var res bridge.SnapshotResult
 	if err := sess.call(bridge.MethodSnapshot, bridge.SnapshotParams{
 		Page: *page, Annotations: *annotations, Inline: true,
+		Format: want, Scale: *scale,
 	}, &res); err != nil {
 		return err
 	}
+
+	if res.Format == bridge.SnapshotFormatPNG {
+		raw, decErr := base64.StdEncoding.DecodeString(res.PNGBase64)
+		if decErr != nil {
+			return fmt.Errorf("snapshot: 解码 PNG 失败：%w", decErr)
+		}
+		if *outPath == "" {
+			return a.printJSON(map[string]any{
+				"format":    res.Format,
+				"page_id":   res.PageID,
+				"width":     res.WidthPx,
+				"height":    res.HeightPx,
+				"scale":     res.Scale,
+				"bytes":     res.Bytes,
+				"base64":    res.PNGBase64,
+				"hint":      "加 -o <路径> 直接写 PNG 文件；不加时只能给你 base64 与元数据",
+				"page_path": a.opts.file,
+			})
+		}
+		if err := writeFileAtomic(*outPath, raw); err != nil {
+			return err
+		}
+		return a.printJSON(map[string]any{
+			"path":    *outPath,
+			"format":  res.Format,
+			"page_id": res.PageID,
+			"width":   res.WidthPx,
+			"height":  res.HeightPx,
+			"scale":   res.Scale,
+			"bytes":   len(raw),
+		})
+	}
+
 	if *outPath == "" {
 		// 直接把 SVG 文本打到 stdout，方便管道。
 		_, err := io.WriteString(a.stdout, res.SVG)
@@ -650,6 +697,7 @@ func (a *app) runSnapshot(sess *session) error {
 	}
 	return a.printJSON(map[string]any{
 		"path":    *outPath,
+		"format":  bridge.SnapshotFormatSVG,
 		"page_id": res.PageID,
 		"width":   res.Width,
 		"height":  res.Height,

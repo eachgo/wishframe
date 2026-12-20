@@ -1,9 +1,12 @@
 package bridge
 
 import (
+	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -43,6 +46,30 @@ type AgentGate interface {
 	// AgentPaused 报告是否拒绝智能体的写事务。
 	AgentPaused() bool
 }
+
+// LiveRasterizer 是可选能力：把一页线框离屏栅格化成 PNG。
+//
+// 只有 GUI 后端实现它——栅格化要 mygo 的绘制与文字后端，那是 GUI 进程里才
+// 有的东西。无头模式（CLI / MCP over .wfp）不实现，page.snapshot 会明确告诉
+// 调用方"这里只有 SVG"。
+type LiveRasterizer interface {
+	// SnapshotPNG 按 scale 倍率渲染 pageID 那一页，返回 PNG 字节与像素尺寸。
+	// 实现必须不改变任何用户可见状态（当前页、选区、滚轮缩放）。
+	SnapshotPNG(ctx context.Context, pageID string, scale float64) (pngBytes []byte, width, height int, err error)
+}
+
+// 快照格式与倍率的取值边界。
+const (
+	SnapshotFormatSVG = "svg"
+	SnapshotFormatPNG = "png"
+	// SnapshotMinScale / SnapshotMaxScale 是 png 倍率的闭区间。
+	SnapshotMinScale = 0.5
+	SnapshotMaxScale = 3.0
+)
+
+// ErrRasterizerUnavailableMsg 是"要 PNG 但没有栅格化后端"时的提示。
+const ErrRasterizerUnavailableMsg = "PNG 快照需要运行中的 Wishframe 窗口（离屏栅格化在 GUI 进程里）" +
+	"；无头/离线模式请用 format=\"svg\"，或先 `wf --gui` 打开文档再要 PNG"
 
 // ErrAgentPausedMsg 是暂停期间拒绝写入的错误文案（GUI 与 CLI 共用同一句）。
 const ErrAgentPausedMsg = "人类已在 Wishframe 中暂停接收智能体改动（读取接口仍然可用）"
@@ -559,6 +586,16 @@ func (h *Handler) snapshot(raw json.RawMessage) (any, *RPCError) {
 	if rerr != nil {
 		return nil, rerr
 	}
+
+	format, scale, rerr := snapshotFormat(p.Format, p.Scale)
+	if rerr != nil {
+		return nil, rerr
+	}
+
+	if format == SnapshotFormatPNG {
+		return h.snapshotPNG(page.ID, scale)
+	}
+
 	opts := render.DefaultOptions()
 	opts.Annotations = p.Annotations
 	svg := render.PageSVG(page, doc.Annotations, opts)
@@ -567,11 +604,60 @@ func (h *Handler) snapshot(raw json.RawMessage) (any, *RPCError) {
 		Width:  page.Viewport.W + opts.Margin*2,
 		Height: page.Viewport.H + opts.Margin*2,
 		Bytes:  len(svg),
+		Format: SnapshotFormatSVG,
 	}
 	if p.Inline {
 		out.SVG = svg
 	}
 	return out, nil
+}
+
+// snapshotFormat 归一化并校验 format/scale。
+//
+// 空串是 svg（旧调用方一个字段都不传）。PNG 的倍率必须在
+// [SnapshotMinScale, SnapshotMaxScale] 里，NaN/Inf 一律当参数错误——它们
+// 会一路传到像素尺寸上，最后变成"make([]image, NaN)"这种难以追查的崩溃。
+func snapshotFormat(format string, scale float64) (string, float64, *RPCError) {
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "", SnapshotFormatSVG:
+		return SnapshotFormatSVG, 1, nil
+	case SnapshotFormatPNG:
+	default:
+		return "", 0, newError(CodeInvalidParams, nil,
+			"format must be \"svg\" or \"png\"")
+	}
+	if scale == 0 {
+		scale = 1
+	}
+	if math.IsNaN(scale) || math.IsInf(scale, 0) ||
+		scale < SnapshotMinScale || scale > SnapshotMaxScale {
+		return "", 0, invalidParams("scale must be a number between %g and %g",
+			SnapshotMinScale, SnapshotMaxScale)
+	}
+	return SnapshotFormatPNG, scale, nil
+}
+
+// snapshotPNG 走注入的栅格化后端。
+func (h *Handler) snapshotPNG(pageID string, scale float64) (any, *RPCError) {
+	rz, ok := h.backend.(LiveRasterizer)
+	if !ok {
+		return nil, unavailable("%s", ErrRasterizerUnavailableMsg)
+	}
+	png, w, hh, err := rz.SnapshotPNG(context.Background(), pageID, scale)
+	if err != nil {
+		return nil, unavailable("rasterize page: %s", err.Error())
+	}
+	return SnapshotResult{
+		PageID:    pageID,
+		Width:     float64(w),
+		Height:    float64(hh),
+		Bytes:     len(png),
+		Format:    SnapshotFormatPNG,
+		WidthPx:   w,
+		HeightPx:  hh,
+		Scale:     scale,
+		PNGBase64: base64.StdEncoding.EncodeToString(png),
+	}, nil
 }
 
 // ── 辅助 ────────────────────────────────────────────────────────────────────

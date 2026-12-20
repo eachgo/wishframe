@@ -226,6 +226,11 @@ type SnapshotParams struct {
 	Page        string `json:"page,omitempty"`
 	Annotations bool   `json:"annotations,omitempty"`
 	Inline      bool   `json:"inline,omitempty"`
+	// Format 是 "svg"（默认）或 "png"。png 需要注入一个 LiveRasterizer：
+	// 离屏栅格化要 mygo 的文字与绘制后端，只有 GUI 进程里才有。
+	Format string `json:"format,omitempty"`
+	// Scale 是 png 的像素倍率（1 表示 1:1），限制在 0.5–3.0。
+	Scale float64 `json:"scale,omitempty"`
 }
 
 // ── 各方法的强类型结果 ──────────────────────────────────────────────────────
@@ -285,6 +290,16 @@ type SnapshotResult struct {
 	Height float64 `json:"height"`
 	Bytes  int     `json:"bytes"`
 	SVG    string  `json:"svg,omitempty"`
+
+	// Format 回显实际产出的形态（"svg" / "png"），旧客户端可以只看 SVG。
+	Format string `json:"format,omitempty"`
+	// WidthPx / HeightPx 是位图的像素尺寸（Scale 之后的），SVG 模式下省略。
+	WidthPx  int `json:"width_px,omitempty"`
+	HeightPx int `json:"height_px,omitempty"`
+	// Scale 回显实际使用的倍率（png 模式）。
+	Scale float64 `json:"scale,omitempty"`
+	// PNGBase64 是 base64 编码的 PNG 字节（png 模式）。
+	PNGBase64 string `json:"png_base64,omitempty"`
 }
 
 // Methods 返回全部方法名（已排序的副本，便于稳定输出帮助信息）。

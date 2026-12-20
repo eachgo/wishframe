@@ -267,6 +267,9 @@ func (a *App) propField(n *document.Node, field string) {
 	case propRatio, propMin, propMax, propValue, propActiveIndex, propSelectedRow:
 		a.numericPropField(field)
 		return
+	case propLinkPage:
+		a.linkPageField(n)
+		return
 	case propFontSize:
 		a.selectPropField(field, document.AllFontSizes, func(v string) string {
 			if v == "" {
@@ -332,6 +335,67 @@ func (a *App) propField(n *document.Node, field string) {
 			}
 		})
 		return input
+	})
+}
+
+// linkPageField 渲染"跳转页面"下拉：第一项是（无），其余是文档里的每一页。
+//
+// 下拉的取值是页面 ID，标签写成「Title (ID)」——ID 是写进文档的东西，标题
+// 是人认得出的东西，两个都要露出来。旁边的跳转按钮只在目标确实存在时可点，
+// 编辑原型时能立刻预览"点下去会去哪一页"。
+func (a *App) linkPageField(n *document.Node) {
+	sig := a.propDrafts[propLinkPage]
+	if sig == nil || n == nil {
+		return
+	}
+	doc := a.ctl.Document()
+	ids := make([]string, 0, len(doc.Pages)+1)
+	ids = append(ids, "")
+	labels := make(map[string]string, len(doc.Pages)+1)
+	labels[""] = "（无跳转）"
+	for i := range doc.Pages {
+		pg := &doc.Pages[i]
+		ids = append(ids, pg.ID)
+		labels[pg.ID] = pg.Name + " (" + pg.ID + ")"
+	}
+	target := strings.TrimSpace(sig.Peek())
+	_, valid := doc.FindPage(target)
+
+	a.fieldKeyHint("跳转页面 link_page", propErrorKey(propLinkPage), a.propHint(n, propLinkPage), func() ui.Element {
+		return ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Gap(gapTight),
+			s.Align(s.Center), s.Width(s.Fill))).Children(func() {
+			// 下拉必须在这个 Children 回调里创建：元素在创建时就挂到当时的
+			// 父节点上，在回调外建好再塞进来，它会留在外层列里独占一行，
+			// 按钮就被挤到下面去了。
+			ui.Column().Style(s.Of(s.Grow(1), s.Shrink(1), s.MinWidth(0))).Children(func() {
+				ui.SelectNamed(sig, ids, func(v string) string {
+					if label, ok := labels[v]; ok {
+						return label
+					}
+					// 目标页被删掉了：仍然显示它，让人看见"这里指向了一个不存在的页面"。
+					return v + "（已不存在）"
+				}).
+					Label("跳转页面 link_page").
+					OnChange(func() {
+						if _, err := a.ctl.SetSelectedPropText(propLinkPage, sig.Peek()); err != nil {
+							if err == ErrNoChange {
+								a.clearFieldError(propErrorKey(propLinkPage))
+								return
+							}
+							a.setFieldError(propErrorKey(propLinkPage), humanError(err))
+							return
+						}
+						a.clearFieldError(propErrorKey(propLinkPage))
+					}).
+					Style(s.Of(s.Width(s.Fill)))
+			})
+			// 目标不存在时按钮直接禁用：可点却什么都不发生比点不动更让人困惑。
+			ui.Button("跳转").Style(s.Of(s.Shrink(0))).OnClick(func() {
+				if err := a.ctl.SetPage(target); err != nil {
+					a.notifyErr("跳转失败：%s", humanError(err))
+				}
+			}).Disabled(!valid || target == "")
+		})
 	})
 }
 

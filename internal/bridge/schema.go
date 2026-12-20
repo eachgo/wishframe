@@ -313,6 +313,13 @@ func checkRules() []SchemaRule {
 			"button 的 arrange=icon_only 不画文案，因此不参与文字检查。"},
 		{Key: "unknown_icon", Rule: "props.icon 不在内置清单里时报 unknown_icon 警告" +
 			"（渲染层仍会降级显示前几个字符）。"},
+		{Key: "snapshot_formats", Rule: "page.snapshot 默认 format=svg（纯 Go，离线可用，" +
+			"带 width/height/bytes）；format=png 由 GUI 进程的离屏栅格化产出，" +
+			"scale 取 0.5–3（默认 1），结果带 width_px/height_px/png_base64。" +
+			"无头/离线模式要 PNG 会得到 code -32004（改用 svg）。"},
+		{Key: "broken_link", Rule: "props.link_page 指向的页面 ID 不在文档里时报 broken_link" +
+			"（点击不会跳转）。单页体检也带着整份文档的页面 ID 集合，因此 page 参数" +
+			"不会让这条诊断漏报。"},
 		{Key: "table_cell_checks", Rule: "表格逐行用 | 拆格、逐格与该列可用宽度比较，" +
 			"报错里带行号、列号与列头；不拿整行（含 |）和首列宽度比。"},
 		{Key: "severity", Rule: "目前所有诊断都是 warning：它们描述「画出来会和预期不同」，" +

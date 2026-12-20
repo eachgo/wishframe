@@ -135,7 +135,7 @@ layout 语义、批注分类、placement 字段、全部事务原语与字段形
 
 用法: wf check [--page <id|name>] [--all] [--pages a,b] [--strict]
 
-输出七类诊断（每条带 node_id、severity、说明）：
+输出八类诊断（每条带 node_id、severity、说明）：
   overlaps           同级兄弟重叠（排除 overlay/百分比锚点定位的浮动节点）
   out_of_parent      子节点超出父容器
   out_of_viewport    节点超出页面视口
@@ -144,6 +144,7 @@ layout 语义、批注分类、placement 字段、全部事务原语与字段形
   caption_collision  子节点压住了容器的内部标题带（card / modal），并给出所需顶部留白
   unknown_icon       props.icon 不在内置的 28 个图标名里（画布会降级显示前几个字符）
   stale_state_ref    动态状态的 visible / hidden 引用了已不存在的直接子节点
+  broken_link        props.link_page 指向的页面不存在（点击不会跳转）
 
   --page p    只查这一页（结果里只有一页）
   --pages a,b 查列举的页面
@@ -161,17 +162,22 @@ layout 语义、批注分类、placement 字段、全部事务原语与字段形
   wf --file scratch/app.wfp --headless patch --check --summary "…" --ops-file ops.json
   wf --file scratch/app.wfp --headless snapshot --out template/preview.svg
 `,
-	"snapshot": `wf snapshot — 输出 SVG 线框快照（纯 Go，离线可用）
+	"snapshot": `wf snapshot — 渲染线框快照（SVG 纯 Go 可用；PNG 需要运行中的 GUI）
 
-用法: wf snapshot [--page <id|name>] [--out <path.svg>] [--annotations]
+用法: wf snapshot [--page <id|name>] [--format svg|png] [--scale <n>] [--out <path>] [--annotations]
 
-传 --out 时原子写入 SVG 文件，stdout 输出紧凑 JSON 元信息
-（path、page_id、width、height、bytes）；省略 --out 时直接把 SVG 文本打到 stdout。
---annotations 额外画未解决批注角标。
+--format   svg（默认）或 png。SVG 是纯 Go 生成的矢量文本；PNG 走 GUI 进程的离屏
+           栅格化（同一份 Scene IR），无头/离线模式下会明确报错并要求改用 svg。
+--scale    PNG 的像素倍率，0.5–3，默认 1。页面 400×300、scale 2 得 800×600。
+--out      输出路径。SVG 省略时把文本打到 stdout（方便管道）；PNG 省略时只回
+           base64 与元数据——二进制倒进终端会毁掉终端，也让 JSON 契约失真。
+--annotations 额外画未解决批注角标（仅 SVG）。
 
-推荐闭环（肉眼验收排版）：
-  wf --file app.wfp --headless check --all              # 先找几何/文本问题
-  wf --file app.wfp --headless snapshot --out preview.svg  # 再出图核对
+PNG 输出是纯页面内容：页面背景 + 控件 + 文字，不含选中框、悬停框、标尺与网格。
+
+推荐闭环（智能体照此走）：
+  wf --file app.wfp --headless snapshot --out preview.svg   # 矢量核对
+  wf snapshot --format png --scale 2 --out preview.png      # 需要 GUI 在线
 `,
 	"mcp": `wf mcp — 以 stdio MCP 服务器运行
 

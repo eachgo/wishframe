@@ -63,6 +63,10 @@
   不要把绘制逻辑写回 `wireframe.go`：那会立刻重新长出两套画法。
 - `p.Line` 只画轴对齐线段，斜线必须用 `strokeSeg`（内部走 `Path`），否则会退化成 1px 边线。
 - `p.Line` 之外不要自造变换；需要旋转文字时用 `p.Transform(ui.Rotation(deg).Around(x, y), fn)`。
+- **PNG 位图快照只在 `internal/gui`**：`page.snapshot` 的 `format=png` 靠
+  `bridge.LiveRasterizer` 能力接口注入，实现在 `internal/gui/snapshot.go`
+  （`ui.NewTester` 离屏窗口 + 同一份 Scene IR）。不要把这个能力挪进 `render`/`cli`/`mcp`，
+  也不要高频调用（mygo 的 Tester 会装进程级诊断钩子，公开 API 无法卸载）。
 - **跨协程只能经 `ui.Context.Post` 更新 UI**：Bridge 的 HTTP 协程会触发重绘，
   `App.requestRefresh()` 已经把这件事收口；不要从任意协程直接写 mygo 信号。
 
@@ -100,9 +104,9 @@
 
 ## 里程碑纪律
 
-**M0–M5.2 全部完成**（文档内核、`mygo` 线框画布、DevTools Bridge 与 `wf`、动态 States 与
+**M0–M5.3 全部完成**（文档内核、`mygo` 线框画布、DevTools Bridge 与 `wf`、动态 States 与
 自动布局、MCP Server、ZIP/JSON 双存储、布局引擎 v2、数据安全、交互无障碍、安全与资源边界、
-单一 Scene 渲染源与协议/查询面收口）。
+单一 Scene 渲染源、协议/查询面收口、轻量页面跳转与 PNG 位图快照）。
 进度与验收标准只看 [`doc/spec.md` §8](doc/spec.md)，本文件不再重复里程碑细节。
 
 已定型、不要随手改动的边界：

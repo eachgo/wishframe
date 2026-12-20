@@ -264,6 +264,19 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *rpcEr
 			IsError: true,
 		}, nil
 	}
+	if img, ok := out.(toolImage); ok {
+		meta, err := json.Marshal(img.Meta)
+		if err != nil {
+			return toolResult{
+				Content: []content{{Type: "text", Text: "encode result: " + err.Error()}},
+				IsError: true,
+			}, nil
+		}
+		return toolResult{Content: []content{
+			{Type: "text", Text: string(meta)},
+			{Type: "image", Data: img.Base64, MimeType: img.MimeType},
+		}}, nil
+	}
 	text, err := json.Marshal(out)
 	if err != nil {
 		return toolResult{
@@ -334,6 +347,20 @@ type listToolsResult struct {
 type content struct {
 	Type string `json:"type"`
 	Text string `json:"text,omitempty"`
+	// Data / MimeType 是 image 内容块的载荷（base64 与 image/png）。
+	Data     string `json:"data,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
+}
+
+// toolImage 是"这个工具想直接给模型看图"的返回值。
+//
+// MCP 的 image 内容块是多模态客户端唯一认得的图片形态：把 PNG 的 base64
+// 放进 data、声明 image/png，模型就能看图；同时再附一段紧凑的 text 元数据
+// 块，让不支持图片的客户端不至于什么都拿不到。
+type toolImage struct {
+	MimeType string
+	Base64   string
+	Meta     any
 }
 
 type toolResult struct {

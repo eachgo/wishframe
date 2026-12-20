@@ -197,7 +197,7 @@ func (s *Server) defineTools() []Tool {
 								"node": {"type": "object", "description": "The node to add (add_node)."},
 								"rect": {"type": "object", "description": "Declarative geometry {x,y,w,h} in page-absolute coordinates (move_resize, add_node). Under row/column/grid it is only a layout input; the final rect is abs_rect."},
 								"name": {"type": "string", "description": "New semantic name (rename)."},
-								"props": {"type": "object", "description": "NodeProps: label, text, placeholder, items, columns, direction, ratio, active_tab, ref, disabled, checked, shape, icon, arrange, active_index, value, min, max, font_size (xs/sm/md/lg/xl), font_weight (normal/medium/bold), column_widths (number[] weights for table columns), selected_row (0-based highlighted row; -1 or omitted = none). table items use | between cells (\"v2.4.1|已发布|张三\")."},
+								"props": {"type": "object", "description": "NodeProps: label, text, placeholder, items, columns, direction, ratio, active_tab, ref, disabled, checked, shape, icon, arrange, active_index, value, min, max, font_size (xs/sm/md/lg/xl), font_weight (normal/medium/bold), column_widths (number[] weights for table columns), column_align (\"left\"/\"center\"/\"right\" per column; empty or missing falls back to left), selected_row (0-based highlighted row; -1 or omitted = none), link_page (id of the page this node jumps to; \"\" clears it). table items use | between cells (\"v2.4.1|已发布|张三\")."},
 								"merge": {"type": "boolean", "description": "update_props only: when true, only the props given are overwritten and the rest are kept (default false replaces the whole props object)."},
 								"layout": {"type": "object", "description": "Container layout object: mode (free/row/column/grid), gap (float64 px), padding (float64 px, a scalar, not an object), columns (int, grid only), clip (bool), align (start/center/end/stretch), justify (start/center/end/space-between/space-evenly)."},
 								"placement": {"type": "object", "description": "Placement: position (flow/overlay), w_mode/h_mode (fixed/fill/percent), w_pct/h_pct, weight, min_w/min_h/max_w/max_h, anchor (top-left ... bottom-right), x_pct/y_pct, offset_x/offset_y."},
@@ -257,15 +257,17 @@ func (s *Server) defineTools() []Tool {
 		{
 			Name: ToolCheck,
 			Description: "Geometric and text health check: sibling overlaps, children outside " +
-				"their parent, nodes outside the viewport, and text that would clip or not fit. " +
-				"Pass page for one page (single report) or all/pages for a per-page grouped result. " +
+				"their parent, nodes outside the viewport, text that would clip or not fit, " +
+				"captions hidden under children, unknown icons, stale state references and " +
+				"broken page links. Always returns the same shape: {revision, pages[], " +
+				"errors, warnings}; pass page and pages holds just that one page. " +
 				"Pure Go, no GUI needed.",
 			InputSchema: json.RawMessage(`{
 				"type": "object",
 				"properties": {
-					"page": {"type": "string", "description": "Check this page only (single report)."},
-					"pages": {"type": "array", "items": {"type": "string"}, "description": "Check these pages (grouped result)."},
-					"all": {"type": "boolean", "description": "Check every page (grouped result)."}
+					"page": {"type": "string", "description": "Check this page only (pages[] holds one entry)."},
+					"pages": {"type": "array", "items": {"type": "string"}, "description": "Check these pages."},
+					"all": {"type": "boolean", "description": "Check every page."}
 				},
 				"additionalProperties": false
 			}`),
@@ -273,13 +275,17 @@ func (s *Server) defineTools() []Tool {
 		},
 		{
 			Name: ToolSnapshot,
-			Description: "Render a page as a self-contained SVG wireframe (pure Go, no GUI needed). " +
-				"Returns the SVG text plus width, height and byte count.",
+			Description: "Render a page: format \"svg\" (default) returns a self-contained SVG " +
+				"wireframe (pure Go, no GUI needed) with width, height and byte count; " +
+				"format \"png\" returns a raster image block, which needs a running Wishframe " +
+				"window to rasterize.",
 			InputSchema: json.RawMessage(`{
 				"type": "object",
 				"properties": {
 					"page": {"type": "string", "description": "Page id or name. Defaults to the first page."},
-					"annotations": {"type": "boolean", "description": "Draw open-annotation pin badges."}
+					"annotations": {"type": "boolean", "description": "Draw open-annotation pin badges."},
+					"format": {"type": "string", "enum": ["svg", "png"], "description": "svg (default) returns the vector text; png returns a raster image and needs a running Wishframe window (the headless CLI/MCP has no rasterizer and answers with code -32004)."},
+					"scale": {"type": "number", "description": "png only: pixel multiplier, 0.5 to 3, default 1."}
 				},
 				"additionalProperties": false
 			}`),
@@ -288,7 +294,7 @@ func (s *Server) defineTools() []Tool {
 		{
 			Name: ToolSchema,
 			Description: "Read the writing reference: all 21 node kinds with their prop keys, " +
-				"types and enums, the 20 built-in icon names, the layout fields and examples, " +
+				"types and enums, the 28 built-in icon names, the layout fields and examples, " +
 				"the annotation target rule, the table cell separator, coordinate-space " +
 				"conventions, render/check rules, and every transaction op with its field " +
 				"shape. Call this before your first patch instead of guessing. The full " +
@@ -689,8 +695,10 @@ func (s *Server) toolCheck(ctx context.Context, raw json.RawMessage) (any, error
 
 func (s *Server) toolSnapshot(ctx context.Context, raw json.RawMessage) (any, error) {
 	var args struct {
-		Page        string `json:"page"`
-		Annotations bool   `json:"annotations"`
+		Page        string  `json:"page"`
+		Annotations bool    `json:"annotations"`
+		Format      string  `json:"format"`
+		Scale       float64 `json:"scale"`
 	}
 	if err := decodeArgs(raw, &args); err != nil {
 		return nil, err
@@ -698,8 +706,25 @@ func (s *Server) toolSnapshot(ctx context.Context, raw json.RawMessage) (any, er
 	var out bridge.SnapshotResult
 	if err := s.caller.Call(ctx, bridge.MethodSnapshot, bridge.SnapshotParams{
 		Page: args.Page, Annotations: args.Annotations, Inline: true,
+		Format: args.Format, Scale: args.Scale,
 	}, &out); err != nil {
 		return nil, err
+	}
+	// PNG 走 MCP 的原生 image 内容块：多模态客户端能直接看图，
+	// 而不是收到一段塞了 base64 的 JSON 文本。
+	if out.Format == bridge.SnapshotFormatPNG && out.PNGBase64 != "" {
+		return toolImage{
+			MimeType: "image/png",
+			Base64:   out.PNGBase64,
+			Meta: map[string]any{
+				"page_id": out.PageID,
+				"format":  out.Format,
+				"width":   out.WidthPx,
+				"height":  out.HeightPx,
+				"scale":   out.Scale,
+				"bytes":   out.Bytes,
+			},
+		}, nil
 	}
 	return out, nil
 }

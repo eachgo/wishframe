@@ -56,6 +56,7 @@ const (
 	PropColumnWidths = "column_widths"
 	PropColumnAlign  = "column_align"
 	PropSelectedRow  = "selected_row"
+	PropLinkPage     = "link_page"
 )
 
 // 属性的通用说明（kind 专属的部分在 propsByKind 里）。
@@ -90,13 +91,15 @@ var propCatalog = map[string]PropSpec{
 		Desc: "表格每列的对齐方式 left / center / right；比 columns 短时缺的列按 left"},
 	PropSelectedRow: {Key: PropSelectedRow, Type: PropNumber,
 		Desc: "表格高亮的行下标（0 起）；-1 或省略表示没有选中行"},
+	PropLinkPage: {Key: PropLinkPage, Type: PropString,
+		Desc: "点击这个部件后跳转到的页面 ID（所有 kind 通用）；空串表示没有跳转"},
 	PropValue: {Key: PropValue, Type: PropNumber, Desc: "滑杆当前值"},
 	PropMin:   {Key: PropMin, Type: PropNumber, Desc: "滑杆下界"},
 	PropMax:   {Key: PropMax, Type: PropNumber, Desc: "滑杆上界"},
 }
 
-// 每种控件额外支持的属性。label 与 ref 对所有控件都合法（通用名与外部引用），
-// 因此不在下面的表里重复。
+// 每种控件额外支持的属性。label / ref / link_page 对所有控件都合法
+// （通用名、外部引用、页面跳转），因此不在下面的表里重复。
 var propsByKind = map[NodeKind][]string{
 	KindContainer:   {},
 	KindSplitPane:   {PropRatio, PropDirection},
@@ -148,10 +151,11 @@ var ItemsSemantics = map[NodeKind]string{
 func ItemsSemanticsOf(k NodeKind) string { return ItemsSemantics[k] }
 
 // PropsSchema 返回某个控件支持的属性表，按固定顺序排列：
-// 先是 label/ref，再是 kind 专属字段。未知 kind 返回通用两项。
+// 先是 label/ref/link_page 三个通用字段，再是 kind 专属字段。
+// 未知 kind 只返回通用三项。
 func PropsSchema(k NodeKind) []PropSpec {
-	out := make([]PropSpec, 0, 4)
-	out = append(out, propCatalog[PropLabel], propCatalog[PropRef])
+	out := make([]PropSpec, 0, 5)
+	out = append(out, propCatalog[PropLabel], propCatalog[PropRef], propCatalog[PropLinkPage])
 	for _, key := range propsByKind[k] {
 		if spec, ok := propCatalog[key]; ok {
 			out = append(out, spec)
