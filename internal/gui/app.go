@@ -863,7 +863,8 @@ func (a *App) toolbar() {
 				snap := a.snap.Get()
 				return snap == nil || snap.Page == nil || len(snap.Page.States) == 0
 			}, func() {
-				ui.Box().Style(s.Of(s.Width(pageStateWidth))).Children(func() {
+				ui.Box().Style(s.Of(s.Width(pageStateWidth), s.MaxWidth(pageStateWidth),
+					s.Overflow(s.Clip))).Children(func() {
 					a.pageStateButton()
 				})
 			})

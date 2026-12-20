@@ -179,47 +179,45 @@ func TestGuardInlineErrorClearsOnSelectionChange(t *testing.T) {
 }
 
 // TestGuardToolbarStateSelectStable 有无页面状态时，工具栏右侧控件位置不变（C-105）。
+//
+// 两次渲染用**同一页名**、只改这一页有没有动态状态：C-105 说的是"状态控件
+// 换形态不许推挤邻居"，而切页会顺带换掉页面名、让页签下拉自然有不同的宽度。
+// 早先这条测试靠"两个不同页名恰好等宽"通过，换到字体栈不同的机器上就差了
+// 2px——那测的是字体，不是这条保证。
 func TestGuardToolbarStateSelectStable(t *testing.T) {
-	a := newTestApp(t)
-	doc := a.ctl.Document()
-	doc.Pages = append(doc.Pages, document.Page{
-		ID: "p_states", Name: "with_states",
-		Viewport:    document.Viewport{W: 1280, H: 800},
-		States:      []document.NodeState{{Name: "default"}, {Name: "loading"}},
-		ActiveState: "default",
-		Root: &document.Node{
-			ID: "n_s", Name: "s_root", Kind: document.KindContainer,
-			Rect: document.Rect{W: 1280, H: 800},
-		},
-	})
-	a.ctl.Reset(doc)
+	render := func(withStates bool) (undo, state ui.Rect) {
+		t.Helper()
+		a := newTestApp(t)
+		doc := a.ctl.Document()
+		doc.Pages = doc.Pages[:1]
+		if withStates {
+			doc.Pages[0].States = []document.NodeState{{Name: "default"}, {Name: "loading"}}
+			doc.Pages[0].ActiveState = "default"
+		}
+		a.ctl.Reset(doc)
+		tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
+		tt.Frame()
+		undo, ok := tt.Find("撤销")
+		if !ok {
+			t.Fatal("undo button missing")
+		}
+		if withStates {
+			state, ok = tt.Find("页面状态")
+			if !ok {
+				t.Fatalf("state dropdown missing with states: %v", tt.Texts())
+			}
+			return undo, state
+		}
+		// C-301：没有自定义状态时不挂禁用下拉，而是一个能点的入口。
+		state, ok = tt.Find("＋ 页面状态")
+		if !ok {
+			t.Fatalf("page state entry missing without states: %v", tt.Texts())
+		}
+		return undo, state
+	}
 
-	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
-	tt.Frame()
-
-	// 第一页没有状态。
-	if a.ctl.PageID() != "p_main" {
-		t.Fatalf("page = %q", a.ctl.PageID())
-	}
-	undo1, ok := tt.Find("撤销")
-	if !ok {
-		t.Fatal("undo button missing")
-	}
-	// C-301：没有自定义状态时不挂禁用下拉，而是一个能点的入口。
-	state1, ok := tt.Find("＋ 页面状态")
-	if !ok {
-		t.Fatalf("page state entry missing without states: %v", tt.Texts())
-	}
-
-	// 切到有状态的页面。
-	a.pageChoice.Set("with_states")
-	a.switchPage()
-	tt.Frame()
-	if a.ctl.PageID() != "p_states" {
-		t.Fatalf("page = %q", a.ctl.PageID())
-	}
-	undo2, _ := tt.Find("撤销")
-	state2, _ := tt.Find("页面状态")
+	undo1, state1 := render(false)
+	undo2, state2 := render(true)
 
 	if !nearly(float64(undo1.X), float64(undo2.X)) {
 		t.Fatalf("undo button moved: %g → %g", undo1.X, undo2.X)
