@@ -100,8 +100,9 @@
 
 ## 里程碑纪律
 
-**M0–M4.3 全部完成**（文档内核、`mygo` 线框画布、DevTools Bridge 与 `wf`、动态 States 与
-自动布局、MCP Server、ZIP/JSON 双存储、布局引擎 v2、数据安全、交互无障碍、安全与资源边界）。
+**M0–M5.2 全部完成**（文档内核、`mygo` 线框画布、DevTools Bridge 与 `wf`、动态 States 与
+自动布局、MCP Server、ZIP/JSON 双存储、布局引擎 v2、数据安全、交互无障碍、安全与资源边界、
+单一 Scene 渲染源与协议/查询面收口）。
 进度与验收标准只看 [`doc/spec.md` §8](doc/spec.md)，本文件不再重复里程碑细节。
 
 已定型、不要随手改动的边界：

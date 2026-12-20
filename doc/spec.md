@@ -513,7 +513,9 @@ annotations.json      {annotations[]}
 | M4.1 数据安全 | 未保存确认、NaN/Inf 拒绝、保存竞态、坏文件启动 | 对应护栏测试通过 | ✅ |
 | M4.2 交互与无障碍 | 失焦提交、中文内联报错、工具栏防抖、键盘导航、对比度与角色语义 | `TestGuardThemeContrast` 等护栏全绿 | ✅ |
 | M4.3 安全与资源边界 | Live 保存路径限制、DNS 重绑定防护、发现文件归属、历史/归档/文档上限 | 对应单测通过（含 `-race`） | ✅ |
-| M5 对外分发 | 页面跳转连线（Flow，先评估）、位图快照、安装包与分发 | 待定 | — |
+| M5.1 单一渲染源 | `internal/render/scene.go` 的 Scene IR：21 种控件只排一次版，SVG 快照与画布共享 | 两个后端像素对照一致；`scene_test` 覆盖 21 种 kind 与坐标有限性 | ✅ |
+| M5.2 协议与查询面收口 | `doc.check` 单一封包、`doc.search`、`doc.undo/redo`、图标 20→28、`table.column_align`、`tx.preview` 的 `layout_notes` | 14 个 Bridge 方法 / 14 个 MCP 工具、28 图标、17 原语均有单测 | ✅ |
+| M5.3 对外分发 | 页面跳转连线（Flow，先评估）、位图快照、安装包与分发 | 待定 | — |
 
 ### 8.1 验证矩阵
 

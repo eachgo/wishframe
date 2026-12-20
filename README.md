@@ -255,9 +255,9 @@ wf --file scratch/app.wfp --headless snapshot --out preview.svg         # 5 出�
 
 ## 当前状态
 
-**M0–M4.3 已完成**：文档内核与命令总线、`mygo` 线框画布、DevTools Bridge 与 `wf`、
-动态状态与自动布局、布局引擎 v2（`PlacementSpec`）、21 种控件、图标工具栏、MCP Server、
-ZIP/JSON 双存储，以及 M4.1–M4.3 的数据安全、交互无障碍与安全/资源边界收口。
+**M0–M5.2 已完成**：文档内核与命令总线、`mygo` 线框画布、DevTools Bridge 与 `wf`、
+动态状态与自动布局、布局引擎 v2（`PlacementSpec`）、21 种控件与 28 枚内置图标、MCP Server
+（14 个工具）、ZIP/JSON 双存储、单一 Scene 渲染源（M5.1），以及协议与查询面收口（M5.2）。
 路线图与验收标准见 [`doc/spec.md` §8](doc/spec.md)。
 
 门禁：`gofmt` / `go build` / `go vet` / `go tool mygo vet` / `go test -race ./...` 全绿。
@@ -330,7 +330,9 @@ Wishframe/
 | M4.1 | 数据安全：未保存确认、NaN/Inf、保存竞态、坏文件启动 | ✅ |
 | M4.2 | 交互与无障碍：失焦提交、中文内联报错、键盘导航、对比度与角色语义 | ✅ |
 | M4.3 | 安全与资源边界：Live 保存路径、DNS 重绑定、历史/归档/文档上限 | ✅ |
-| M5 | 页面跳转连线（先评估）、位图快照、分发 | — |
+| M5.1 | 单一渲染源：`internal/render/scene.go` 的 Scene IR，SVG 与画布共享排版 | ✅ |
+| M5.2 | 协议收口：`doc.check` 单一封包、`doc.search`、`doc.undo/redo`、28 图标、`column_align`、`layout_notes` | ✅ |
+| M5.3 | 页面跳转连线（先评估）、位图快照、分发 | — |
 
 完整的目标范围与验收标准见 [`doc/spec.md` §8](doc/spec.md)（那才是权威版本，本表只做导航）。
 
