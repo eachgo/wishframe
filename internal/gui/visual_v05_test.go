@@ -172,8 +172,16 @@ func TestTextWeightTiersDistinct(t *testing.T) {
 	normal := ink(&document.NodeProps{Text: "Weight"})
 	medium := ink(&document.NodeProps{Text: "Weight", FontWeight: document.FontWeightMedium})
 	bold := ink(&document.NodeProps{Text: "Weight", FontWeight: document.FontWeightBold})
-	if !(normal < medium && medium < bold) {
-		t.Fatalf("weights are not distinct: normal=%d medium=%d bold=%d", normal, medium, bold)
+	// 只有 bold 必须真的更粗：medium(500) 是否与 normal 不同取决于所在机器的
+	// 字体栈——DejaVu / 多数 Linux 默认字体没有 500 档，mygo 会落到最近的可用
+	// 字面，于是 medium == normal 是**正确**降级而不是缺陷（CI 上就是这样）。
+	// 墨迹只断言单调不减 + bold 严格更粗；档位映射本身由
+	// TestSceneWeightTiersAreDistinct 在样式层（与字体无关）守住。
+	if normal > medium || medium > bold {
+		t.Fatalf("weights are not monotonic: normal=%d medium=%d bold=%d", normal, medium, bold)
+	}
+	if bold <= normal {
+		t.Fatalf("bold is not heavier than normal: normal=%d bold=%d", normal, bold)
 	}
 }
 
@@ -197,5 +205,25 @@ func TestPlaceholderFollowsFontTier(t *testing.T) {
 	large := ink(&document.NodeProps{Label: "Chart", FontSize: document.FontSizeXL})
 	if large <= base {
 		t.Fatalf("the placeholder label ignored font_size: %d vs %d ink pixels", large, base)
+	}
+}
+
+// TestSceneWeightTiersAreDistinct 字重档位到 mygo 字重的映射必须严格递增。
+//
+// 这条测试与字体无关（只看映射函数），因此它才是"medium 不再被压成 normal"
+// 的稳定回归守卫；像素层的 TestTextWeightTiersDistinct 只要求 bold 更粗，
+// 因为 medium 是否可用取决于运行机器的字体栈。
+func TestSceneWeightTiersAreDistinct(t *testing.T) {
+	normal := sceneWeight(document.ResolvedFontWeight(&document.NodeProps{}))
+	medium := sceneWeight(document.ResolvedFontWeight(&document.NodeProps{
+		FontWeight: document.FontWeightMedium}))
+	bold := sceneWeight(document.ResolvedFontWeight(&document.NodeProps{
+		FontWeight: document.FontWeightBold}))
+	if !(normal < medium && medium < bold) {
+		t.Fatalf("weight tiers collapsed: normal=%v medium=%v bold=%v", normal, medium, bold)
+	}
+	// 三个档位都必须命中 mygo 的具名字重，而不是 Quirks 里的零值。
+	if normal == 0 || medium == 0 || bold == 0 {
+		t.Fatalf("a weight tier mapped to zero: %v %v %v", normal, medium, bold)
 	}
 }

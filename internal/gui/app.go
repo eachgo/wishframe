@@ -853,7 +853,10 @@ func (a *App) toolbar() {
 			}, func() {
 				ui.SelectNamed(a.pageStateChoice, a.pageStateNames, pageStateLabel).
 					Label("页面状态").
-					Style(s.Of(s.Width(pageStateWidth))).
+					// Width 只是下限：内容（标签 + 箭头）更宽时 mygo 会把下拉撑开，
+					// 在字体栈不同的机器上就是右侧按钮横跳 2px。MaxWidth 把它钉死，
+					// 两种形态因此在任何字体下都占同一格（C-105）。
+					Style(s.Of(s.Width(pageStateWidth), s.MaxWidth(pageStateWidth))).
 					OnChange(a.switchPageState)
 			})
 			ui.Show(func() bool {

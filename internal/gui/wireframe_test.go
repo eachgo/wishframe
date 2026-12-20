@@ -527,7 +527,10 @@ func TestDrawCanvasTableMultiColumnCells(t *testing.T) {
 		return img, b
 	}
 
-	piped, box1 := renderTable([]string{"v2.4.1|已发布|张三"})
+	// 载荷刻意用 ASCII：CI 的 ubuntu runner 没有中日韩字体，中文会画成空
+	// 墨迹，这条测试就会在"没有字"和"没有分列"之间分辨不出来。分列逻辑本身
+	// 与字形无关，ASCII 足以证明它。
+	piped, box1 := renderTable([]string{"v2.4.1|published|zhangsan"})
 	single, box2 := renderTable([]string{"v2.4.1"})
 
 	// 列宽 = 330/3 = 110；第二、三列的数据行区域。
