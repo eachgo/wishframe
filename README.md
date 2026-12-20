@@ -410,7 +410,8 @@ workflow artifacts，不建 Release。正式发行说明放 `doc/releases/<versi
 
 ## 许可证
 
-项目自身尚未选定；待决事项集中记在 [`doc/spec.md` §9](doc/spec.md)。
+本项目以 [MIT 协议](LICENSE) 发布，Copyright (c) 2026 Wishframe contributors。
+`mygo.json` 里的 `copyright` 与 `LICENSE` 保持一致；发版归档会自动带上 `LICENSE`。
 
 第三方素材：
 

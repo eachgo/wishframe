@@ -586,11 +586,11 @@ annotations.json      {annotations[]}
 | 1 | 存储打包形态 | **`.wfp`（默认 ZIP 多页包）+ `.wishframe.json`（Git 纯文本选项）**；`.wishframe` 为历史后缀。两者经 `wf pack` / `wf unpack` 无损互转，写盘都走原子替换（§4） |
 | 2 | 语义名约束 | **同页内强制唯一**：新部件由 `NextUniqueName` 自动加后缀，重名视为非法文档，`rename` 撞名时整批回滚。这样"按名指代"始终成立 |
 | 3 | 快照渲染方式 | **纯 Go 独立渲染**（`internal/render`，零 GUI 依赖），输出自包含 SVG，CLI / Bridge / MCP 共用；无头也能出图 |
+| 5 | 许可证 | **MIT**：`LICENSE` 入库，`mygo.json` 的 `copyright`（`© 2026 Wishframe contributors`）与之对齐；发版归档自动带上它。第三方图标来自 IconMCP（MIT），见 README |
 
 仍待讨论：
 
 | # | 事项 | 现状与倾向 |
 | :--- | :--- | :--- |
 | 4 | 页面跳转连线（Flow） | **留待 M5 评估**。当前用 `behavior` 批注记录"点这个按钮去哪里"，动态状态已能表达同一区域的不同分支；要不要引入 Axure 式的连线取决于分发阶段的实际需求 |
-| 5 | 许可证 | 尚未选定 |
 
