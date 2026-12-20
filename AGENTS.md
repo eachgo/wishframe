@@ -33,7 +33,8 @@
 
 - 纯 Go，**生产构建零 cgo**（`-race` 测试本身依赖 cgo），只依赖标准库与 `mygo`；
   新增第三方依赖需在提交说明中说明理由。
-- `go build ./...`、`go vet ./...`、`go tool mygo vet ./...`、`go test ./...` 必须干净通过。
+- `go build ./...`、`go vet ./...`、`go tool mygo vet .`、`go test ./...` 必须干净通过
+  （`mygo vet` 只收一个应用目录，它内部自己跑 `go vet ./...`；写成 `./...` 会被当成目录名）。
   带 `-race` 的测试需要 cgo/GCC：CI（ubuntu）强制跑 `go test -race ./...`，
   Windows 上无 gcc 时退化为 `go test -count=1 ./...`（C-303）。
 - `go.mod` 里的 `tool github.com/egoist/mygo/cmd/mygo` 只用于打包，它的 indirect 依赖

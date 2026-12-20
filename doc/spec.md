@@ -547,7 +547,7 @@ annotations.json      {annotations[]}
 
 | 环境 | 命令 | 说明 |
 | :--- | :--- | :--- |
-| CI（ubuntu-latest） | `gofmt -l .`、`go build ./...`、`go vet ./...`、`go test -race ./...`、`go tool mygo vet ./...` | `-race` 依赖 cgo，Linux CI 自带 GCC |
+| CI（ubuntu-latest） | `gofmt -l .`、`go build ./...`、`go vet ./...`、`go test -race ./...`、`go tool mygo vet .` | `-race` 依赖 cgo，Linux CI 自带 GCC；`mygo vet` 收一个应用目录（内部再跑 `go vet ./...`），传 `./...` 会 chdir 失败 |
 | 无 GCC 的 Windows | `go test -count=1 ./...` 代替 `-race` | 生产构建本身零 cgo，只有竞态检测需要 |
 | 任意环境（边界守卫） | `go list -deps ./cmd/wf \| grep -c mygo` = `0` | `wf` 必须始终是纯命令行二进制 |
 

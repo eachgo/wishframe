@@ -362,14 +362,15 @@ go list -deps ./cmd/wf | grep -c mygo                                           
 - `go test -race ./...` 依赖 cgo：**CI 在 ubuntu-latest 上强制执行**（GCC 现成）。
 - Windows 上没有 GCC 时改用 `go test -count=1 ./...`（C-303）：生产构建零 cgo，
   只有竞态检测需要 C 工具链。
-- CI 还会跑 `go tool mygo vet ./...`（框架自带的原生 UI 检查），本地同样建议跑一遍。
+- CI 还会跑 `go tool mygo vet .`（框架自带的原生 UI 检查），本地同样建议跑一遍。
+  注意它收的是**一个应用目录**、不是包模式：写成 `./...` 会被当成目录名，报 `chdir ./...`。
 
 ### 打包
 
 仓库根部的 `mygo.json` + `resources/icon.png` 是官方构建工具链的入口：
 
 ```bash
-go tool mygo vet ./...              # Go vet + 原生 UI 规则
+go tool mygo vet .                  # Go vet + 原生 UI 规则（收一个目录，不是 ./...）
 go tool mygo build -skip-installer  # 产物在 build/（已 gitignore），不打安装器
 ```
 
