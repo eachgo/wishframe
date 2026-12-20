@@ -16,14 +16,62 @@
 4. **临时试验产物放 `scratch/`**：那里只有 `scratch/README.md` 进版本库，其余内容被 `.gitignore` 忽略，
    因此在仓库里随手 `wf new scratch/xxx.wfp`、导出 JSON、存截图都不会污染 `git status`。
    需要长期保存并参与测试的示例放 `testdata/`。
-5. **单一事实来源**：`doc/spec.md`。它只写架构、协议不变量与边界；安装/速查在 `README.md`，
-   本文件只写"怎么干活"。`props` / 图标 / 原语的**字段级**权威是 `bridge.BuildSchema()`
+5. **单一事实来源**：`doc/spec.md`。它写架构、协议不变量、边界与速查表；`README.md` 只负责
+   "对外第一眼"（定位、快速开始、最小构建）；本文件只写"怎么干活"。`props` / 图标 / 原语的**字段级**权威是 `bridge.BuildSchema()`
    （`wf schema`），不要在文档里复制字段表。三者冲突时：先改 `doc/spec.md`，再改代码，
    或在提交说明里写明偏离原因。
 
+## 目录与包职责
+
+```
+cmd/wishframe/   GUI 入口（同时开启本地 Bridge）
+cmd/wf/          CLI 入口（不依赖 mygo，体积与启动开销都远小于 GUI 二进制）
+internal/
+  document/      语义文档模型、派生方位标签、diff 引擎、自动布局求解器、动态状态解析
+  command/       统一命令总线、原子事务、共享撤销栈
+  storage/       Store 抽象、原子 JSON 单文件与 ZIP 多层级归档（OpenStore 按扩展名分派）
+  render/        与后端无关的 Scene IR（21 种控件的唯一排版）+ SVG 序列化，零 mygo 依赖
+  bridge/        JSON-RPC 2.0 协议、方法分发、本地服务、发现文件、客户端、自描述 schema
+  cli/           wf 命令实现：模式路由、Live / Headless 传输、pack/unpack、紧凑 JSON 输出
+  mcp/           stdio MCP Server：14 个强类型工具、isError 语义
+  gui/           画布几何与吸附、视图状态机、线框渲染、三栏工作区（唯一允许 import mygo 的库）
+doc/             spec.md（唯一事实来源）与 releases/<version>.md（发行说明）
+testdata/        长期保存、参与测试与截图的原型样例
+```
+
+`internal/gui` 内部按"越靠前越可无头测试"分四层：
+
+1. `canvas_math.go` / `snap.go` —— 纯几何：坐标变换、命中检测、8 向手柄、吸附引擎；
+2. `state.go` / `props.go` / `kinds.go` —— `Controller`：选择、拖拽草稿、经命令总线提交的编辑操作；
+3. `wireframe.go` —— 消费 `render.Scene` 画到 mygo Painter（选中框、手柄、参考线、标尺、批注角标、变更高亮）；
+4. `app.go` / `outline.go` / `inspector.go` / `canvas_view.go` —— mygo 三栏工作区。
+
+`scratch/` 与 `dist/` 是本地目录（见"硬性约定"）：前者放随手试验，后者放本地构建的二进制。
+
+## 构建、打包与发布
+
+```bash
+gofmt -l .                     # 必须为空
+go build ./...
+go vet ./...
+go tool mygo vet .             # 原生 UI 规则（收一个目录，不是 ./...）
+go test ./...                  # 有 C 工具链时用 go test -race -count=1 ./...
+go tool mygo build -skip-installer   # GUI + 安装器入口；产物在 mygo.json 的 out（build/）
+CGO_ENABLED=0 go build ./cmd/wf      # CLI，必须能独立编出来
+```
+
+README 主图 `docs/screenshot.png` 由
+`WISHFRAME_DOCS_SHOT=1 go test ./internal/gui -run TestDocsScreenshot` 重生成
+（走真实渲染路径，样例取 `testdata/release-console.wfp`）。
+
+发版走 `.github/workflows/release.yml`：`v*` tag 触发三平台零 cgo 构建 + `SHA256SUMS.txt` +
+GitHub Release；`workflow_dispatch` 只产 workflow artifacts（正式打 tag 前的干跑）。
+版本号注入用 `-X main.buildVersion=…`（CLI）或 `MYGO_LDFLAGS`（GUI，`mygo build` 不接受
+`-ldflags`，而 `MYGO_LDFLAGS` 追加在它自己的之后）。`doc/releases/<version>.md` 是发行说明。
+
 ## 提交规范
 
-- Conventional Commits：`<type>(<scope>): <subject>`
+- 分支 `main`；提交信息使用 Conventional Commits：`<type>(<scope>): <subject>`
   - type：`feat` `fix` `docs` `refactor` `perf` `test` `build` `chore` `ci`
   - scope 建议：`doc`、`engine`、`command`、`storage`、`bridge`、`gui`、`cli`
 - 主题行 ≤ 72 字符，祈使句，不带句号；细节写正文。
@@ -92,7 +140,7 @@
   `X-Wishframe-Token` 必须常量时间比较；`.wf-bridge.json` 固定 `0600` 且不进版本库；
   GUI 退出必须删除发现文件，并对残骸做探活清理。
 - **CLI 输出契约**：stdout 只有一行紧凑 JSON，诊断走 stderr，退出码 `0/1/2`。
-  改动输出结构等于改 API，必须同步 README 的 `wf` 速查表。
+  改动输出结构等于改 API，必须同步 `doc/spec.md` §6.4 的 `wf` 子命令速查。
 
 ### MCP（`internal/mcp`）额外约定
 

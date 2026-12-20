@@ -7,9 +7,9 @@
 
 | 文件 | 只写这些 | 不写这些 |
 | :--- | :--- | :--- |
-| `doc/spec.md`（本文） | 系统架构、AST 与协议不变量、安全与资源边界、GUI 的高层不变量、定案后的存储策略、路线图 | 安装步骤、命令速查、提交规范 |
-| [`README.md`](../README.md) | 安装、快速开始、交互与命令速查、包导航 | 重复的协议细则与字段表 |
-| [`AGENTS.md`](../AGENTS.md) | 仓库工作流、包隔离边界、构建/测试/提交规范 | 里程碑进度、扩展名规则、产品需求 |
+| `doc/spec.md`（本文） | 系统架构、AST 与协议不变量、安全与资源边界、GUI 规格（含键盘与手势速查）、协议与 `wf` / MCP 速查、存储策略、路线图 | 安装步骤、提交规范、包职责表 |
+| [`README.md`](../README.md) | 定位与核心特点、快速开始（GUI / `wf` / MCP / 存储互转）、最小构建命令、文档导航、许可 | 里程碑流水账、门禁宣告、内部编号、协议细则与字段表 |
+| [`AGENTS.md`](../AGENTS.md) | 仓库工作流、目录与包职责、构建/打包/发布命令、包隔离边界、代码与提交规范 | 里程碑进度、扩展名规则、产品需求 |
 
 **字段级权威字典只有一处**：`bridge.BuildSchema()`（`wf schema` / MCP `wishframe_schema`）。
 21 种控件的 `props` 键与取值、28 个内置图标名、17 个事务原语的字段形状都由它输出；
@@ -357,6 +357,37 @@ annotations.json      {annotations[]}
 
 **视图与文档的分界**：工具栏的页面状态与检查器里的「预览」只切换**正在看的分支**——不提交事务、不进撤销栈、不标脏、不存盘；智能体经 `set_state` 写入的 `active_state` 才是文档状态。
 
+### 5.4 键盘与手势速查
+
+| 操作 | 手势 / 快捷键 |
+| :--- | :--- |
+| 选中 | 左键点击画布部件，或点左栏大纲里的行 |
+| 移动 | 按住部件拖动（过程中显示吸附参考线，松手才提交 1 条事务） |
+| 缩放部件 | 拖 8 向手柄中的任意一个，尺寸不小于 24×20 |
+| 平移画布 | 空格 + 左键拖动，或中键拖动 |
+| 缩放画布 | 滚轮 / 触控板捏合（以指针为锚点）；`Ctrl+=` 放大、`Ctrl+-` 缩小、`Ctrl+0` 适应窗口 |
+| 改名 | 大纲里双击或 `F2`；也可在检查器"图层名"回车提交（画布上那行字是「显示文本」，不是图层名） |
+| 删除 | `Delete` |
+| 插入部件 | 点左栏"控件"托盘（插入到选中容器或页面根） |
+| 页面管理 | 左栏顶部页面区：点一行切页，双击或 `F2` 改名，`Delete` 删除；「新建 / 重命名 / 删除页面」都可 `Ctrl+Z` 撤销 |
+| 体检 | 工具栏「体检」（与 `wf check` 同一套规则）；面板里每条问题点一下即切到对应页面与部件 |
+| 智能体改动 | 有改动时工具栏出现「定位变更」；连接面板列出最近 8 次变更，可逐条定位 |
+| 暂停智能体 | 连接面板「暂停接收改动」：暂停后 `tx.apply` 被拒，读取与保存照常；状态栏常驻提示 |
+| 钉批注 | 画布上右键部件，或在检查器底部填 kind + body |
+| 页面跳转 | 检查器「跳转页面 link_page」下拉选目标页（取值是页面 ID，标签是「标题 (ID)」），旁边「跳转」按钮直接预览；画布上 `Ctrl+Click`（macOS `⌘+Click`）带链接的部件即切页并清空选区，目标页不存在时只在状态栏提示 |
+| 撤销 / 重做 | `Ctrl+Z` / `Ctrl+Y`、`Ctrl+Shift+Z` |
+| 保存 / 另存为 | `Ctrl+S` / `Ctrl+Shift+S`（首次保存走原生对话框，默认补 `.wfp`） |
+| 打开 | `Ctrl+O`，或首屏「打开文件…」；「最近打开」可回到上次的文件 |
+| 网格吸附 | 顶部"网格"切换（`Ctrl+G`，切换后在状态栏播报）；网格默认铺满整个画布（页面内深、页面外淡），「网格延伸」可关掉 |
+| 标尺 | `Ctrl+R` 或「标尺」按钮：以页面原点为 0，向左/向上是负刻度，指针位置在两条标尺上有指示线 |
+| 平移光标 | 按住空格变手掌、拖动时变抓握；指针停在选中框的手柄上显示对应方向的缩放光标 |
+| 清除智能体高亮 | 工具栏"清除高亮"（仅在有智能体改动时出现） |
+| 自动布局 | 检查器 "布局 layout"：`free` / `row` / `column` / `grid` + `gap` / `padding` / `align` |
+| 文字层级 | 检查器 "字号 / 字重"：`font_size`（xs / sm / md / lg / xl = 10/11/13/18/24px）、`font_weight`（normal / medium / bold）；省略即 13px 常规 |
+| 表格样式 | 检查器 "列宽权重 / 列对齐 / 选中行"：`column_widths` 按权重分列、`column_align` 每列 left/center/right、`selected_row` 高亮一行（-1 = 无）；奇数行自动斑马纹 |
+| 动态状态 | 检查器 "动态状态 states"：新建（名称 + 覆盖文案 + 可见/隐藏子节点）、预览、删除；页面级状态在工具栏"状态"下拉里切换，没有状态时该位置是「＋ 页面状态」按钮。切换是**视图预览**：不写文档、不进撤销栈、不标脏 |
+| 键盘漫游 | 工具栏两组按钮、大纲、控件托盘各是一个 Tab 站点：`Tab` 进组，方向键在组内移动，`Tab` 再离开整组 |
+
 ## 6. 智能体交互平面（DevTools 协议规格）
 
 ### 6.1 连接与运行模式
@@ -507,6 +538,57 @@ annotations.json      {annotations[]}
   给没写 `page_id` 的 op 补上那一页（此时"哪一页"没有歧义）。多页文档仍然必须显式指定，
   命令层的校验不放宽。
 
+### 6.4 `wf` 子命令速查
+
+`wf` 只输出一行紧凑 JSON 到 stdout，诊断走 stderr，退出码 `0`（成功）/ `1`（运行失败）/ `2`（用法错误）。
+
+| 命令 | 作用 | 输出要点 |
+| :--- | :--- | :--- |
+| `wf ping` | 探活在线 GUI | `pid`、`revision`、`file_path`、`version` |
+| `wf version` / `wf --version` | 打印版本号 | 一行版本号，离线可用 |
+| `wf summary` | 文档概览 | 页面清单、视口、`design_refs`、未解决批注数 |
+| `wf tree [--page] [--depth N] [--kind k] [--query Q]` | 页面语义树 / 文本搜索 | 层级 + `rect` + `abs_rect` + 派生方位标签；`--query` 改走搜索模式 |
+| `wf search <文字> [--page]` | 跨节点文本搜索 | `{query,count,hits[]}`：页 / 节点 / 路径 / 命中字段 / 方位 |
+| `wf inspect <name-or-id> [--page]` | 单个部件详情 | 完整 `rect`、父子、`props`、`states`、关联批注；省略 `page` 遍历全文档 |
+| `wf diff --since <rev>` | 增量变更 | 人类自 `rev` 以来的移动/缩放/改名/增删/批注变化 |
+| `wf patch --summary "<msg>"` | 提交事务 | `--ops` / `--ops-file` / stdin；`--dry-run`、`--check` |
+| `wf save [--path]` | 落盘 | 写回当前文件或指定路径 |
+| `wf undo` / `wf redo` | 共享撤销栈 | 作者记为 `agent`；无头模式没有历史，会明确报错 |
+| `wf annotations [--page] [--kind] [--status]` | 批注列表 | 完整批注与总数，可按页/分类/状态过滤 |
+| `wf check [--page] [--all] [--pages a,b] [--strict]` | 几何与文本体检 | 恒返回按页分组的 `CheckSet`（8 类诊断）；`--strict` 有任何诊断即退出码 1 |
+| `wf snapshot [--page] [--format svg\|png] [--scale n] [--out f] [--annotations]` | 视觉快照 | `svg` 默认、省略 `--out` 打 stdout；`png` 需在线 GUI，`--scale` 0.5–3 |
+| `wf schema [--section s]` | 离线自描述 | `overview` / `kinds` / `ops` / `rules` / `examples`；省略为全量 |
+| `wf new <path>` | 离线新建 | `--title`、`--page`、`--viewport WxH`、`--layout`；按后缀写 JSON 或 `.wfp` |
+| `wf pack <src.json> <dst.wfp>` / `wf unpack <src.wfp> <dst.json>` | 存储互转 | 单文件 JSON ↔ ZIP 多页归档，无损 |
+| `wf mcp` | stdio MCP Server | 与在线 GUI 共用同一份文档；配 `--file … --headless` 可完全离线 |
+
+全局选项：`--file <path>`（无头模式必需）、`--bridge <discovery.json>`、`--headless`。
+它们写在子命令前后都认（`wf mcp --file x.wfp` 与 `wf --file x.wfp mcp` 等价）。
+`wf <cmd> --help` 在连接 Bridge、检查 `--file` **之前**就打印用法并退 0，离线也能查。
+
+### 6.5 MCP 工具与参数要点
+
+`wf mcp` 把同一批原语以 [MCP](https://modelcontextprotocol.io) 工具的形式暴露给 Claude Desktop、
+Cursor 等客户端（stdio 传输，stdout 只有协议帧，日志走 stderr）。14 个工具与 §6.2/§6.3 的方法
+一一对应，字段以 `wishframe_schema` 的输出为准：
+
+`wishframe_ping`、`wishframe_summary`、`wishframe_tree`、`wishframe_search`、`wishframe_inspect`、
+`wishframe_diff`、`wishframe_patch`、`wishframe_save`、`wishframe_undo`、`wishframe_redo`、
+`wishframe_annotations`、`wishframe_check`、`wishframe_snapshot`、`wishframe_schema`。
+
+几处需要留意的参数：
+
+- `wishframe_patch`：`dry_run`（只在文档副本上试跑，不落盘、不自动保存）、`check`（把受影响页面的
+  体检一并返回）、`page_id`（op 省略 `page_id` 时的默认值）。
+- `wishframe_tree`：`depth`（`0` 只给根，`1` 根加直接子节点）与 `kind`（按类型过滤，通往命中后代的
+  路径保留），与 `wf tree --depth/--kind` 共用 `bridge` 的实现；`query` 是搜索模式（已由
+  `wishframe_search` 取代，保留兼容）。
+- `wishframe_schema`：与 `wf schema` **逐字节同源**（共建 `bridge.BuildSchema()`）。全量约 27 KB，
+  上下文有限的客户端会截断，所以支持 `section`（`overview` 5.5 KB / `kinds` 10 KB / `ops` 5 KB /
+  `rules` 5 KB / `examples` 1.7 KB）。
+- `wishframe_snapshot`：`format="png"` 返回原生 `type:"image"` 内容块（需在线 GUI），其余情况返回 SVG 文本。
+- 事务被回滚时工具返回 `isError: true` 与原因，会话不中断；只有 JSON-RPC 层面的错误才用 error 帧。
+
 ## 7. 典型人机协作工作流
 
 ### 7.1 人类搭骨架 → 智能体落地实现
@@ -524,6 +606,22 @@ annotations.json      {annotations[]}
 
 - 全局风格、字体、配色、圆角与间距体系由独立文档（如 `design.md`）维护，在 Wishframe 文档元信息中登记路径。
 - 特定模块的精细视觉稿由外部位图渲染流程产出，在 Wishframe 中通过 `placeholder` 节点的 `ref` 或 `design_ref` 批注建立双向指向。
+
+### 7.4 端到端闭环（智能体自检）
+
+```bash
+wf new app.wfp --page p_main                                  # 1 创建干净原型
+wf schema                                                     # 2 读协议与坐标约定
+wf --file app.wfp --headless patch --dry-run --check \
+   --summary "…" --ops-file ops.json                          # 3 预检：不落盘
+wf --file app.wfp --headless patch --check \
+   --summary "…" --ops-file ops.json                          # 4 提交 + 按页体检
+wf --file app.wfp --headless snapshot --out preview.svg       # 5 出图肉眼验收
+```
+
+`--dry-run` 在文档副本上跑完整校验与体检，`valid:false` 就是"这批会被整批回滚"；
+`--check` 覆盖本次 ops 涉及的所有页面（含 `add_page` 新建的页）。
+单页文档里 op 的 `page_id` 可以省略（服务端补唯一那一页），多页文档必须显式写。
 
 ## 8. 里程碑规划（Roadmap）
 
