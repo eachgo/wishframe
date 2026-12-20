@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/eachgo/wishframe/internal/bridge"
 	"github.com/eachgo/wishframe/internal/command"
@@ -116,13 +117,21 @@ func (c handlerCaller) Call(_ context.Context, method string, params, result any
 }
 
 // harness 把一个真实的 stdio 会话包起来：写一行请求、读一行响应。
+//
+// 收发各走一个后台协程 + 缓冲通道，而不是直接读写 io.Pipe：
+// 裸 Pipe 是零缓冲的同步握手，测试端一旦在"写请求"里等（服务端还没把上一条
+// 响应读走），服务端就在"写响应"里等测试端来读——两个方向的 Pipe 各占一头，
+// 就成了只有负载足够高才会现形的死锁（CI 上真的挂过一次 10 分钟）。
+// 后台协程把两个方向解耦，写永不阻塞、读从通道取。
 type harness struct {
-	t   *testing.T
-	srv *Server
-	in  *io.PipeWriter
-	out *io.PipeReader
-	enc *json.Encoder
-	dec *json.Decoder
+	t    *testing.T
+	srv  *Server
+	in   *io.PipeWriter
+	out  *io.PipeReader
+	outQ chan any
+	inQ  chan wireResponse
+	// pending 是最近写出、还等着回帧的方法名（超时消息里用）。
+	pending string
 }
 
 func newHarness(t *testing.T, cfg Config) *harness {
@@ -133,7 +142,36 @@ func newHarness(t *testing.T, cfg Config) *harness {
 
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(context.Background(), inR, outW) }()
+
+	h := &harness{
+		t:    t,
+		srv:  srv,
+		in:   inW,
+		out:  outR,
+		outQ: make(chan any, 64),
+		inQ:  make(chan wireResponse, 64),
+	}
+	go func() {
+		enc := json.NewEncoder(inW)
+		for frame := range h.outQ {
+			if err := enc.Encode(frame); err != nil {
+				return
+			}
+		}
+	}()
+	go func() {
+		dec := json.NewDecoder(outR)
+		for {
+			var resp wireResponse
+			if err := dec.Decode(&resp); err != nil {
+				close(h.inQ)
+				return
+			}
+			h.inQ <- resp
+		}
+	}()
 	t.Cleanup(func() {
+		close(h.outQ)
 		_ = inW.Close()
 		_ = outW.Close()
 		select {
@@ -141,15 +179,7 @@ func newHarness(t *testing.T, cfg Config) *harness {
 		default:
 		}
 	})
-
-	return &harness{
-		t:   t,
-		srv: srv,
-		in:  inW,
-		out: outR,
-		enc: json.NewEncoder(inW),
-		dec: json.NewDecoder(outR),
-	}
+	return h
 }
 
 // send 写一帧请求。
@@ -162,19 +192,27 @@ func (h *harness) send(id any, method string, params any) {
 	if params != nil {
 		frame["params"] = params
 	}
-	if err := h.enc.Encode(frame); err != nil {
-		h.t.Fatalf("write %s: %v", method, err)
-	}
+	h.pending = method
+	h.outQ <- frame
 }
 
 // recv 读一帧响应。
+//
+// 带超时：解码器读的是一条管道，服务端如果没有回帧（协程退出、写到别处），
+// 裸 Decode 会一直阻塞到 go test 的 10 分钟总超时——那既拖慢 CI，也不告诉你
+// 卡在哪一个方法上。这里 20 秒内没响应就带着待等的方法名直接失败。
 func (h *harness) recv() wireResponse {
 	h.t.Helper()
-	var resp wireResponse
-	if err := h.dec.Decode(&resp); err != nil {
-		h.t.Fatalf("read response: %v", err)
+	select {
+	case resp, ok := <-h.inQ:
+		if !ok {
+			h.t.Fatalf("the server closed the session while waiting for %q", h.pending)
+		}
+		return resp
+	case <-time.After(20 * time.Second):
+		h.t.Fatalf("no response for %q within 20s", h.pending)
+		return wireResponse{}
 	}
-	return resp
 }
 
 type wireResponse struct {

@@ -9,6 +9,12 @@ Wishframe 是一款面向人类与 AI 智能体共同使用的低/中保真界�
 - 智能体通过结构化协议读语义树、读 diff、下发事务化修改；
 - 两条路径共用一条命令总线（人类 `Ctrl+Z` 可以撤回智能体的修改）。
 
+![Wishframe：左侧是原生 GUI（页面树、画布、检查器），右侧是同一条命令总线上的 wf 终端](docs/screenshot.png)
+
+*左边选中的「回滚」按钮带 `link_page` 跳转（检查器里可直接跳页，`Ctrl+点击` 在画布上跳）；
+右边是 `wf version` / `wf check` / `wf snapshot` 的真实回执。样例原型是
+[`testdata/release-console.wfp`](testdata/release-console.wfp)。*
+
 ## 快速开始
 
 ```bash
@@ -373,6 +379,10 @@ go list -deps ./cmd/wf | grep -c mygo                                           
 go tool mygo vet .                  # Go vet + 原生 UI 规则（收一个目录，不是 ./...）
 go tool mygo build -skip-installer  # 产物在 build/（已 gitignore），不打安装器
 ```
+
+`docs/screenshot.png` 是 README 主图，可用
+`WISHFRAME_DOCS_SHOT=1 go test ./internal/gui -run TestDocsScreenshot` 重新生成
+（走真实渲染路径，样例取 `testdata/release-console.wfp`）。
 
 `build/` 与 `/.mygo/` 都是构建缓存，不提交。`mygo build` 打包出来的
 `build/windows-amd64/Wishframe.exe` 与 `go build ./cmd/wishframe` 的产物行为一致。
