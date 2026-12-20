@@ -309,8 +309,18 @@ func Methods() []string {
 	return out
 }
 
-// version 由进程入口注入（例如 wishframe 版本号），默认取自构建信息占位。
-var version = "0.1"
+// version 是产品版本号（出现在 bridge.ping、发现文件、wf version 与 MCP
+// serverInfo 里）。它是**可变变量**，因此发版构建可以直接覆盖：
+//
+//	go build -ldflags "-X github.com/<user>/wishframe/internal/bridge.version=0.5.0"
+//
+// 三个入口（cmd/wishframe、cmd/wf、internal/mcp）都读这一个变量，版本号
+// 只有一处真源。mygo.json 的 version 与它必须一致（有测试盯着）。
+var version = defaultVersion
+
+// defaultVersion 是出厂版本号，也是 mygo.json 里 version 的副本
+// （有测试比对两者，改一处就要改两处）。
+const defaultVersion = "0.5.0"
 
 // SetVersion 设置出现在 bridge.ping 与发现文件里的版本号。
 func SetVersion(v string) {

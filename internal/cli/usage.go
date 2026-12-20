@@ -6,6 +6,18 @@ import "fmt"
 // 就打印它并退出 0——离线也该能查用法。
 
 var commandUsage = map[string]string{
+	"version": `wf version — 打印版本号
+
+用法: wf version
+      wf --version
+
+输出一行版本号（构建期由 -ldflags 覆盖 internal/bridge.version 注入）。
+离线可用：不连 Bridge、也不看 --file，因此 CI 与打包脚本可以随时问一句。
+
+推荐闭环：
+  wf version                       # 0.5.0
+  wf --version                     # 同上
+`,
 	"ping": `wf ping — 探活在线 GUI
 
 用法: wf ping

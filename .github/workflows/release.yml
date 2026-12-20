@@ -1,0 +1,289 @@
+name: Release
+
+# 发版流程（M5.4）：
+#   - push 一个 v* tag（例如 v0.5.0）→ 三个平台全量构建，附 SHA256SUMS.txt 创建 GitHub Release；
+#   - workflow_dispatch → 同样构建，只上传 workflow artifacts，**不**创建 Release，
+#     用来在真正打 tag 之前先干跑一遍（这正是发版前该做的那次确认）。
+#
+# 产物全部 CGO_ENABLED=0（纯 Go、零 cgo），因此任何一个 runner 都能编出全部平台。
+# Windows 用 `go tool mygo build`：它会带上 -H=windowsgui（GUI 程序不该弹控制台）
+# 并嵌入资源；macOS / Linux 用普通 go build，产物是单文件可执行程序，版本号靠
+# -ldflags 直接注入。
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "跳过 tag 时使用的版本号（留空则取 mygo.json 的 version）"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: gate (gofmt / vet / test -race / deps)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::the following files are not gofmt'ed:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: mygo vet
+        run: go tool mygo vet ./...
+
+      - name: go test -race
+        run: go test -race -count=1 ./...
+
+      - name: dependency isolation
+        run: |
+          set -euo pipefail
+          # wf 必须始终是零 mygo 的纯命令行程序：几 MB、毫秒启动。
+          bad="$(go list -deps ./cmd/wf | grep -cE 'mygo|digitalxero|klauspost|ulikunitz|ProtonMail' || true)"
+          echo "cmd/wf forbidden deps: $bad"
+          # 工具依赖（打包器）不得进入 GUI 二进制。
+          heavy="$(go list -deps ./cmd/wishframe | grep -cE 'digitalxero|klauspost|ulikunitz|ProtonMail' || true)"
+          echo "cmd/wishframe forbidden deps: $heavy"
+          if [ "$bad" != "0" ] || [ "$heavy" != "0" ]; then
+            echo "::error::dependency isolation broke (wf=$bad, gui=$heavy)"
+            exit 1
+          fi
+
+      - name: version default matches mygo.json
+        run: go test -count=1 -run 'TestVersion' ./internal/bridge/
+
+  version:
+    name: resolve version
+    runs-on: ubuntu-latest
+    needs: verify
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tagish: ${{ steps.v.outputs.tagish }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve
+        id: v
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" = "tag" ]; then
+            # tag 名去掉 v 前缀：v0.5.0 → 0.5.0
+            version="${REF_NAME#v}"
+          elif [ -n "${INPUT_VERSION:-}" ]; then
+            version="$INPUT_VERSION"
+          else
+            version="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' mygo.json)"
+          fi
+          tagish="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' mygo.json)"
+          if [ "$version" != "$tagish" ]; then
+            echo "::warning::building $version but mygo.json says $tagish; bump mygo.json + internal/bridge.defaultVersion together"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tagish=$tagish" >> "$GITHUB_OUTPUT"
+          echo "building version $version"
+
+  build:
+    name: build ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows/amd64
+            archive: zip
+            suffix: windows-amd64
+          - os: macos-latest
+            platform: darwin/arm64
+            archive: tar.gz
+            suffix: darwin-arm64
+          - os: ubuntu-latest
+            platform: linux/amd64
+            archive: tar.gz
+            suffix: linux-amd64
+    env:
+      CGO_ENABLED: "0"
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Pin mygo.json to the release version
+        if: env.VERSION != needs.version.outputs.tagish
+        shell: bash
+        run: |
+          # mygo build 从 mygo.json 取版本号（安装包名、About 都读它）。
+          # tag 与 mygo.json 不一致时以 tag 为准，并在日志里留痕。
+          sed -i.bak "s/\"version\": *\"[^\"]*\"/\"version\": \"$VERSION\"/" mygo.json
+
+      - name: Build Wishframe (windows, mygo packager)
+        if: matrix.archive == 'zip'
+        shell: bash
+        run: |
+          # MYGO_LDFLAGS 排在 mygo 自己的 -ldflags 之后，因此这里的 -X 生效。
+          export MYGO_LDFLAGS="-X main.buildVersion=$VERSION"
+          go tool mygo build -skip-installer -skip-build-command -platform windows/amd64
+          ls -l build/windows-amd64/
+
+      - name: Build Wishframe (darwin / linux)
+        if: matrix.archive != 'zip'
+        shell: bash
+        run: |
+          mkdir -p stage
+          go build -trimpath -ldflags "-s -w -X main.buildVersion=$VERSION" \
+            -o "stage/wishframe" ./cmd/wishframe
+          # 不在这里跑 GUI 二进制：Linux/macOS runner 上没有窗口系统，跑起来
+          # 只会得到一句与构建无关的显示错误。改为确认注入的版本号确实进了
+          # 二进制（-X 写进 rodata），确定性更好。
+          if ! grep -aq "$VERSION" stage/wishframe; then
+            echo "::error::the injected version $VERSION is not in stage/wishframe"
+            exit 1
+          fi
+
+      - name: Build wf
+        shell: bash
+        run: |
+          mkdir -p stage
+          go build -trimpath -ldflags "-s -w -X main.buildVersion=$VERSION" \
+            -o "stage/wf${{ matrix.archive == 'zip' && '.exe' || '' }}" ./cmd/wf
+          "stage/wf${{ matrix.archive == 'zip' && '.exe' || '' }}" version
+
+      - name: Stage Windows payload
+        if: matrix.archive == 'zip'
+        shell: bash
+        run: |
+          cp build/windows-amd64/Wishframe.exe stage/wishframe.exe
+          if ! grep -aq "$VERSION" stage/wishframe.exe; then
+            echo "::error::the injected version $VERSION is not in Wishframe.exe"
+            exit 1
+          fi
+          cp README.md stage/README.md || true
+          if [ -f LICENSE ]; then cp LICENSE stage/LICENSE; fi
+          ls -l stage/
+
+      - name: Stage POSIX payload
+        if: matrix.archive != 'zip'
+        shell: bash
+        run: |
+          cp README.md stage/README.md || true
+          if [ -f LICENSE ]; then cp LICENSE stage/LICENSE; fi
+          chmod +x stage/wishframe stage/wf
+          ls -l stage/
+
+      - name: Pack zip
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $name = "wishframe-$env:VERSION-${{ matrix.suffix }}.zip"
+          Compress-Archive -Path stage/* -DestinationPath $name -Force
+          Get-FileHash $name -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $name" } | Out-File -Encoding ascii "$name.sha256"
+
+      - name: Pack tarball
+        if: matrix.archive != 'zip'
+        shell: bash
+        run: |
+          name="wishframe-$VERSION-${{ matrix.suffix }}.tar.gz"
+          tar -C stage -czf "$name" .
+          shasum -a 256 "$name" | awk '{print $1"  "$2}' > "$name.sha256"
+          cat "$name.sha256"
+
+      - name: Upload platform artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wishframe-${{ matrix.suffix }}
+          path: |
+            wishframe-${{ matrix.suffix }}.*
+          if-no-files-found: error
+
+  release:
+    name: checksums and GitHub Release
+    runs-on: ubuntu-latest
+    needs: [version, build]
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Build SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd dist
+          ls -l
+          # 逐行汇总各平台算好的校验和，顺序稳定（按文件名排序）。
+          cat *.sha256 | sort -k2 > SHA256SUMS.txt
+          rm -f *.sha256
+          cat SHA256SUMS.txt
+          # 再自己算一遍，确认归档没有被下载过程改动。
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Upload artifacts (workflow_dispatch)
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wishframe-${{ needs.version.outputs.version }}-all
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Publish release (tag only)
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG exists; uploading assets"
+          else
+            # 有手写的发行说明就用它，没有就退回 GitHub 自动生成的列表，
+            # 免得"忘了写 doc/releases/<version>.md"把发版卡死。
+            notes=(--generate-notes)
+            if [ -f "doc/releases/$VERSION.md" ]; then
+              notes=(--notes-file "doc/releases/$VERSION.md")
+            fi
+            gh release create "$TAG" --title "Wishframe $VERSION" --verify-tag "${notes[@]}"
+          fi
+          gh release upload "$TAG" dist/* --clobber

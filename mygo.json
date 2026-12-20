@@ -2,7 +2,7 @@
   "name": "Wishframe",
   "slug": "wishframe",
   "identifier": "com.eachgo.wishframe",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "copyright": "© 2026 Wishframe contributors",
   "out": "build",
   "main": "./cmd/wishframe",

@@ -41,6 +41,11 @@
   `go list -deps ./cmd/wishframe | grep -cE 'digitalxero|klauspost|ulikunitz|ProtonMail'` 确认是 0。
 - 打包入口是仓库根部的 `mygo.json`（`out: build`、`main: ./cmd/wishframe`）与
   `resources/icon.png`；`build/`、`/.mygo/`、`mygo_windows_*.syso` 都是产物，不提交。
+- **版本号只有一个真源**：`internal/bridge` 的 `defaultVersion`（`var version` 初值），
+  `mygo.json` 的 `version` 必须与它相同（`TestVersionMatchesMygoJSON` 盯着）。
+  发版用 `-X main.buildVersion=…`（CLI）或 `MYGO_LDFLAGS`（GUI）覆盖，不要手改代码里的版本。
+  新增入口二进制时也要读 `bridge.Version()`，别再定义第二份版本常量。
+- 发版只走 `.github/workflows/release.yml`；**tag 与 push 由人决定**，代理只做本地提交。
 - 数据模型用显式结构体 + JSON tag，不使用 `map[string]any` 作为文档模型。
 - 所有文档修改必须经命令总线，GUI 与 Agent 共用同一入口；不要在 GUI 里直接改 AST。
 - 事务要么全部生效要么全部回滚；新增命令必须附带回滚测试。
@@ -104,7 +109,7 @@
 
 ## 里程碑纪律
 
-**M0–M5.3 全部完成**（文档内核、`mygo` 线框画布、DevTools Bridge 与 `wf`、动态 States 与
+**M0–M5.4 全部完成**（文档内核、`mygo` 线框画布、DevTools Bridge 与 `wf`、动态 States 与
 自动布局、MCP Server、ZIP/JSON 双存储、布局引擎 v2、数据安全、交互无障碍、安全与资源边界、
 单一 Scene 渲染源、协议/查询面收口、轻量页面跳转与 PNG 位图快照）。
 进度与验收标准只看 [`doc/spec.md` §8](doc/spec.md)，本文件不再重复里程碑细节。

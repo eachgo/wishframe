@@ -256,9 +256,9 @@ wf --file scratch/app.wfp --headless snapshot --out preview.svg         # 5 出�
 
 ## 当前状态
 
-**M0–M5.3 已完成**：文档内核与命令总线、`mygo` 线框画布、DevTools Bridge 与 `wf`、
+**M0–M5.4 已完成**：文档内核与命令总线、`mygo` 线框画布、DevTools Bridge 与 `wf`、
 动态状态与自动布局、布局引擎 v2（`PlacementSpec`）、21 种控件与 28 枚内置图标、MCP Server
-（14 个工具）、ZIP/JSON 双存储、单一 Scene 渲染源（M5.1）、协议与查询面收口（M5.2）、轻量页面跳转与 PNG 位图快照（M5.3）。
+（14 个工具）、ZIP/JSON 双存储、单一 Scene 渲染源（M5.1）、协议与查询面收口（M5.2）、轻量页面跳转与 PNG 位图快照（M5.3），以及版本收口与跨平台发布流（M5.4）。
 路线图与验收标准见 [`doc/spec.md` §8](doc/spec.md)。
 
 门禁：`gofmt` / `go build` / `go vet` / `go tool mygo vet` / `go test -race ./...` 全绿。
@@ -334,7 +334,8 @@ Wishframe/
 | M5.1 | 单一渲染源：`internal/render/scene.go` 的 Scene IR，SVG 与画布共享排版 | ✅ |
 | M5.2 | 协议收口：`doc.check` 单一封包、`doc.search`、`doc.undo/redo`、28 图标、`column_align`、`layout_notes` | ✅ |
 | M5.3 | 轻量页面跳转（`link_page` + `Ctrl+Click`）、`broken_link` 体检、PNG 位图快照 | ✅ |
-| M5.4 | 更强的跳转连线（Flow）、分发 | — |
+| M5.4 | 版本收口（单一真源 + `-ldflags` 注入）、三平台零 cgo 发布流（`release.yml`） | ✅ |
+| M5.5 | 更强的跳转连线（Flow）、安装器与自动更新 | — |
 
 完整的目标范围与验收标准见 [`doc/spec.md` §8](doc/spec.md)（那才是权威版本，本表只做导航）。
 
@@ -374,6 +375,31 @@ go tool mygo build -skip-installer  # 产物在 build/（已 gitignore），不�
 
 `build/` 与 `/.mygo/` 都是构建缓存，不提交。`mygo build` 打包出来的
 `build/windows-amd64/Wishframe.exe` 与 `go build ./cmd/wishframe` 的产物行为一致。
+
+### 版本号与发版
+
+版本号只有一个真源：`internal/bridge` 的 `defaultVersion`（出厂值，也是
+`mygo.json` 的 `version` 的副本，有测试比对两者）。`bridge.ping`、`wf version`、
+`wishframe --version` 与 MCP `serverInfo.version` 都读它。
+
+发版构建用 `-ldflags` 覆盖它（tag 去掉 `v` 前缀）：
+
+```bash
+# CLI：直接注入 main.buildVersion
+CGO_ENABLED=0 go build -trimpath \
+  -ldflags "-s -w -X main.buildVersion=0.5.0" -o wf ./cmd/wf
+./wf version        # 0.5.0
+
+# GUI：mygo build 不支持 -ldflags，用 MYGO_LDFLAGS（排在它自己的 -ldflags 之后，-X 生效）
+MYGO_LDFLAGS="-X main.buildVersion=0.5.0" go tool mygo build -skip-installer
+./build/windows-amd64/Wishframe.exe --version   # 0.5.0
+```
+
+`.github/workflows/release.yml` 就是这个流程的自动化版本：`v*` tag 推上去会跑门禁、
+三平台（windows/amd64、darwin/arm64、linux/amd64）零 cgo 构建、打包归档并附
+`SHA256SUMS.txt`，最后用 `gh release create` 发版；`workflow_dispatch` 干跑一次只产
+workflow artifacts，不建 Release。正式发行说明放 `doc/releases/<version>.md`
+（缺省时退回 GitHub 自动生成）。
 
 ## 版本控制约定
 

@@ -1,6 +1,6 @@
 # 愿型 (Wishframe) 产品与技术规格说明书 (`spec.md`)
 
-> 版本：0.4.0（M4.2 已完成）  
+> 版本：0.5.0（M5.3 已完成）  
 > 状态：已定案并实现；后续变更走"先改本文档、再改代码"
 
 ## 0. 文档职责（三份文件的分工）
@@ -540,7 +540,8 @@ annotations.json      {annotations[]}
 | M5.1 单一渲染源 | `internal/render/scene.go` 的 Scene IR：21 种控件只排一次版，SVG 快照与画布共享 | 两个后端像素对照一致；`scene_test` 覆盖 21 种 kind 与坐标有限性 | ✅ |
 | M5.2 协议与查询面收口 | `doc.check` 单一封包、`doc.search`、`doc.undo/redo`、图标 20→28、`table.column_align`、`tx.preview` 的 `layout_notes` | 14 个 Bridge 方法 / 14 个 MCP 工具、28 图标、17 原语均有单测 | ✅ |
 | M5.3 轻量跳转与位图 | `props.link_page` + 检查器下拉 + `Ctrl+Click` 跳页；体检第 8 类 `broken_link`；`page.snapshot` 的 `format=png`（GUI 离屏栅格化，`scale` 0.5–3） | `link_test`（document / command / render / gui）全绿；位图有 PNG 头/尺寸/无副作用断言 | ✅ |
-| M5.4 对外分发 | 页面跳转连线（Flow，更强表达）、安装包与分发 | 待定 | — |
+| M5.4 版本收口与发布流 | 版本单一真源（`internal/bridge.defaultVersion` = `mygo.json` = `0.5.0`）、`-ldflags` 注入、`wf version`、`.github/workflows/release.yml`（三平台零 cgo + SHA256SUMS） | `TestVersion*` 全绿；本地实测 `-X main.buildVersion` 与 `MYGO_LDFLAGS` 注入均生效 | ✅ |
+| M5.5 更强的跳转表达 | 页面跳转连线（Flow，Axure 式箭头）、安装器与自动更新 | 待定 | — |
 
 ### 8.1 验证矩阵
 
@@ -549,6 +550,32 @@ annotations.json      {annotations[]}
 | CI（ubuntu-latest） | `gofmt -l .`、`go build ./...`、`go vet ./...`、`go test -race ./...`、`go tool mygo vet ./...` | `-race` 依赖 cgo，Linux CI 自带 GCC |
 | 无 GCC 的 Windows | `go test -count=1 ./...` 代替 `-race` | 生产构建本身零 cgo，只有竞态检测需要 |
 | 任意环境（边界守卫） | `go list -deps ./cmd/wf \| grep -c mygo` = `0` | `wf` 必须始终是纯命令行二进制 |
+
+### 8.2 版本号与发版流程
+
+版本号只有一处真源：`internal/bridge` 的 `defaultVersion`。`mygo.json` 的 `version`
+是它的副本（`TestVersionMatchesMygoJSON` 比对），`bridge.ping`、`wf version` /
+`wf --version` / `wishframe --version`、MCP `serverInfo.version` 全部读同一个变量。
+
+发版构建用 `-ldflags` 覆盖（tag 去掉 `v` 前缀），代码本身不改：
+
+| 入口 | 注入方式 | 理由 |
+| :--- | :--- | :--- |
+| `wf` | `go build -ldflags "-X main.buildVersion=0.5.0" ./cmd/wf` | 纯 CLI，直接注入 |
+| `wishframe` | `MYGO_LDFLAGS="-X main.buildVersion=0.5.0" go tool mygo build -skip-installer` | `mygo build` 不接受 `-ldflags`；`MYGO_LDFLAGS` 追加在它自己的 `-ldflags` 之后，因此 `-X` 生效 |
+
+`.github/workflows/release.yml` 是这条流程的自动化版本：
+
+- 触发：`push.tags: ["v*"]`（正式发版）与 `workflow_dispatch`（干跑，只产 artifacts）。
+- 门禁（`verify` job，ubuntu）：`gofmt` 检查、`go vet`、`go tool mygo vet`、
+  `go test -race -count=1 ./...`、依赖隔离（`cmd/wf` 不含 mygo 等，`cmd/wishframe`
+  不含打包器的重依赖）、`TestVersion*`（确认 `mygo.json` 与代码一致）。
+- 构建矩阵（全部 `CGO_ENABLED=0`）：`windows-latest` → `windows/amd64`（`mygo build`，
+  带 `-H=windowsgui`）、`macos-latest` → `darwin/arm64`、`ubuntu-latest` → `linux/amd64`；
+  产物为 `wishframe-<version>-<os>-<arch>.zip|tar.gz`，内含 GUI + `wf` + `README.md`。
+- 汇总 `SHA256SUMS.txt` 并 `sha256sum -c` 自检，tag 触发时用 `gh release create` 发版
+  （发行说明取 `doc/releases/<version>.md`，缺省退回 `--generate-notes`）。
+- **tag 与 push 由人决定**：编码代理只做本地提交，不推送、不打 tag。
 
 ## 9. 待决事项（Open Questions）
 

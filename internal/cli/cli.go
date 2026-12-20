@@ -53,9 +53,11 @@ const usage = `wf — 愿型（Wishframe）命令行工具
   --file <path>       要读写的原型文件（无头模式必需）
   --bridge <path>     指定 .wf-bridge.json 的位置（默认在文件目录与当前目录查找）
   --headless          强制无头模式，忽略任何在线 GUI
+  -v, --version       打印版本号（同 wf version）
   -h, --help          显示本帮助
 
 子命令:
+  version                               打印版本号（离线，一行）
   ping                                  探活在线 GUI
   summary                               文档概览（revision、页面、批注数）
   tree [--page <id|name>]               页面语义树（含派生方位标签）
@@ -121,6 +123,11 @@ func RunWith(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "wf: %v\n\n%s", err, usage)
 		return ExitUsage
 	}
+	// --version 与 `wf version` 都只打印版本号（一行），不连 Bridge、不看 --file。
+	if opts.version || opts.cmd == "version" {
+		fmt.Fprintln(stdout, bridge.Version())
+		return ExitOK
+	}
 	if opts.help || opts.cmd == "" || opts.cmd == "help" {
 		fmt.Fprint(stdout, usage)
 		if opts.cmd == "" && !opts.help {
@@ -150,6 +157,7 @@ type globalOptions struct {
 	bridgePath string
 	headless   bool
 	help       bool
+	version    bool
 	cmd        string
 	rest       []string
 }
@@ -177,6 +185,12 @@ func splitArgs(args []string) (globalOptions, error) {
 			continue
 		case "-h", "--help", "-help":
 			opts.help = true
+			continue
+		case "--version", "-version", "-v":
+			if hasValue {
+				return opts, usagef("%s 不接受取值", name)
+			}
+			opts.version = true
 			continue
 		case "--file", "-file", "--bridge", "-bridge":
 			if !hasValue {
@@ -292,10 +306,11 @@ var knownCommands = map[string]bool{
 	"pack": true, "unpack": true, "new": true, "schema": true,
 	"annotations": true, "check": true, "snapshot": true,
 	"search": true, "undo": true, "redo": true,
+	"version": true,
 }
 
 // commandList 是"可用子命令"提示的唯一来源（拼错时按它提示）。
-const commandList = "ping summary tree search inspect diff patch save undo redo " +
+const commandList = "version ping summary tree search inspect diff patch save undo redo " +
 	"annotations check snapshot schema new mcp pack unpack"
 
 func (a *app) run() error {

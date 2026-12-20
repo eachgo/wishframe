@@ -128,3 +128,22 @@ func TestSnapshotPNGMetadataAndFile(t *testing.T) {
 		t.Fatalf("meta = %+v", written)
 	}
 }
+
+// TestVersionCommand wf version / --version 输出与 bridge.Version 一致。
+func TestVersionCommand(t *testing.T) {
+	code, out, errOut := run(t, "", "version")
+	if code != ExitOK {
+		t.Fatalf("wf version: code = %d err = %q", code, errOut)
+	}
+	if got := strings.TrimSpace(out); got != bridge.Version() {
+		t.Fatalf("wf version = %q, want %q", got, bridge.Version())
+	}
+	code, out2, _ := run(t, "", "--version")
+	if code != ExitOK || strings.TrimSpace(out2) != bridge.Version() {
+		t.Fatalf("wf --version = %d %q", code, out2)
+	}
+	// 离线可用：不需要 --file，也不连 Bridge。
+	if strings.Contains(out, "{") {
+		t.Fatalf("version output is not a bare number: %q", out)
+	}
+}

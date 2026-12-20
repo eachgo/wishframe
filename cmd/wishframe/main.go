@@ -25,11 +25,24 @@ import (
 	"github.com/eachgo/wishframe/internal/gui"
 )
 
+// buildVersion 由发布流水线注入（tag 去掉 v 前缀）：
+//
+//	go build -ldflags "-X main.buildVersion=0.5.0" ./cmd/wishframe
+//
+// 空值表示用 internal/bridge 里的默认版本号；bridge.ping 与发现文件都读它。
+var buildVersion string
+
 func main() {
+	bridge.SetVersion(buildVersion)
 	opts, err := parseArgs(os.Args[1:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
+	}
+	if opts.showVersion {
+		// 一行版本号，与 wf version / bridge.ping 同源。
+		fmt.Println(bridge.Version())
+		return
 	}
 	if opts.help {
 		fmt.Print(usage)
@@ -101,15 +114,17 @@ func main() {
 
 // options 是命令行选项。
 type options struct {
-	path     string
-	noBridge bool
-	help     bool
+	path        string
+	noBridge    bool
+	help        bool
+	showVersion bool
 }
 
-const usage = `用法: wishframe [--no-bridge] [file.wishframe.json]
+const usage = `用法: wishframe [--no-bridge] [--version] [file.wishframe.json]
 
   file.wishframe.json  从磁盘加载的原型文件（省略则打开空白 main_window）
   --no-bridge          不启动本地 Bridge（智能体将无法实时连接）
+  -v, --version        打印版本号（一行，与 wf version 同源）
   -h, --help           显示本帮助
 
 Bridge 只监听 127.0.0.1 的随机端口，并把地址与随机 token 写进
@@ -126,6 +141,8 @@ func parseArgs(args []string) (options, error) {
 			opts.noBridge = true
 		case arg == "-h" || arg == "--help" || arg == "-help":
 			opts.help = true
+		case arg == "-v" || arg == "--version" || arg == "-version":
+			opts.showVersion = true
 		case arg == "--":
 			continue
 		case strings.HasPrefix(arg, "-"):

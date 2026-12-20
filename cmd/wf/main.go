@@ -14,9 +14,18 @@ package main
 import (
 	"os"
 
+	"github.com/eachgo/wishframe/internal/bridge"
 	"github.com/eachgo/wishframe/internal/cli"
 )
 
+// buildVersion 由发布流水线注入（tag 去掉 v 前缀）：
+//
+//	go build -ldflags "-X main.buildVersion=0.5.0" ./cmd/wf
+//
+// 空值表示用 internal/bridge 里的默认版本号。
+var buildVersion string
+
 func main() {
+	bridge.SetVersion(buildVersion)
 	os.Exit(cli.Run(os.Args[1:], os.Stdout, os.Stderr))
 }
