@@ -63,7 +63,7 @@
 | Agent Plane (DevTools Bridge) | 回环 HTTP JSON-RPC 服务，向上封装 CLI 与 MCP 入口 | 上下文友好、低 token 输出、支持无头 CLI 与联机实时驱动 |
 | Unified Command Bus | 统一事务执行、历史窗口、Undo/Redo 栈与变更事件 | GUI 操作与 Agent 操作走同一套命令，支持人类 `Ctrl+Z` 撤回 Agent 修改 |
 | Document Engine | 维护内存中的语义 AST、布局计算、派生方位标签与版本游标 | 提供 `diff` 能力，精确追踪人类自上次读取后的改动 |
-| Render Layer (`internal/render`) | 把页面渲染成自包含 SVG 线框 | 纯 Go、零 GUI 依赖：无头 CLI 与 MCP 也能出图 |
+| Render Layer (`internal/render`) | 把页面排布成与后端无关的 Scene IR，并序列化成 SVG | 纯 Go、零 GUI 依赖：无头 CLI 与 MCP 也能出图；GUI 画布消费同一份 Scene，两端不会各画一套 |
 | Storage Adapter | 文档的持久化加载与保存 | 抽象物理格式，解耦逻辑模型与 JSON / ZIP 打包实现 |
 
 ## 3. 文档与数据模型
@@ -304,6 +304,12 @@ annotations.json      {annotations[]}
 - 间距全部落在 4px 网格：小节之间 12px、字段之间 8px、标签与控件 4px。
 
 ### 5.2 工作区布局
+
+> **绘制只有一处**：21 种控件的几何与文字排版在 `internal/render/scene.go`
+> （`BuildPageScene` → 与后端无关的 `Scene`）。SVG 快照与画布是两个后端：
+> 前者序列化成 SVG，后者把 `DrawOp` 画到 mygo 的 Painter 上；颜色用语义令牌，
+> 因此深浅主题由主题决定。交互覆盖层（选中框、手柄、参考线、标尺、网格、
+> 变更高亮、画布角标）留在 GUI，不进 IR。
 
 - **顶部栏**：当前文档名、页面切换、动态状态切换（`default / empty / loading...`）、撤销/重做、体检入口、Agent 连接状态指示（显示当前是否有智能体在线及最近一次同步时间）。
 - **左侧栏（大纲与控件）**：

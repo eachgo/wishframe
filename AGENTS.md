@@ -56,7 +56,11 @@
   （`Guide` / `Controller.guides`），松手时提交**唯一一条** `OpMoveResize` 事务；
   不要为每个 pointer move 提交事务。
 - **UI 断言要有证据**：画布与工作区的改动用 `ui.NewTester`（无头）做像素或交互断言，
-  不要只靠“看起来对”。改了 `wireframe.go` 的绘制就要过 `wireframe_test.go`。
+  不要只靠"看起来对"。改了绘制就要同时过 `wireframe_test.go` 与 `internal/render/svg_test.go`。
+- **21 种控件的排版只有一处**：`internal/render/scene.go` 的 `BuildPageScene` 产出与后端
+  无关的 Scene IR，SVG 快照与画布都消费它。加控件/改几何只改 scene.go，两个后端各只负责
+  "把 DrawOp 画出来"（`svg.go` 序列化、`wireframe.go` 的 `paintScene`）。
+  不要把绘制逻辑写回 `wireframe.go`：那会立刻重新长出两套画法。
 - `p.Line` 只画轴对齐线段，斜线必须用 `strokeSeg`（内部走 `Path`），否则会退化成 1px 边线。
 - `p.Line` 之外不要自造变换；需要旋转文字时用 `p.Transform(ui.Rotation(deg).Around(x, y), fn)`。
 - **跨协程只能经 `ui.Context.Post` 更新 UI**：Bridge 的 HTTP 协程会触发重绘，

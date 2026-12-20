@@ -272,7 +272,7 @@ ZIP/JSON 双存储，以及 M4.1–M4.3 的数据安全、交互无障碍与安�
 | [`internal/bridge`](internal/bridge) | JSON-RPC 2.0 协议、方法分发、本地服务、发现文件、客户端、自描述 schema |
 | [`internal/cli`](internal/cli) | `wf` 命令实现：模式路由、Live / Headless 传输、pack/unpack、紧凑 JSON 输出 |
 | [`internal/mcp`](internal/mcp) | stdio MCP Server：11 个强类型工具、isError 语义、零 mygo 依赖 |
-| [`internal/render`](internal/render) | 纯 Go SVG 线框渲染（`wf snapshot` 与 MCP `wishframe_snapshot` 共用），零 GUI 依赖 |
+| [`internal/render`](internal/render) | 与后端无关的 Scene IR（`scene.go`：21 种控件的唯一排版）+ SVG 序列化（`wf snapshot` / MCP `wishframe_snapshot`），零 GUI 依赖 |
 | [`cmd/wishframe`](cmd/wishframe) | GUI 入口（同时开启 Bridge） |
 | [`cmd/wf`](cmd/wf) | CLI 入口（不依赖 mygo，体积与启动开销都远小于 GUI 二进制） |
 
@@ -280,7 +280,7 @@ ZIP/JSON 双存储，以及 M4.1–M4.3 的数据安全、交互无障碍与安�
 
 1. `canvas_math.go` / `snap.go` —— 纯几何：坐标变换、命中检测、8 向手柄、吸附引擎；
 2. `state.go` / `props.go` / `kinds.go` —— `Controller`：选择、拖拽草稿、以及经命令总线提交的编辑操作；
-3. `wireframe.go` —— 21 种控件的线框绘制（含选中框、手柄、参考线、批注角标、变更高亮）；
+3. `wireframe.go` —— 消费 `render.Scene` 画到 mygo Painter（含选中框、手柄、参考线、标尺、批注角标、变更高亮）；
 4. `app.go` / `outline.go` / `inspector.go` / `canvas_view.go` —— mygo 三栏工作区。
 
 完整需求以 `doc/spec.md` 为唯一事实来源（single source of truth），本 README 只做导航；
