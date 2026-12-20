@@ -33,8 +33,8 @@ go run ./cmd/wishframe                                 # 空白文档
 go run ./cmd/wishframe testdata/sample.wishframe.json  # 打开完整样例
 ```
 
-首个窗口自动把整页缩放到窗口内（"适应窗口"随时可用）。启动时在原型文件旁边写下
-`.wf-bridge.json`（随机 token，只监听 `127.0.0.1`），终端里的 `wf` 据此连上来读写同一份文档。
+启动时会在原型文件旁边写下 `.wf-bridge.json`（随机 token，只监听 `127.0.0.1`），
+终端里的 `wf` 据此连上来读写同一份文档。
 
 ### 让智能体接管（`wf`）
 
@@ -48,7 +48,7 @@ wf --file app.wfp --headless tree         # 没有 GUI 时直接读磁盘，同�
 ```
 
 stdout 只有一行紧凑 JSON，诊断走 stderr，退出码 `0`（成功）/ `1`（运行失败）/ `2`（用法错误）。
-写之前先读 `wf schema`——它是 `kind` / `props` / 图标名 / 原语字段的权威清单。
+写之前先读 `wf schema`——控件、图标与操作字段都能在那里查到。
 
 ### 接到 MCP 客户端
 
@@ -79,8 +79,8 @@ wf unpack proto.wfp back.wishframe.json
 Go 1.27+；生产构建零 cgo（`-race` 测试本身需要 C 工具链）。
 
 ```bash
-CGO_ENABLED=0 go build ./cmd/wf      # CLI：体积与启动开销都远小于 GUI
-go tool mygo build -skip-installer   # GUI（输出目录见 mygo.json 的 out）
+CGO_ENABLED=0 go build ./cmd/wf      # CLI（零 GUI 依赖）
+go tool mygo build -skip-installer   # GUI
 go test ./...
 ```
 
@@ -89,14 +89,13 @@ go test ./...
 
 ## 文档导航
 
-- [`doc/spec.md`](doc/spec.md) — 产品定位、数据模型、GUI 规格、DevTools 协议、路线图（唯一事实来源）
-- [`AGENTS.md`](AGENTS.md) — 仓库约定、包职责与工程边界（面向编码代理）
-- `wf schema` / `wishframe_schema` — 字段级权威：21 种 kind 的 props、图标清单、17 个原语形状
+- [`doc/spec.md`](doc/spec.md) — 产品规格：数据模型、GUI、DevTools 协议与路线图
+- [`AGENTS.md`](AGENTS.md) — 仓库约定与工程边界（面向编码代理）
+- `wf schema` / `wishframe_schema` — 查看全部控件、图标与操作字段
 - [`doc/releases/`](doc/releases) — 各版本发行说明
 
 ## 许可证
 
 本项目以 [MIT 协议](LICENSE) 发布，Copyright (c) 2026 Wishframe contributors。
 
-工具栏与控件的矢量图标来自 [IconMCP](https://iconmcp.com/)（MIT 协议），统一 16×16 outline 风格，
-内联在代码里，运行期不联网、不引入额外依赖。
+工具栏与控件图标来自 [IconMCP](https://iconmcp.com/)（MIT），已内联打包。
