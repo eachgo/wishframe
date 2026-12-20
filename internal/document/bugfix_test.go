@@ -110,8 +110,8 @@ func TestUnknownIconWarning(t *testing.T) {
 // TestBuiltinIconListMatchesRender render 的图标表与 document.BuiltinIcons 必须一致
 // （见 internal/render 的同名测试，这里只锁住清单本身的形状）。
 func TestBuiltinIconListShape(t *testing.T) {
-	if len(BuiltinIcons) != 20 {
-		t.Fatalf("BuiltinIcons = %d, want 20", len(BuiltinIcons))
+	if len(BuiltinIcons) != 28 {
+		t.Fatalf("BuiltinIcons = %d, want 28", len(BuiltinIcons))
 	}
 	seen := map[string]bool{}
 	for _, name := range BuiltinIcons {

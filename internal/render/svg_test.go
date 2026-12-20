@@ -303,7 +303,7 @@ func TestPageSVGTruncatesLongSingleLine(t *testing.T) {
 func TestSVGIconSet(t *testing.T) {
 	names := IconNames()
 	if len(names) < 20 {
-		t.Fatalf("icons = %d, want at least 20", len(names))
+		t.Fatalf("icons = %d, want at least 28", len(names))
 	}
 	want := []string{
 		"plus", "search", "close", "check", "settings", "refresh", "trash", "edit",

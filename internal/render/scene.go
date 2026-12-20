@@ -130,6 +130,7 @@ type TextAlign uint8
 const (
 	AlignLeft TextAlign = iota
 	AlignCenter
+	AlignRight
 )
 
 // DrawOp 是一条绘制指令。字段按 Kind 取用子集，未用到的保持零值。
@@ -634,9 +635,10 @@ func tableOps(sb *sceneBuilder, props *document.NodeProps, r document.Rect) {
 		}
 		return x
 	}
+	aligns := columnAligns(props, len(cols))
 	for i, name := range cols {
 		x, w := colX(i), widths[i]
-		sb.text(name, document.Rect{X: x + 6, Y: header.Y, W: w - 12, H: headH}, 11, 600, ColorText, AlignLeft)
+		sb.text(name, document.Rect{X: x + 6, Y: header.Y, W: w - 12, H: headH}, 11, 600, ColorText, aligns[i])
 		if i > 0 {
 			sb.line(x, header.Y, x, r.Y+r.H, 1, ColorFill, false)
 		}
@@ -662,7 +664,8 @@ func tableOps(sb *sceneBuilder, props *document.NodeProps, r document.Rect) {
 		}
 		// "|" 分隔单元格；没有分隔符时整行只画在第一列（旧写法兼容）。
 		for i, text := range document.TableRowCells(item, len(cols)) {
-			sb.text(text, document.Rect{X: colX(i) + 6, Y: y, W: widths[i] - 12, H: rowH}, 11, weight, ColorText, AlignLeft)
+			sb.text(text, document.Rect{X: colX(i) + 6, Y: y, W: widths[i] - 12, H: rowH},
+				11, weight, ColorText, aligns[i])
 		}
 		y += rowH
 	}
@@ -853,6 +856,26 @@ func irregularPoints(r document.Rect) string {
 		parts = append(parts, num(p.X)+","+num(p.Y))
 	}
 	return strings.Join(parts, " ")
+}
+
+// columnAligns 把 props.column_align 解成每一列的对齐方式。
+//
+// 比列数短、或写成空串/未知值时按 left：表格列对齐是"锦上添花"，
+// 不该因为少写一项就整张表画不出来。
+func columnAligns(props *document.NodeProps, cols int) []TextAlign {
+	out := make([]TextAlign, cols)
+	for i := 0; i < cols; i++ {
+		if props == nil || i >= len(props.ColumnAlign) {
+			continue
+		}
+		switch props.ColumnAlign[i] {
+		case "center":
+			out[i] = AlignCenter
+		case "right":
+			out[i] = AlignRight
+		}
+	}
+	return out
 }
 
 // ── builder 的图元发出口 ────────────────────────────────────────────────────

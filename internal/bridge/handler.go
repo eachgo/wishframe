@@ -109,6 +109,12 @@ func (h *Handler) dispatch(req Request) (any, *RPCError) {
 		return h.snapshot(req.Params)
 	case MethodPreview:
 		return h.preview(req.Params)
+	case MethodSearch:
+		return h.search(req.Params)
+	case MethodUndo:
+		return h.undo()
+	case MethodRedo:
+		return h.redo()
 	default:
 		return nil, newError(CodeMethodNotFound, &ErrorData{Method: req.Method},
 			"unknown method %q", req.Method)
@@ -377,33 +383,103 @@ func (h *Handler) check(raw json.RawMessage) (any, *RPCError) {
 	}
 	doc := h.backend.Bus().Document()
 
-	// 指定了单页（且没要求 --all/--pages）时保持旧结构：返回单页 CheckReport。
-	// 其余情况（--all / --pages / 省略 --page）一律返回按页分组的 CheckSet，
-	// 即使文档只有一页，调用方也不必猜返回的是哪种形状。
-	multi := p.All || len(p.Pages) > 0 || p.Page == ""
-	if multi {
-		ids := p.Pages
-		if p.Page != "" {
-			page, rerr := resolvePage(doc, p.Page)
-			if rerr != nil {
-				return nil, rerr
-			}
-			ids = append([]string{page.ID}, ids...)
+	// **只有一种返回形状**：按页分组的 CheckSet。
+	//
+	// 早先"指定单页回 CheckReport、其余回 CheckSet"逼得每个调用方按自己的参数
+	// 去猜形状，猜错就解出一份空报告（还返回退出码 0）。现在固定成集合：
+	// 单页请求就是 len(Pages)==1 的集合，errors/warnings 同步汇总。
+	ids := p.Pages
+	if p.Page != "" {
+		page, rerr := resolvePage(doc, p.Page)
+		if rerr != nil {
+			return nil, rerr
 		}
-		set, err := document.CheckPages(doc, ids)
-		if err != nil {
-			return nil, notFound("%s", err.Error())
+		ids = append([]string{page.ID}, ids...)
+	}
+	set, err := document.CheckPages(doc, ids)
+	if err != nil {
+		return nil, notFound("%s", err.Error())
+	}
+	if set.Pages == nil {
+		set.Pages = []document.CheckReport{}
+	}
+	return set, nil
+}
+
+// search 在 name / label / text / placeholder / items 里做子串搜索。
+//
+// 独立成方法（而不是 page.tree 的一个参数）：tree 只该回树，搜索只该回命中，
+// 两种返回形状塞进一个方法会让调用方先猜再用。
+func (h *Handler) search(raw json.RawMessage) (any, *RPCError) {
+	var p SearchParams
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	query := strings.TrimSpace(p.Query)
+	if query == "" {
+		return nil, invalidParams("doc.search requires \"query\"")
+	}
+	doc := h.backend.Bus().Document()
+	var ids []string
+	if strings.TrimSpace(p.Page) != "" {
+		page, rerr := resolvePage(doc, p.Page)
+		if rerr != nil {
+			return nil, rerr
 		}
-		return set, nil
+		ids = []string{page.ID}
+	}
+	return SearchNodes(doc, ids, query), nil
+}
+
+// undo / redo 让智能体走人类的同一个撤销栈，作者记为 agent。
+//
+// 与 tx.apply 共用同一道 AgentWriteGate：人类点了"暂停接收改动"时，
+// 智能体的撤销/重做同样被拒——否则暂停就形同虚设。
+func (h *Handler) undo() (any, *RPCError) { return h.historyOp(true) }
+
+func (h *Handler) redo() (any, *RPCError) { return h.historyOp(false) }
+
+func (h *Handler) historyOp(undo bool) (any, *RPCError) {
+	var result command.Event
+	var err error
+	run := func() error {
+		if undo {
+			result, err = h.backend.Bus().UndoAs(document.AuthorAgent)
+		} else {
+			result, err = h.backend.Bus().RedoAs(document.AuthorAgent)
+		}
+		return err
 	}
 
-	page, rerr := resolvePage(doc, p.Page)
-	if rerr != nil {
-		return nil, rerr
+	if gate, ok := h.backend.(AgentWriteGate); ok {
+		if gateErr := gate.WithAgentWrite(run); gateErr != nil {
+			if errors.Is(gateErr, ErrAgentPaused) {
+				return nil, newError(CodeUnavailable, nil, ErrAgentPausedMsg)
+			}
+			err = gateErr
+		}
+	} else if g, ok := h.backend.(AgentGate); ok && g.AgentPaused() {
+		return nil, newError(CodeUnavailable, nil, ErrAgentPausedMsg)
+	} else {
+		err = run()
 	}
-	report := document.CheckPage(page)
-	report.Revision = doc.Revision
-	return report, nil
+
+	switch {
+	case err == nil:
+		return result, nil
+	case errors.Is(err, command.ErrNothingToUndo):
+		return nil, newError(CodeUnavailable,
+			&ErrorData{Method: MethodUndo, Reason: err.Error()},
+			"nothing to undo: the undo stack is empty (headless mode keeps no history; "+
+				"undo/redo only works against a running GUI)")
+	case errors.Is(err, command.ErrNothingToRedo):
+		return nil, newError(CodeUnavailable,
+			&ErrorData{Method: MethodRedo, Reason: err.Error()},
+			"nothing to redo: the redo stack is empty")
+	default:
+		return nil, newError(CodeInternalError, &ErrorData{Reason: err.Error()},
+			"undo failed: %s", err)
+	}
 }
 
 // preview 在文档副本上试跑事务：不写盘、不推送、不进历史栈。
@@ -437,6 +513,7 @@ func (h *Handler) preview(raw json.RawMessage) (any, *RPCError) {
 		}, nil
 	}
 	out := PreviewResult{DryRun: true, Event: ev, Revision: ev.Revision, Valid: true}
+	out.LayoutNotes = placementNotes(tmp.Document(), ev.ChangedNodeIDs)
 	if p.Check {
 		set := document.CheckPagesUnknown(tmp.Document(), affectedPages(ev))
 		out.Check = &set
@@ -535,6 +612,60 @@ func unknownFieldHint(err error) string {
 }
 
 // resolvePage 按 ID 或语义名解析页面；want 为空时取文档首页。
+// placementNotes 提示"声明的 rect 与最终落点不一致"的节点。
+//
+// 带 anchor（或 x_pct / y_pct）的节点，rect.x / rect.y 只是声明；真正的位置由
+// 父容器 9 点锚点 + 偏移算出。智能体常常直接拿 rect 去推算子节点坐标，于是
+// 画出"看着偏了一截"的东西。预检时把这些节点点名，并明确提示读 abs_rect。
+func placementNotes(doc *document.Document, nodeIDs []string) []string {
+	if doc == nil || len(nodeIDs) == 0 {
+		return nil
+	}
+	var notes []string
+	for _, id := range nodeIDs {
+		page, node := findNodeWithPage(doc, id)
+		if page == nil || node == nil {
+			continue
+		}
+		placement := node.Placement
+		if placement == nil {
+			continue
+		}
+		reason := ""
+		switch {
+		case placement.Anchor != "":
+			reason = "anchor=" + placement.Anchor
+		case placement.XPct != nil || placement.YPct != nil:
+			reason = "x_pct/y_pct"
+		}
+		if reason == "" {
+			continue
+		}
+		abs, ok := document.ComputePageLayout(page)[node.ID]
+		if !ok {
+			continue
+		}
+		if abs.X == node.Rect.X && abs.Y == node.Rect.Y {
+			continue
+		}
+		notes = append(notes, fmt.Sprintf(
+			"%s（%s）：placement 的 %s 覆盖了声明坐标 (%.0f, %.0f)，最终落点是 abs_rect (%.0f, %.0f)；"+
+				"对齐子节点请读 abs_rect，不要拿 rect 相加",
+			node.Name, node.ID, reason, node.Rect.X, node.Rect.Y, abs.X, abs.Y))
+	}
+	return notes
+}
+
+// findNodeWithPage 在文档里定位节点及其所属页面。
+func findNodeWithPage(doc *document.Document, nodeID string) (*document.Page, *document.Node) {
+	for i := range doc.Pages {
+		if node, ok := doc.Pages[i].FindNode(nodeID); ok {
+			return &doc.Pages[i], node
+		}
+	}
+	return nil, nil
+}
+
 // inspectHit 是一次"按 id/名字找节点"的命中。
 type inspectHit struct {
 	page *document.Page

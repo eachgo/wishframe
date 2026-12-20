@@ -166,16 +166,45 @@ func (c *Client) Annotations(ctx context.Context, page, kind, status string) (An
 }
 
 // CheckPage 对单页做几何与文本体检。
+//
+// doc.check 现在恒返回 CheckSet；这个便捷方法取出那一页的报告（单页请求
+// 一定恰好有一页）。
 func (c *Client) CheckPage(ctx context.Context, page string) (document.CheckReport, error) {
-	var out document.CheckReport
-	err := c.Call(ctx, MethodCheck, CheckParams{Page: page}, &out)
-	return out, err
+	var set document.CheckSet
+	if err := c.Call(ctx, MethodCheck, CheckParams{Page: page}, &set); err != nil {
+		return document.CheckReport{}, err
+	}
+	if len(set.Pages) == 0 {
+		return document.CheckReport{}, fmt.Errorf("bridge: doc.check returned no page for %q", page)
+	}
+	return set.Pages[0], nil
 }
 
 // CheckPages 对多页做体检（all 为真或 pages 为空时检查全部页面）。
 func (c *Client) CheckPages(ctx context.Context, all bool, pages []string) (document.CheckSet, error) {
 	var out document.CheckSet
 	err := c.Call(ctx, MethodCheck, CheckParams{Pages: pages, All: all}, &out)
+	return out, err
+}
+
+// Search 在 name / label / text / placeholder / items 里做子串搜索。
+func (c *Client) Search(ctx context.Context, page, query string) (SearchResult, error) {
+	var out SearchResult
+	err := c.Call(ctx, MethodSearch, SearchParams{Page: page, Query: query}, &out)
+	return out, err
+}
+
+// Undo 让共享撤销栈回退一步（作者记为 agent）。
+func (c *Client) Undo(ctx context.Context) (command.Event, error) {
+	var out command.Event
+	err := c.Call(ctx, MethodUndo, nil, &out)
+	return out, err
+}
+
+// Redo 让共享撤销栈重做一步（作者记为 agent）。
+func (c *Client) Redo(ctx context.Context) (command.Event, error) {
+	var out command.Event
+	err := c.Call(ctx, MethodRedo, nil, &out)
 	return out, err
 }
 

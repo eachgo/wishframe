@@ -206,6 +206,9 @@ type NodeProps struct {
 
 	// table：列宽权重。按权重比例分配表宽；省略或长度与 columns 不匹配时退回等宽。
 	ColumnWidths []float64 `json:"column_widths,omitempty"`
+	// table：每列的对齐方式 left / center / right（空串等于 left）。
+	// 比 columns 短或缺项时，缺的列按 left 画。
+	ColumnAlign []string `json:"column_align,omitempty"`
 	// table：高亮的行下标（0 起）。nil 或 -1 表示没有选中行——用指针是为了让
 	// "选中第 0 行"和"没有选中"能区分开（int 的 0 与省略在 JSON 里分不清）。
 	SelectedRow *int `json:"selected_row,omitempty"`
@@ -225,6 +228,9 @@ func (p *NodeProps) Clone() *NodeProps {
 	}
 	if p.ColumnWidths != nil {
 		cp.ColumnWidths = append([]float64(nil), p.ColumnWidths...)
+	}
+	if p.ColumnAlign != nil {
+		cp.ColumnAlign = append([]string(nil), p.ColumnAlign...)
 	}
 	if p.SelectedRow != nil {
 		row := *p.SelectedRow

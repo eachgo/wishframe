@@ -384,8 +384,8 @@ func paintOps(p *ui.Painter, ops []render.DrawOp, toScreen func(document.Rect) u
 			paintScenePolygon(p, op, point, zoom)
 		case render.OpText:
 			if px := float32(op.Size) * zoom; px >= wireMinTextPx {
-				paintText(p, op.Text, toScreen(op.Rect), float32(op.Size), zoom,
-					sceneWeight(op.Weight), sceneColor(op.Fill), op.Align == render.AlignCenter, false)
+				paintTextAligned(p, op.Text, toScreen(op.Rect), float32(op.Size), zoom,
+					sceneWeight(op.Weight), sceneColor(op.Fill), sceneAlign(op.Align), false)
 			}
 		case render.OpIcon:
 			paintSceneIcon(p, op, toScreen, zoom)
@@ -632,7 +632,28 @@ func strokeSeg(p *ui.Painter, x0, y0, x1, y1, width float32, c s.Color) {
 
 // paintText 在 r 内绘制一段文字。size 是画布字号，乘以 zoom 得到屏幕字号；
 // 缩得太小时干脆不画，避免糊成一团。文字始终被裁剪在 r 之内。
-func paintText(p *ui.Painter, text string, r ui.Rect, size, zoom float32, weight s.Weight, c s.Color, center, wrap bool) {
+// textAlign 是画布上的水平对齐（与 render.TextAlign 一一对应）。
+type textAlign int
+
+const (
+	textLeft textAlign = iota
+	textCenter
+	textRight
+)
+
+// paintText 在矩形里画一行文字，按 align 水平对齐、垂直居中。
+//
+// alignCenter 是给"只有居中/左对齐"的旧调用点留的便捷写法（true 等于居中）。
+func paintText(p *ui.Painter, text string, r ui.Rect, size, zoom float32, weight s.Weight, c s.Color, alignCenter, wrap bool) {
+	align := textLeft
+	if alignCenter {
+		align = textCenter
+	}
+	paintTextAligned(p, text, r, size, zoom, weight, c, align, wrap)
+}
+
+// paintTextAligned 是带三档对齐的版本（Scene 的文字原语走这里）。
+func paintTextAligned(p *ui.Painter, text string, r ui.Rect, size, zoom float32, weight s.Weight, c s.Color, align textAlign, wrap bool) {
 	if text == "" || r.W < 2 || r.H < 2 {
 		return
 	}
@@ -647,12 +668,26 @@ func paintText(p *ui.Painter, text string, r ui.Rect, size, zoom float32, weight
 	p.Clip(r, 0, func() {
 		layout := p.ShapeText(text, s.Of(s.FontSize(px), s.FontWeight(weight)), width)
 		x := r.X
-		if center {
+		switch align {
+		case textCenter:
 			x = r.X + maxf(0, (r.W-layout.Width)/2)
+		case textRight:
+			x = r.X + maxf(0, r.W-layout.Width)
 		}
 		y := r.Y + maxf(0, (r.H-layout.Height)/2)
 		p.Text(layout, x, y, c)
 	})
+}
+
+// sceneAlign 把 Scene 的对齐枚举映射到画布的对齐。
+func sceneAlign(a render.TextAlign) textAlign {
+	switch a {
+	case render.AlignCenter:
+		return textCenter
+	case render.AlignRight:
+		return textRight
+	}
+	return textLeft
 }
 
 // textWidth 估算文字排版宽度。

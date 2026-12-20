@@ -600,6 +600,8 @@ func MergeProps(base, patch *document.NodeProps) *document.NodeProps {
 			out.FontWeight = patch.FontWeight
 		case document.PropColumnWidths:
 			out.ColumnWidths = append([]float64(nil), patch.ColumnWidths...)
+		case document.PropColumnAlign:
+			out.ColumnAlign = append([]string(nil), patch.ColumnAlign...)
 		case document.PropSelectedRow:
 			row := *patch.SelectedRow
 			out.SelectedRow = &row

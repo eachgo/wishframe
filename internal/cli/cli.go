@@ -58,11 +58,13 @@ const usage = `wf — 愿型（Wishframe）命令行工具
   ping                                  探活在线 GUI
   summary                               文档概览（revision、页面、批注数）
   tree [--page <id|name>]               页面语义树（含派生方位标签）
+  search <文字> [--page <id|name>]      跨节点文本搜索（name/label/text/items）
   inspect <name-or-id> [--page <p>]     单个部件详情 + 关联批注
   diff --since <rev>                    读取自某修订以来的增量
   patch --summary "<msg>" [--ops '<json>' | --ops-file <path>]
                                         提交一批事务（省略 ops 时从 stdin 读 JSON 数组）
   save [--path <path>]                  保存当前文档
+  undo / redo                           在共享撤销栈上回退/重做一步（Live GUI 会话内有效）
   annotations [--page|--kind|--status]  列出批注（可过滤）
   check [--page <id|name>]              页面几何与文本体检
   snapshot [--page|--out|--annotations] SVG 线框快照（离线可用）
@@ -288,11 +290,16 @@ var knownCommands = map[string]bool{
 	"inspect": true, "diff": true, "patch": true, "save": true, "mcp": true,
 	"pack": true, "unpack": true, "new": true, "schema": true,
 	"annotations": true, "check": true, "snapshot": true,
+	"search": true, "undo": true, "redo": true,
 }
+
+// commandList 是"可用子命令"提示的唯一来源（拼错时按它提示）。
+const commandList = "ping summary tree search inspect diff patch save undo redo " +
+	"annotations check snapshot schema new mcp pack unpack"
 
 func (a *app) run() error {
 	if !knownCommands[a.opts.cmd] {
-		return usagef("未知子命令 %q（可用：ping summary tree inspect diff patch save annotations check snapshot schema new mcp pack unpack）", a.opts.cmd)
+		return usagef("未知子命令 %q（可用：%s）", a.opts.cmd, commandList)
 	}
 
 	// 子命令自己的 --help/-h 先处理：连 Bridge、查 --file 之前就该能看用法。
@@ -340,10 +347,16 @@ func (a *app) run() error {
 		return a.runCheck(sess)
 	case "snapshot":
 		return a.runSnapshot(sess)
+	case "search":
+		return a.runSearch(sess)
+	case "undo":
+		return a.runHistory(sess, true)
+	case "redo":
+		return a.runHistory(sess, false)
 	case "mcp":
 		return a.runMCP(sess)
 	default:
-		return usagef("未知子命令 %q（可用：ping summary tree inspect diff patch save annotations check snapshot schema new mcp pack unpack）", a.opts.cmd)
+		return usagef("未知子命令 %q（可用：%s）", a.opts.cmd, commandList)
 	}
 }
 
@@ -510,6 +523,42 @@ func filterTreeKind(n document.TreeNode, kind document.NodeKind) document.TreeNo
 	return bridge.FilterTreeKind(n, kind)
 }
 
+// runSearch 按文字搜索节点（跨页，可用 --page 限定）。
+func (a *app) runSearch(sess *session) error {
+	fs := a.flagSet("search")
+	page := fs.String("page", "", "只搜这一页（ID 或语义名）")
+	if err := parseFlags(fs, a.opts.rest); err != nil {
+		return usagef("search: %v", err)
+	}
+	query := strings.TrimSpace(fs.Arg(0))
+	if query == "" {
+		return usagef("search 需要一个查询词：wf search <文字> [--page <p>]")
+	}
+	var out bridge.SearchResult
+	if err := sess.call(bridge.MethodSearch, bridge.SearchParams{
+		Page: *page, Query: query,
+	}, &out); err != nil {
+		return err
+	}
+	return a.printJSON(out)
+}
+
+// runHistory 执行 undo / redo 并输出事务事件。
+//
+// 无头模式下撤销栈是空的（每次命令都是新进程），因此这里会得到一句明确的
+// "撤销栈仅在运行中的 GUI 会话里保留"。
+func (a *app) runHistory(sess *session, undo bool) error {
+	method := bridge.MethodRedo
+	if undo {
+		method = bridge.MethodUndo
+	}
+	var ev command.Event
+	if err := sess.call(method, nil, &ev); err != nil {
+		return err
+	}
+	return a.printJSON(ev)
+}
+
 // runAnnotations 列出批注（可按页面 / 分类 / 状态过滤）。
 func (a *app) runAnnotations(sess *session) error {
 	fs := a.flagSet("annotations")
@@ -549,16 +598,14 @@ func (a *app) runCheck(sess *session) error {
 	}
 	ids := splitList(*pages)
 	params := bridge.CheckParams{Page: *page, All: *all, Pages: ids}
-	single := *page != "" && !*all && len(ids) == 0
 
-	// 只查一页时希望拿回单页报告（保持既有输出结构），但形状由**服务端**决定：
-	// 省略 --page、多页文档、或对面是旧版 bridge 时都可能回来一份 CheckSet。
-	// 所以这里按原始字节接收，再统一归约，不按自己的参数去猜。
+	// 输出恒为按页分组的 CheckSet：--page 时是只有一页的集合。
+	// 按原始字节接收再归约，旧版 Bridge 回单页报告时也能用。
 	var raw json.RawMessage
 	if err := sess.call(bridge.MethodCheck, params, &raw); err != nil {
 		return err
 	}
-	out, err := bridge.CheckResult(raw, single)
+	out, err := bridge.CheckResult(raw)
 	if err != nil {
 		return fmt.Errorf("解析体检报告: %w", err)
 	}
@@ -575,21 +622,8 @@ func (a *app) runCheck(sess *session) error {
 	return nil
 }
 
-// checkIssueCount 从单页报告或按页分组的报告里取诊断总数。
-func checkIssueCount(out any) int {
-	switch v := out.(type) {
-	case document.CheckReport:
-		return v.Errors + v.Warnings
-	case document.CheckSet:
-		return v.Errors + v.Warnings
-	case *document.CheckSet:
-		if v == nil {
-			return 0
-		}
-		return v.Errors + v.Warnings
-	}
-	return 0
-}
+// checkIssueCount 取按页分组报告的诊断总数。
+func checkIssueCount(set document.CheckSet) int { return set.Errors + set.Warnings }
 
 // runSnapshot 渲染 SVG 快照：传 --out 写文件并输出元信息，否则把 SVG 打到 stdout。
 func (a *app) runSnapshot(sess *session) error {
@@ -728,13 +762,9 @@ func (a *app) runPatch(sess *session) error {
 		if err := sess.call(bridge.MethodCheck, bridge.CheckParams{Pages: ids, All: len(ids) == 0}, &raw); err != nil {
 			return fmt.Errorf("事务已生效但体检失败: %w", err)
 		}
-		normalized, err := bridge.CheckResult(raw, false)
+		set, err := bridge.CheckResult(raw)
 		if err != nil {
 			return fmt.Errorf("解析体检报告: %w", err)
-		}
-		set, ok := normalized.(document.CheckSet)
-		if !ok {
-			return fmt.Errorf("解析体检报告: 期望按页分组的报告")
 		}
 		return a.printJSON(patchWithCheck{Event: ev, Check: &set})
 	}

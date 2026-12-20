@@ -92,6 +92,14 @@ func (b *Bus) trimLocked() {
 	}
 }
 
+// authorOrHuman 把零值作者兜成 human（撤销/重做一定有作者）。
+func authorOrHuman(a document.AnnotationAuthor) document.AnnotationAuthor {
+	if a == "" {
+		return document.AuthorHuman
+	}
+	return a
+}
+
 // RetainedRange 返回"仍能做增量 diff 的修订区间"（含首尾）。
 //
 // 供 Bridge / CLI 判断要不要提示调用方回退到全量读取。
@@ -170,9 +178,14 @@ func (b *Bus) Apply(tx Transaction) (Event, error) {
 	return ev, nil
 }
 
-// Undo 撤销最近一次事务，作为新的 revision 重新发布此前的内容。
-// 撤销与重做均由人类快捷键驱动，因此事件作者记为 human。
-func (b *Bus) Undo() (Event, error) {
+// Undo 撤销最近一次事务（作者记为 human）。
+func (b *Bus) Undo() (Event, error) { return b.UndoAs(document.AuthorHuman) }
+
+// UndoAs 撤销最近一次事务，并把它记在 author 名下。
+//
+// 智能体调用 doc.undo 时用 AuthorAgent：GUI 侧因此照常打变更高亮、记"最近活动"，
+// 人类也能一眼看出这次回退是智能体做的。
+func (b *Bus) UndoAs(author document.AnnotationAuthor) (Event, error) {
 	b.mu.Lock()
 	if len(b.undo) == 0 {
 		b.mu.Unlock()
@@ -195,7 +208,7 @@ func (b *Bus) Undo() (Event, error) {
 
 	ev := Event{
 		Revision:       next.Revision,
-		Author:         document.AuthorHuman,
+		Author:         authorOrHuman(author),
 		Summary:        withFallback("undo", undone),
 		ChangedNodeIDs: diff.ChangedNodeIDs(),
 		Diff:           diff,
@@ -207,8 +220,11 @@ func (b *Bus) Undo() (Event, error) {
 	return ev, nil
 }
 
-// Redo 重做最近一次被撤销的事务。
-func (b *Bus) Redo() (Event, error) {
+// Redo 重做最近一次被撤销的事务（作者记为 human）。
+func (b *Bus) Redo() (Event, error) { return b.RedoAs(document.AuthorHuman) }
+
+// RedoAs 重做最近一次被撤销的事务，并把它记在 author 名下。
+func (b *Bus) RedoAs(author document.AnnotationAuthor) (Event, error) {
 	b.mu.Lock()
 	if len(b.redo) == 0 {
 		b.mu.Unlock()
@@ -230,7 +246,7 @@ func (b *Bus) Redo() (Event, error) {
 
 	ev := Event{
 		Revision:       next.Revision,
-		Author:         document.AuthorHuman,
+		Author:         authorOrHuman(author),
 		Summary:        withFallback("redo", entry.summary),
 		ChangedNodeIDs: diff.ChangedNodeIDs(),
 		Diff:           diff,

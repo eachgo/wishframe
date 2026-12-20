@@ -86,7 +86,7 @@ go run ./cmd/wf --file proto.wfp --headless tree         # 归档同样能读、
 | 清除智能体高亮 | 工具栏"清除高亮"（仅在有智能体改动时出现） |
 | 自动布局 | 检查器 "布局 layout"：`free` / `row` / `column` / `grid` + `gap` / `padding` / `align` |
 | 文字层级 | 检查器 "字号 / 字重"：`font_size`（xs / sm / md / lg / xl = 10/11/13/18/24px）、`font_weight`（normal / medium / bold）；省略即 13px 常规 |
-| 表格样式 | 检查器 "列宽权重 / 选中行"：`column_widths` 按权重分列（省略则等宽）、`selected_row` 高亮一行（-1 = 无）；奇数行自动斑马纹 |
+| 表格样式 | 检查器 "列宽权重 / 列对齐 / 选中行"：`column_widths` 按权重分列（省略则等宽）、`column_align` 每列 left/center/right、`selected_row` 高亮一行（-1 = 无）；奇数行自动斑马纹 |
 | 动态状态 | 检查器 "动态状态 states"：新建（名称 + 覆盖文案 + 可见/隐藏子节点）、预览、删除；页面级状态在工具栏"状态"下拉里切换，页面还没有状态时该位置是「＋ 页面状态」按钮。切换是**视图预览**：不写文档、不进撤销栈、不标脏 |
 | 键盘漫游 | 工具栏两组按钮、大纲、控件托盘各是一个 Tab 站点：`Tab` 进组，方向键在组内移动，`Tab` 再离开整组 |
 
@@ -109,7 +109,9 @@ GUI 与 CLI 共用一套 JSON-RPC 2.0 方法与同一份命令总线：智能体
 | `wf schema [--section s]` | **离线自描述** | 全部 kind 与 props（键/类型/枚举）、坐标空间约定、批注分类、placement 字段、全部原语与字段形状；`--section` 按节拉取（`overview` / `kinds` / `ops` / `rules` / `examples`，省略为全量） |
 | `wf new <path>` | **离线新建** | `--title`、`--page`、`--viewport WxH`、`--layout free\|column\|row\|grid`；按后缀写 JSON 或 `.wfp` 归档；返回带 `page_id` / `root_node_id` |
 | `wf annotations [--page] [--kind] [--status]` | 批注列表 | 完整批注（id/target/author/kind/body/status）与总数，可按页/分类/状态过滤 |
-| `wf check [--page <p>] [--all] [--strict]` | **几何与文本体检** | 7 类诊断（`overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` / `caption_collision` / `unknown_icon` / `stale_state_ref`），每条带 `node_id`、`severity` 与中文说明 |
+| `wf search <文字> [--page <p>]` | **跨节点文本搜索** | `{query,count,hits[]}`：命中带页、节点、路径、命中字段与方位；不传 `--page` 搜全文档 |
+| `wf undo` / `wf redo` | **共享撤销栈** | 与人类 `Ctrl+Z` / `Ctrl+Y` 同一条栈，作者记为 `agent`；无头模式没有历史，会明确报错 |
+| `wf check [--page <p>] [--all] [--strict]` | **几何与文本体检** | 恒返回按页分组的报告（`--page` 时只有一页）；7 类诊断（`overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` / `caption_collision` / `unknown_icon` / `stale_state_ref`），每条带 `node_id`、`severity` 与中文说明 |
 | `wf snapshot [--page] [--out f.svg] [--annotations]` | **SVG 视觉快照** | 纯 Go 渲染整页线框；传 `--out` 写文件并输出元信息 JSON，省略则直接把 SVG 打到 stdout |
 
 全局选项：`--file <path>`（无头模式必需）、`--bridge <discovery.json>`、`--headless`。
@@ -155,7 +157,7 @@ wf --file proto.wfp --headless annotations --status open          # 未解决批
 快照里的可取巧之处（都在 `wf schema` 里有说明）：
 
 - `table` 的 `props.items` 用 `|` 分列：`"v2.4.1|已发布|张三"`；没有 `|` 时整行只占第一列。
-- `button` 的 `props.icon` 取内置图标名（`plus` / `search` / `check` / `trash` / `settings` … 共 20 枚，
+- `button` 的 `props.icon` 取内置图标名（`plus` / `search` / `check` / `trash` / `settings` … 共 28 枚，
   清单见 `wf schema` 的 `icons`）；未知名字会在图标框里画前几个字符，而不是留空框。
 - `text` / `textarea` 的长文案按可用宽度自动折行，不会横向溢出。
 
@@ -189,15 +191,15 @@ Claude Desktop、Cursor 等客户端（stdio 传输，stdout 只有协议帧，�
 }
 ```
 
-11 个工具：`wishframe_ping`、`wishframe_summary`、`wishframe_tree`、`wishframe_inspect`、
-`wishframe_diff`、`wishframe_patch`、`wishframe_save`、`wishframe_annotations`、
-`wishframe_check`、`wishframe_snapshot`、`wishframe_schema`。字段与参数以
-`wishframe_schema` 的输出为准。事务被回滚时工具返回 `isError: true` 与原因，会话不会中断。
+14 个工具：`wishframe_ping`、`wishframe_summary`、`wishframe_tree`、`wishframe_search`、
+`wishframe_inspect`、`wishframe_diff`、`wishframe_patch`、`wishframe_save`、
+`wishframe_undo`、`wishframe_redo`、`wishframe_annotations`、`wishframe_check`、
+`wishframe_snapshot`、`wishframe_schema`。字段与参数以 `wishframe_schema` 的输出为准。事务被回滚时工具返回 `isError: true` 与原因，会话不会中断。
 
 几处需要留意的参数：
 
 - `wishframe_schema`：与 `wf schema` **逐字节同源**（共建 `bridge.BuildSchema()`），
-  一次调用拿全 21 种 kind 与 props、20 个内置图标名、layout 字段与示例、批注 target 规则、
+  一次调用拿全 21 种 kind 与 props、28 个内置图标名、layout 字段与示例、批注 target 规则、
   `table` 的 `|` 分列说明、全部 ops 形状，以及 `render_rules` / `check_rules` 两组隐性规则
   （标题带高度、文字度量、`overlay` 豁免 `overlaps` 等）。不要在 MCP 里猜字段。
   完整输出约 27 KB，**上下文有限的客户端会截断**，所以支持 `section`：
@@ -271,7 +273,7 @@ ZIP/JSON 双存储，以及 M4.1–M4.3 的数据安全、交互无障碍与安�
 | [`internal/gui`](internal/gui) | 画布几何与吸附、视图状态机、线框渲染、三栏工作区 |
 | [`internal/bridge`](internal/bridge) | JSON-RPC 2.0 协议、方法分发、本地服务、发现文件、客户端、自描述 schema |
 | [`internal/cli`](internal/cli) | `wf` 命令实现：模式路由、Live / Headless 传输、pack/unpack、紧凑 JSON 输出 |
-| [`internal/mcp`](internal/mcp) | stdio MCP Server：11 个强类型工具、isError 语义、零 mygo 依赖 |
+| [`internal/mcp`](internal/mcp) | stdio MCP Server：14 个强类型工具、isError 语义、零 mygo 依赖 |
 | [`internal/render`](internal/render) | 与后端无关的 Scene IR（`scene.go`：21 种控件的唯一排版）+ SVG 序列化（`wf snapshot` / MCP `wishframe_snapshot`），零 GUI 依赖 |
 | [`cmd/wishframe`](cmd/wishframe) | GUI 入口（同时开启 Bridge） |
 | [`cmd/wf`](cmd/wf) | CLI 入口（不依赖 mygo，体积与启动开销都远小于 GUI 二进制） |
@@ -301,7 +303,7 @@ Wishframe/
 │   ├── command/              统一命令总线、原子事务、共享撤销栈
 │   ├── storage/              Store 抽象、原子 JSON 单文件与 ZIP 多层级归档
 │   ├── bridge/               JSON-RPC 2.0 协议、分发、本地服务、发现文件、客户端
-│   ├── mcp/                  stdio MCP Server（11 个工具）
+│   ├── mcp/                  stdio MCP Server（14 个工具）
 │   ├── cli/                  wf 命令：模式路由、Live / Headless 传输、JSON 输出
 │   ├── render/               纯 Go SVG 线框渲染（快照 / MCP）
 │   └── gui/                  画布几何与吸附、视图状态机、线框渲染、三栏工作区

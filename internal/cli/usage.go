@@ -28,8 +28,7 @@ computed_rect（与声明不同时）/layout.mode/spatial_hint（派生方位）
 
   --depth N   最多展开 N 层（0 只给根，省略则不限）
   --kind K    只保留该类型的节点（祖先仍保留，便于定位）
-  --query Q   按文字搜索（name / label / text / placeholder / items 的子串）：
-              输出命中列表（页、节点、路径、命中的字段），省略 --page 时搜全文档
+  --query Q   按文字搜索（同 wf search，保留兼容；新脚本建议用 wf search）
 `,
 	"inspect": `wf inspect — 单个部件详情
 
@@ -106,6 +105,32 @@ layout 语义、批注分类、placement 字段、全部事务原语与字段形
 --kind 取 intent | behavior | constraint | design_ref | question。
 输出完整批注（id、target、author、kind、body、status）与总数。
 `,
+	"search": `wf search — 跨节点文本搜索
+
+用法: wf search <文字> [--page <id|name>]
+
+在 name / label / text / placeholder / items 里做大小写不敏感的子串匹配，
+输出 {"query","count","hits":[…]}；每条命中带 page_id / node_id / path（从根到
+该节点的名字链）/ field（命中字段）/ match / spatial_hint。
+
+省略 --page 搜整个文档；items 的每一项单独算一条命中。
+（page.tree 的 --query 仍然保留，两者等价；新脚本建议直接用 search。）
+`,
+	"undo": `wf undo — 在共享撤销栈上回退一步
+
+用法: wf undo
+
+走的就是人类 Ctrl+Z 的那个撤销栈，作者记为 agent（GUI 会据此打高亮）。
+只能在运行中的 GUI 会话里用：无头模式每次都是新进程，没有历史可撤销，
+此时返回明确错误而不是假装成功。
+`,
+	"redo": `wf redo — 在共享撤销栈上重做一步
+
+用法: wf redo
+
+与 undo 对称：重做人类或智能体最近一次被撤销的事务，作者记为 agent。
+同样只在运行中的 GUI 会话里有效。
+`,
 	"check": `wf check — 页面几何与文本体检
 
 用法: wf check [--page <id|name>] [--all] [--pages a,b] [--strict]
@@ -117,17 +142,17 @@ layout 语义、批注分类、placement 字段、全部事务原语与字段形
   text_overflow      按中英文字宽估算的文本裁剪 / 行数或高度不足
                      （button 的 arrange=icon_only 不画文案，因此不参与文字检查）
   caption_collision  子节点压住了容器的内部标题带（card / modal），并给出所需顶部留白
-  unknown_icon       props.icon 不在内置的 20 个图标名里（画布会降级显示前几个字符）
+  unknown_icon       props.icon 不在内置的 28 个图标名里（画布会降级显示前几个字符）
   stale_state_ref    动态状态的 visible / hidden 引用了已不存在的直接子节点
 
-  --page p    只查这一页，返回单页报告
-  --pages a,b 查列举的页面，返回按页分组的结果
+  --page p    只查这一页（结果里只有一页）
+  --pages a,b 查列举的页面
   --all       查全部页面
-  省略 --page 时等价于 --all（多页文档按页分组返回）
+  省略 --page 时等价于 --all
   --strict    有任何诊断时以退出码 1 结束（报告照常打印，供 CI / 自检脚本）
 
-未指定 --page 时一律返回按页分组的 {"revision","pages":[...],"errors","warnings"}；
---page 且只有一页时返回单页 {"revision","page_id","issues",...}。
+返回形态只有一种：按页分组的 {"revision","pages":[...],"errors","warnings"}；
+--page 时 pages 里只有那一页（汇总计数同步）。脚本不必按参数猜形状。
 
 推荐闭环（盲测智能体照此走即可自检）：
   wf new scratch/app.wfp --page p_main
@@ -152,18 +177,21 @@ layout 语义、批注分类、placement 字段、全部事务原语与字段形
 
 用法: wf mcp
 
-把同一批原语包装成 11 个 MCP 工具，供 Claude Desktop 等客户端接入；
+把同一批原语包装成 14 个 MCP 工具，供 Claude Desktop 等客户端接入；
 stdout 只写协议帧，日志一律走 stderr。
 
   wishframe_ping         进程、修订号与当前文件
   wishframe_summary      文档概览（页面、计数、未解决批注）
   wishframe_tree         页面的语义树（可选 depth / kind 过滤）
+  wishframe_search       跨节点文本搜索（name/label/text/items 子串）
   wishframe_inspect      单个部件详情（id 或 name）
   wishframe_diff         自某个修订号以来的变更
   wishframe_patch        原子事务（可选 dry_run / check / 顶层 page_id）
   wishframe_save         写盘（省略 path 则写回当前文件）
+  wishframe_undo         在共享撤销栈上回退一步（Live GUI 会话内有效）
+  wishframe_redo         重做一步
   wishframe_annotations  批注列表（可按页/分类/状态过滤）
-  wishframe_check        几何与文本体检（单页或按页分组）
+  wishframe_check        几何与文本体检（恒返回按页分组的报告，单页时只有一页）
   wishframe_snapshot     页面 SVG 线框快照
   wishframe_schema       完整的写入自描述（与 wf schema 同源）
 

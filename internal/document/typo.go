@@ -64,6 +64,15 @@ func FontWeightValue(weight string) int {
 	return 400
 }
 
+// ValidColumnAlign 报告表格列对齐是否合法（空串合法，等于 left）。
+func ValidColumnAlign(v string) bool {
+	switch v {
+	case "", "left", "center", "right":
+		return true
+	}
+	return false
+}
+
 // ValidFontSize / ValidFontWeight 报告取值是否合法（空串合法，等于默认档）。
 func ValidFontSize(v string) bool {
 	switch strings.TrimSpace(v) {

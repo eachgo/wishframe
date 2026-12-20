@@ -79,6 +79,7 @@ func (p *NodeProps) PresentKeys() []string {
 	add(p.FontSize != "", PropFontSize)
 	add(p.FontWeight != "", PropFontWeight)
 	add(len(p.ColumnWidths) > 0, PropColumnWidths)
+	add(len(p.ColumnAlign) > 0, PropColumnAlign)
 	add(p.SelectedRow != nil, PropSelectedRow)
 	return out
 }

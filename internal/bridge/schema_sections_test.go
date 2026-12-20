@@ -44,7 +44,7 @@ func TestSchemaSectionsCarryTheirOwnFields(t *testing.T) {
 	}
 	if overview.CoordinateSpace == "" || overview.NodeIDRule == "" || overview.RectOutput == "" ||
 		overview.SearchRule == "" || overview.Layout == nil || len(overview.Placements) == 0 ||
-		len(overview.Icons) != 20 {
+		len(overview.Icons) != 28 {
 		t.Fatalf("overview is missing fields: %+v", overview)
 	}
 	if len(overview.Kinds) != 0 || len(overview.Ops) != 0 || len(overview.RenderRules) != 0 {

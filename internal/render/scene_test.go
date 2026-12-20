@@ -2,6 +2,7 @@ package render
 
 import (
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/eachgo/wishframe/internal/document"
@@ -264,4 +265,26 @@ func nodeIDOfKind(t *testing.T, page *document.Page, kind document.NodeKind) str
 	}
 	t.Fatalf("the fixture has no %q node", kind)
 	return ""
+}
+
+// TestIconSetParsesInBothBackends 28 枚图标都能被 Scene 引用、并被 SVG 后端渲染。
+func TestIconSetParsesInBothBackends(t *testing.T) {
+	if len(document.BuiltinIcons) != 28 {
+		t.Fatalf("BuiltinIcons = %d, want 28", len(document.BuiltinIcons))
+	}
+	for _, name := range document.BuiltinIcons {
+		if _, ok := IconFragments[name]; !ok {
+			t.Fatalf("icon %q has no fragment", name)
+		}
+		page := &document.Page{ID: "p", Name: "p", Viewport: document.Viewport{W: 200, H: 80},
+			Root: &document.Node{ID: "r", Name: "r", Kind: document.KindContainer,
+				Rect: document.Rect{W: 200, H: 80},
+				Children: []*document.Node{{ID: "b", Name: "b", Kind: document.KindButton,
+					Rect:  document.Rect{X: 10, Y: 10, W: 120, H: 40},
+					Props: &document.NodeProps{Icon: name, Arrange: document.ArrangeIconOnly}}}}}
+		svg := PageSVG(page, nil, Options{Margin: 0})
+		if !strings.Contains(svg, "<g transform=") {
+			t.Fatalf("icon %q did not render a vector group", name)
+		}
+	}
 }

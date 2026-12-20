@@ -185,9 +185,13 @@ func writeText(b *strings.Builder, op DrawOp) {
 	// SVG 的基线：垂直居中取 y + h/2 + 0.35*size（与 Scene 的行高约定一致）。
 	baseline := r.Y + r.H/2 + op.Size*0.35
 	anchor, tx := "start", r.X
-	if op.Align == AlignCenter {
+	switch op.Align {
+	case AlignCenter:
 		anchor = "middle"
 		tx = r.X + r.W/2
+	case AlignRight:
+		anchor = "end"
+		tx = r.X + r.W
 	}
 	fill := ColorHex(op.Fill)
 	if fill == "" {

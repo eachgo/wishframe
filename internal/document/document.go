@@ -204,6 +204,11 @@ func validateNodeProps(n *Node) error {
 	if !ValidArrange(p.Arrange) {
 		return fmt.Errorf("document: node %q has invalid button arrange %q", n.ID, p.Arrange)
 	}
+	for i, a := range p.ColumnAlign {
+		if !ValidColumnAlign(a) {
+			return fmt.Errorf("document: node %q has invalid column_align[%d] %q", n.ID, i, a)
+		}
+	}
 	if !ValidDirection(p.Direction) {
 		return fmt.Errorf("document: node %q has invalid direction %q", n.ID, p.Direction)
 	}

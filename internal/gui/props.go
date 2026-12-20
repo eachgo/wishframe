@@ -33,6 +33,7 @@ const (
 	propFontSize     = "font_size"
 	propFontWeight   = "font_weight"
 	propColumnWidths = "column_widths"
+	propColumnAlign  = "column_align"
 	propSelectedRow  = "selected_row"
 	propActiveIndex  = "active_index"
 	propDisabled     = "disabled"
@@ -119,6 +120,14 @@ func (c *Controller) SetSelectedPropText(field, value string) (command.Event, er
 				return err
 			}
 			p.ColumnWidths = widths
+		case propColumnAlign:
+			aligns := splitList(value)
+			for i, a := range aligns {
+				if !document.ValidColumnAlign(a) {
+					return fmt.Errorf("gui: column_align[%d] must be left, center or right", i)
+				}
+			}
+			p.ColumnAlign = aligns
 		default:
 			return fmt.Errorf("gui: %q is not a text prop", field)
 		}
@@ -287,6 +296,8 @@ func PropTextValue(n *document.Node, field string) string {
 			parts = append(parts, strconv.FormatFloat(w, 'f', -1, 64))
 		}
 		return strings.Join(parts, ", ")
+	case propColumnAlign:
+		return strings.Join(p.ColumnAlign, ", ")
 	case propSelectedRow:
 		if p.SelectedRow == nil {
 			return ""

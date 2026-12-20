@@ -36,12 +36,17 @@ const (
 	ToolCheck       = "wishframe_check"
 	ToolSnapshot    = "wishframe_snapshot"
 	ToolSchema      = "wishframe_schema"
+	ToolSearch      = "wishframe_search"
+	ToolUndo        = "wishframe_undo"
+	ToolRedo        = "wishframe_redo"
 )
 
 // ToolNames 按定义顺序列出全部工具名。
 var ToolNames = []string{
 	ToolPing, ToolSummary, ToolTree, ToolInspect, ToolDiff, ToolPatch, ToolSave,
 	ToolAnnotations, ToolCheck, ToolSnapshot, ToolSchema,
+	// 三个 M-02 新增工具排在末尾，与 defineTools 的顺序保持一致。
+	ToolSearch, ToolUndo, ToolRedo,
 }
 
 // 空对象的 JSON Schema（ping / summary 不需要参数）。
@@ -89,7 +94,7 @@ func (s *Server) defineTools() []Tool {
 					},
 					"query": {
 						"type": "string",
-						"description": "Search text instead of returning the tree: case-insensitive substring over node name, label, text, placeholder and items. Returns hits with page, node, path and the matching field; without \"page\" it searches every page."
+						"description": "Deprecated in favor of wishframe_search: search text instead of returning the tree (case-insensitive substring over name, label, text, placeholder, items). Returns the same hits; without \"page\" it searches every page."
 					}
 				},
 				"additionalProperties": false
@@ -302,6 +307,41 @@ func (s *Server) defineTools() []Tool {
 			}`),
 			Call: s.toolSchema,
 		},
+		{
+			Name: ToolSearch,
+			Description: "Search node text across the document: case-insensitive substring over " +
+				"name, label, text, placeholder and items. Returns {query, count, hits[]}; each hit " +
+				"carries page_id, node_id, path (root to node), the matched field, the matching text " +
+				"and a spatial hint. Omit page to search every page; table items are matched per row. " +
+				"Prefer this over wishframe_tree's query parameter.",
+			InputSchema: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"query": {"type": "string", "description": "Text to look for (case-insensitive)."},
+					"page": {"type": "string", "description": "Limit the search to this page (id or name)."}
+				},
+				"required": ["query"],
+				"additionalProperties": false
+			}`),
+			Call: s.toolSearch,
+		},
+		{
+			Name: ToolUndo,
+			Description: "Step the shared undo stack back once, as the human's Ctrl+Z does. The " +
+				"transaction is recorded with author agent so the GUI highlights it. Refused while " +
+				"the human has paused agent writes, and unavailable when the stack is empty " +
+				"(headless runs keep no history).",
+			InputSchema: json.RawMessage(emptySchema),
+			Call:        s.toolUndo,
+		},
+		{
+			Name: ToolRedo,
+			Description: "Redo the last undone transaction, as the human's Ctrl+Y does (author " +
+				"agent). Refused while agent writes are paused; unavailable when the redo stack is " +
+				"empty.",
+			InputSchema: json.RawMessage(emptySchema),
+			Call:        s.toolRedo,
+		},
 	}
 }
 
@@ -507,15 +547,7 @@ func (s *Server) checkFor(ctx context.Context, ids []string) (document.CheckSet,
 	}, &raw); err != nil {
 		return document.CheckSet{}, err
 	}
-	out, err := bridge.CheckResult(raw, false)
-	if err != nil {
-		return document.CheckSet{}, err
-	}
-	set, ok := out.(document.CheckSet)
-	if !ok {
-		return document.CheckSet{}, fmt.Errorf("expected a grouped check report")
-	}
-	return set, nil
+	return bridge.CheckResult(raw)
 }
 
 // affectedPages 与 CLI 的 affectedPages 同一语义：op 的 page_id，以及
@@ -542,6 +574,49 @@ func affectedPages(ops []command.Op, defaultPage string) []string {
 		}
 	}
 	return ids
+}
+
+// toolSearch 按文字搜索节点（跨页，可限定单页）。
+func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		Query string `json:"query"`
+		Page  string `json:"page"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(args.Query) == "" {
+		return nil, fmt.Errorf("search requires \"query\"")
+	}
+	var out bridge.SearchResult
+	if err := s.caller.Call(ctx, bridge.MethodSearch,
+		bridge.SearchParams{Page: args.Page, Query: args.Query}, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// toolUndo / toolRedo 走共享撤销栈；成功后同样触发 Autosave。
+func (s *Server) toolUndo(ctx context.Context, _ json.RawMessage) (any, error) {
+	return s.history(ctx, bridge.MethodUndo)
+}
+
+func (s *Server) toolRedo(ctx context.Context, _ json.RawMessage) (any, error) {
+	return s.history(ctx, bridge.MethodRedo)
+}
+
+func (s *Server) history(ctx context.Context, method string) (any, error) {
+	var out command.Event
+	if err := s.caller.Call(ctx, method, nil, &out); err != nil {
+		return nil, err
+	}
+	if s.autosave != nil {
+		if err := s.autosave(ctx); err != nil {
+			return nil, fmt.Errorf("%s applied (revision %d) but saving failed: %w",
+				method, out.Revision, err)
+		}
+	}
+	return out, nil
 }
 
 // toolSchema 返回自描述文档（或其中一个分片）：与 `wf schema` 逐字节同源。
@@ -603,15 +678,13 @@ func (s *Server) toolCheck(ctx context.Context, raw json.RawMessage) (any, error
 		return nil, err
 	}
 	params := bridge.CheckParams{Page: args.Page, Pages: args.Pages, All: args.All}
-	single := args.Page != "" && !args.All && len(args.Pages) == 0
-	// 按原始字节接收：服务端可能回单页 CheckReport，也可能回多页 CheckSet
-	// （省略 page 的默认调用在多页文档上就是后者）。统一归约后再返回，
-	// 否则多页调用会得到一份 issues 为空的报告。
+	// 恒返回按页分组的 CheckSet（page 给定时就是只有一页的集合）。
+	// 按原始字节接收，旧版 Bridge 回单页报告也能解。
 	var report json.RawMessage
 	if err := s.caller.Call(ctx, bridge.MethodCheck, params, &report); err != nil {
 		return nil, err
 	}
-	return bridge.CheckResult(report, single)
+	return bridge.CheckResult(report)
 }
 
 func (s *Server) toolSnapshot(ctx context.Context, raw json.RawMessage) (any, error) {

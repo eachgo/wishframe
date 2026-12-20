@@ -540,11 +540,12 @@ func TestCheckReportsFourKinds(t *testing.T) {
 	if code != ExitOK {
 		t.Fatalf("check --page: code = %d", code)
 	}
-	var single document.CheckReport
+	// --page 也只有一页的集合（形状统一：调用方不必按参数猜）。
+	var single document.CheckSet
 	if err := json.Unmarshal([]byte(out), &single); err != nil {
 		t.Fatalf("single-page shape broke: %v", err)
 	}
-	if single.PageID != "p_main" {
+	if len(single.Pages) != 1 || single.Pages[0].PageID != "p_main" {
 		t.Fatalf("single report = %+v", single)
 	}
 }
@@ -722,16 +723,16 @@ func TestCheckAllPages(t *testing.T) {
 		t.Fatalf("pages = %+v", one.Pages)
 	}
 
-	// --page 仍是单页结构。
+	// --page 也只有一页的集合（形状统一）。
 	code, out, _ = run(t, "", "--file", path, "--headless", "check", "--page", "main_window")
 	if code != ExitOK {
 		t.Fatalf("check --page: code = %d", code)
 	}
-	var single document.CheckReport
+	var single document.CheckSet
 	if err := json.Unmarshal([]byte(out), &single); err != nil {
 		t.Fatalf("single-page shape: %v", err)
 	}
-	if single.PageID != "p_main" {
+	if len(single.Pages) != 1 || single.Pages[0].PageID != "p_main" {
 		t.Fatalf("single = %+v", single)
 	}
 
@@ -956,7 +957,7 @@ func TestSchemaLayoutAndSubtypes(t *testing.T) {
 
 	// 图标清单。
 	if len(s.Icons) < 20 {
-		t.Fatalf("icons = %d, want at least 20", len(s.Icons))
+		t.Fatalf("icons = %d, want at least 28", len(s.Icons))
 	}
 	for _, want := range []string{"plus", "search", "chevron-down", "arrow-right"} {
 		found := false
@@ -1073,16 +1074,16 @@ func TestCheckMultiPageDefault(t *testing.T) {
 		t.Fatalf("aggregates %d/%d != per-page sum %d", set.Errors, set.Warnings, sum)
 	}
 
-	// --page 仍然给单页报告（既有输出结构）。
+	// --page 也只有一页的集合（形状统一）。
 	code, out, errOut = run(t, "", "--file", path, "--headless", "check", "--page", "main_window")
 	if code != ExitOK {
 		t.Fatalf("check --page: %d %q", code, errOut)
 	}
-	var single document.CheckReport
+	var single document.CheckSet
 	if err := json.Unmarshal([]byte(out), &single); err != nil {
 		t.Fatalf("single page report: %v", err)
 	}
-	if single.PageID != "p_main" || single.Issues == nil {
+	if len(single.Pages) != 1 || single.Pages[0].PageID != "p_main" || single.Pages[0].Issues == nil {
 		t.Fatalf("single report = %+v", single)
 	}
 }

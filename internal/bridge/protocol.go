@@ -36,12 +36,19 @@ const (
 	MethodCheck       = "doc.check"
 	MethodSnapshot    = "page.snapshot"
 	MethodPreview     = "tx.preview"
+	// MethodSearch 是独立的文本搜索：比 page.tree 的 query 参数更明确，
+	// 也不再让 tree 有两种返回形状。
+	MethodSearch = "doc.search"
+	// MethodUndo / MethodRedo 让智能体也能走共享撤销栈。
+	MethodUndo = "doc.undo"
+	MethodRedo = "doc.redo"
 )
 
 // AllMethods 按文档顺序列出全部方法，供网关自检、CLI 帮助与测试遍历。
 var AllMethods = []string{
 	MethodPing, MethodSummary, MethodTree, MethodInspect, MethodDiff, MethodApply, MethodSave,
 	MethodAnnotations, MethodCheck, MethodSnapshot, MethodPreview,
+	MethodSearch, MethodUndo, MethodRedo,
 }
 
 // JSON-RPC 2.0 标准错误码。
@@ -174,6 +181,13 @@ type AnnotationsParams struct {
 //   - Pages：检查列举的多页，返回按页分组的结果；
 //   - All：检查全部页面；
 //   - 都不给且文档有多页时，也按"全部页面"返回分组结果（单页文档则返回单页报告）。
+//
+// SearchParams 是 doc.search 的参数：Query 必填，Page 为空表示整个文档。
+type SearchParams struct {
+	Page  string `json:"page,omitempty"`
+	Query string `json:"query"`
+}
+
 type CheckParams struct {
 	Page  string   `json:"page,omitempty"`
 	Pages []string `json:"pages,omitempty"`
@@ -201,6 +215,9 @@ type PreviewResult struct {
 	Event    command.Event      `json:"event,omitempty"`
 	Revision int64              `json:"revision"`
 	Check    *document.CheckSet `json:"check,omitempty"`
+	// LayoutNotes 是"落点与声明坐标不一致"的提示：带 anchor / 百分比的
+	// placement 会让最终 abs_rect 与声明的 rect.x/y 不同，智能体常在这里踩坑。
+	LayoutNotes []string `json:"layout_notes,omitempty"`
 }
 
 // SnapshotParams 是 page.snapshot 的参数。Inline 为真（或 CLI 需要）时

@@ -910,3 +910,69 @@ func TestPatchRejectsUnknownFields(t *testing.T) {
 		t.Fatalf("a valid patch failed: %d %q", code, errOut)
 	}
 }
+
+// TestSearchUndoRedoCLI wf search / undo / redo 三个新子命令（M-02）。
+func TestSearchUndoRedoCLI(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFixture(t, dir)
+
+	// search：跨页搜 sidebar（夹具里 n_tree 叫 sidebar_tree）。
+	code, out, errOut := run(t, "", "--file", path, "--headless", "search", "sidebar")
+	if code != ExitOK {
+		t.Fatalf("search: %d %q", code, errOut)
+	}
+	var res bridge.SearchResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Count == 0 || res.Hits[0].NodeID != "n_tree" {
+		t.Fatalf("hits = %+v", res.Hits)
+	}
+
+	// search --page：限定单页。
+	code, out, _ = run(t, "", "--file", path, "--headless", "search", "sidebar", "--page", "settings_dialog")
+	if code != ExitOK {
+		t.Fatalf("search --page: %d", code)
+	}
+	res = bridge.SearchResult{}
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Count != 0 {
+		t.Fatalf("a page-scoped search leaked hits: %+v", res.Hits)
+	}
+
+	// 缺查询词是用法错误。
+	if code, _, _ := run(t, "", "--file", path, "--headless", "search"); code != ExitUsage {
+		t.Fatalf("search without a query: code = %d, want usage", code)
+	}
+
+	// undo / redo：无头模式没有历史，给明确错误而不是崩。
+	code, out, errOut = run(t, "", "--file", path, "--headless", "undo")
+	if code != ExitError {
+		t.Fatalf("undo: code = %d, stdout %q", code, out)
+	}
+	if !strings.Contains(errOut, "undo stack is empty") || !strings.Contains(errOut, "GUI") {
+		t.Fatalf("undo stderr = %q", errOut)
+	}
+	if code, _, _ := run(t, "", "--file", path, "--headless", "redo"); code != ExitError {
+		t.Fatalf("redo: code = %d", code)
+	}
+
+	// 三个命令都出现在未知子命令提示里。
+	for _, name := range []string{"search", "undo", "redo"} {
+		code, _, errOut := run(t, "", name+"x")
+		if code != ExitUsage {
+			t.Fatalf("%s: code = %d", name, code)
+		}
+		if !strings.Contains(errOut, name) {
+			t.Fatalf("the hint does not list %q: %q", name, errOut)
+		}
+	}
+	// 也都能打印自己的 --help。
+	for _, name := range []string{"search", "undo", "redo"} {
+		if code, out, _ := run(t, "", name, "--help"); code != ExitOK || !strings.Contains(out, "wf "+name) {
+			t.Fatalf("%s --help: code = %d out = %q", name, code, out)
+		}
+	}
+}

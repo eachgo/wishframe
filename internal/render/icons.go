@@ -41,6 +41,14 @@ var IconFragments = map[string]string{
 	"arrow-left":   `<path d="M13 8H3.5M7 4.5 3.5 8 7 11.5"/>`,
 	"arrow-right":  `<path d="M3 8h9.5M9 4.5 12.5 8 9 11.5"/>`,
 	"chevron-down": `<path d="M4 6.5 8 10.5 12 6.5"/>`,
+	"play":         `<path d="M5.5 3.2 12.6 8 5.5 12.8z"/>`,
+	"pause":        `<path d="M6 3.5v9M10 3.5v9"/>`,
+	"mic":          `<rect x="6" y="2.6" width="4" height="7" rx="2"/><path d="M3.8 7.6a4.2 4.2 0 0 0 8.4 0M8 11.8V13.5M6 13.5h4"/>`,
+	"folder":       `<path d="M2 5.2c0-.8.6-1.4 1.4-1.4h2.5l1.4 1.6h5.3c.8 0 1.4.6 1.4 1.4v5.6c0 .8-.6 1.4-1.4 1.4H3.4c-.8 0-1.4-.6-1.4-1.4z"/>`,
+	"clock":        `<circle cx="8" cy="8" r="5.6"/><path d="M8 4.8V8l2.4 1.6"/>`,
+	"calendar":     `<rect x="2.4" y="3.4" width="11.2" height="10.2" rx="1.4"/><path d="M2.4 6.6h11.2M5.4 2.2v2.2M10.6 2.2v2.2"/>`,
+	"copy":         `<rect x="5.6" y="5.6" width="8" height="8" rx="1.4"/><path d="M10.4 5.6V4.4c0-.8-.6-1.4-1.4-1.4H3.8c-.8 0-1.4.6-1.4 1.4v5.2c0 .8.6 1.4 1.4 1.4h1.8"/>`,
+	"link":         `<path d="M6.6 9.4 9.4 6.6M6.2 8.2 5.2 9.2a2.6 2.6 0 0 0 3.6 3.6l1-1M9.8 7.8l1-1a2.6 2.6 0 0 0-3.6-3.6l-1 1"/>`,
 }
 
 // IconNames 返回内置图标名：清单来自 document.BuiltinIcons（唯一事实来源），

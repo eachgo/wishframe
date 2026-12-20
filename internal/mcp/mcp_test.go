@@ -780,11 +780,15 @@ func TestToolsAnnotationsCheckSnapshot(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("check = %s", res.text(t))
 	}
-	var report document.CheckReport
-	if err := json.Unmarshal([]byte(res.text(t)), &report); err != nil {
+	// wishframe_check 恒返回按页分组的报告（单页请求就是只有一页的集合）。
+	var checkSet document.CheckSet
+	if err := json.Unmarshal([]byte(res.text(t)), &checkSet); err != nil {
 		t.Fatal(err)
 	}
-	if report.Counts[document.IssueOverlaps] == 0 {
+	if len(checkSet.Pages) != 1 {
+		t.Fatalf("pages = %d, want 1", len(checkSet.Pages))
+	}
+	if report := checkSet.Pages[0]; report.Counts[document.IssueOverlaps] == 0 {
 		t.Fatalf("check missed the overlap: %v", report.Counts)
 	}
 
@@ -829,13 +833,13 @@ func TestCheckToolGroupedShape(t *testing.T) {
 		t.Fatalf("pages = %+v", set.Pages)
 	}
 
-	// page=… → 单页 CheckReport（旧结构）。
+	// page=… → 也只有一页的集合（形状统一）。
 	res = h.callTool(2, ToolCheck, map[string]any{"page": "main_window"})
-	var single document.CheckReport
+	var single document.CheckSet
 	if err := json.Unmarshal([]byte(res.text(t)), &single); err != nil {
 		t.Fatalf("single shape: %v", err)
 	}
-	if single.PageID != "p_main" {
+	if len(single.Pages) != 1 || single.Pages[0].PageID != "p_main" {
 		t.Fatalf("single = %+v", single)
 	}
 }
@@ -911,16 +915,19 @@ func TestToolCheckShapes(t *testing.T) {
 		t.Fatalf("the out-of-viewport node on the new page was not reported: %+v", set.Pages)
 	}
 
-	// 单页调用：返回单页报告（既有形状）。
+	// 单页调用：也只有一页的集合（形状统一）。
 	res = h.callTool(4, ToolCheck, map[string]any{"page": "main_window"})
 	if res.IsError {
 		t.Fatalf("check single = %s", res.text(t))
 	}
-	var report document.CheckReport
-	if err := json.Unmarshal([]byte(res.text(t)), &report); err != nil {
+	var singleSet document.CheckSet
+	if err := json.Unmarshal([]byte(res.text(t)), &singleSet); err != nil {
 		t.Fatalf("single report: %v", err)
 	}
-	if report.PageID != "p_main" || report.Issues == nil || report.Counts == nil {
+	if len(singleSet.Pages) != 1 {
+		t.Fatalf("pages = %d, want 1", len(singleSet.Pages))
+	}
+	if report := singleSet.Pages[0]; report.PageID != "p_main" || report.Issues == nil || report.Counts == nil {
 		t.Fatalf("single report = %+v", report)
 	}
 }
@@ -963,7 +970,7 @@ func TestToolSchemaMatchesCLI(t *testing.T) {
 		t.Fatalf("kinds = %d, want 21", len(kinds))
 	}
 	if icons, _ := got["icons"].([]any); len(icons) < 20 {
-		t.Fatalf("icons = %d, want at least 20", len(icons))
+		t.Fatalf("icons = %d, want at least 28", len(icons))
 	}
 	layout, _ := got["layout"].(map[string]any)
 	if layout == nil || len(layout["fields"].([]any)) < 7 || len(layout["examples"].([]any)) < 2 {
@@ -1454,8 +1461,8 @@ func TestToolSchemaHasRenderAndCheckRules(t *testing.T) {
 			t.Fatalf("rule %q missing from the MCP schema", want)
 		}
 	}
-	if len(schema.Icons) != 20 {
-		t.Fatalf("icons = %d, want 20", len(schema.Icons))
+	if len(schema.Icons) != 28 {
+		t.Fatalf("icons = %d, want 28", len(schema.Icons))
 	}
 }
 

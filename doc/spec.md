@@ -12,7 +12,7 @@
 | [`AGENTS.md`](../AGENTS.md) | 仓库工作流、包隔离边界、构建/测试/提交规范 | 里程碑进度、扩展名规则、产品需求 |
 
 **字段级权威字典只有一处**：`bridge.BuildSchema()`（`wf schema` / MCP `wishframe_schema`）。
-21 种控件的 `props` 键与取值、20 个内置图标名、17 个事务原语的字段形状都由它输出；
+21 种控件的 `props` 键与取值、28 个内置图标名、17 个事务原语的字段形状都由它输出；
 本文只解释**为什么**这样设计，不复制那 21 张表。两者冲突时以 `BuildSchema()` 为准，并回来修本文。
 
 ## 1. 产品定位与核心理念
@@ -151,6 +151,7 @@
 | 字段 | 取值 | 说明 |
 | :--- | :--- | :--- |
 | `column_widths` | `number[]` | 列宽**权重**：按比例分配表宽；省略、长度与 `columns` 不符、含非正数时退回等宽 |
+| `column_align` | `string[]` | 每列对齐：`left` / `center` / `right`（空串等于 left）；比 `columns` 短或缺项时，缺的列按 left 画 |
 | `selected_row` | `int`（0 起） | 高亮的行下标；**省略或 `-1` 表示没有选中行**（不会回落到第 0 行）。`0` 是有效值，指第一行 |
 
 渲染：奇数行画淡斑马纹，选中行画强调色淡底并加粗文字；体检的逐格溢出检查
@@ -384,7 +385,7 @@ annotations.json      {annotations[]}
 | 撤销 / 重做栈 | 各 200 层 |
 | 文档嵌套深度 | 64 层 |
 | 数值合法性 | `Viewport` / `Rect` / `Layout` / `Placement` 里的 NaN 与 Inf 一律拒绝 |
-- **双入口适配**：底层是 JSON-RPC 2.0，向上薄封装出 **`wf` CLI 命令**（桌面 GUI 的入口是另一个二进制 `wishframe`）与 **MCP Server**（`wf mcp`，stdio 传输，**11** 个工具对应 §6.2/§6.3 的方法：ping / summary / tree / inspect / diff / patch / save / annotations / check / snapshot / **schema**）。
+- **双入口适配**：底层是 JSON-RPC 2.0，向上薄封装出 **`wf` CLI 命令**（桌面 GUI 的入口是另一个二进制 `wishframe`）与 **MCP Server**（`wf mcp`，stdio 传输，**14** 个工具对应 §6.2/§6.3 的方法：ping / summary / tree / search / inspect / diff / patch / save / undo / redo / annotations / check / snapshot / **schema**）。
   CLI 与 MCP 共用同一份 `bridge.Handler`，语义只有一份。
 - **协议错误码**：`-32700` 解析失败、`-32600` 请求非法、`-32601` 方法不存在、`-32602` 参数非法、`-32603` 内部错误，以及本工具特有的 `-32001` 未授权、`-32002` 找不到、`-32003` 事务已整批回滚、`-32004` 当前不可用（例如暂停接收、没有文档）。
 
@@ -402,24 +403,26 @@ annotations.json      {annotations[]}
 | `doc.diff` | 读取增量变更（高频） | 传入 `since_revision`，返回自上次读取以来的移动、缩放、重命名、增删节点与批注更新。快照来自**内存里的保留窗口**（200 条）：`since_revision` 太旧时返回"落后于保留窗口"，调用方回退全量读取；无头模式没有历史可回溯，请用 `git diff` 或重新读取全量 |
 | `page.snapshot` | 按需导出线框快照 | 纯 Go 渲染的自包含 SVG（`wf snapshot` 与 MCP `wishframe_snapshot` 共用），返回 SVG 文本与宽高元数据 |
 | `doc.annotations` | 列出批注 | 可按页面 / 分类 / 状态过滤（`wf annotations`） |
-| `doc.check` | 几何与文本体检 | 7 类诊断：`overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` / `caption_collision` / `unknown_icon` / `stale_state_ref`（`wf check`、`wf patch --check`）；`button` 的 `arrange=icon_only` 不参与文字检查；`placement.position=overlay` 豁免 `overlaps` |
+| `doc.check` | 几何与文本体检 | **恒返回按页分组的 `CheckSet`**（`page` 给定时 `pages` 里只有那一页）。7 类诊断：`overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` / `caption_collision` / `unknown_icon` / `stale_state_ref`（`wf check`、`wf patch --check`）；`button` 的 `arrange=icon_only` 不参与文字检查；`placement.position=overlay` 豁免 `overlaps` |
 | `doc.save` | 落盘 | 省略 `path` 写回当前文件；Live 模式下指定别的路径会被拒（换路径只能由桌面端"另存为"发起） |
-| `tx.preview` | 预检事务 | 在文档副本上跑完整校验：不写盘、不推送 GUI、不进历史栈。返回 `{dry_run, valid, error?, event?, revision, check?}`；`dry_run:true` 就是它的标志（`wf patch --dry-run`、MCP `wishframe_patch` 的 `dry_run`） |
+| `doc.search` | 跨节点文本搜索 | `{query, count, hits[]}`：在 name / label / text / placeholder / items 里做子串匹配。每条命中带 `page_id` / `node_id` / `path` / `field` / `match` / `spatial_hint`；`query` 为空是参数错误（`wf search`、`wishframe_search`） |
+| `doc.undo` / `doc.redo` | 共享撤销栈 | 与人类 `Ctrl+Z` / `Ctrl+Y` 同一条栈，事件作者记为 `agent`（GUI 会照常高亮）；受暂停门控；栈空返回 `CodeUnavailable`（`wf undo` / `wf redo`、`wishframe_undo` / `wishframe_redo`） |
+| `tx.preview` | 预检事务 | 在文档副本上跑完整校验：不写盘、不推送 GUI、不进历史栈。返回 `{dry_run, valid, error?, event?, revision, check?, layout_notes?}`；`dry_run:true` 就是它的标志。`layout_notes` 点名"placement 覆盖了声明坐标"的节点（anchor / x_pct / y_pct），提醒对齐子节点读 `abs_rect` |
 
-`doc.check` 的**返回形态由请求决定，并由客户端归一化**：指定单页（`page`，且没有
-`all` / `pages`）时返回单页 `CheckReport`（顶层 `page_id` / `issues` / `counts`），
-其余情况（`--all`、`--pages`、省略 `--page`）返回按页分组的 `CheckSet`
-（`{"revision","pages":[…],"errors","warnings"}`）。
-`document.CheckSet` 的解码对两种形态都成立——单页报告会被包成一页的集合，
-因此 `wf check`、`wf patch --check`、`wishframe_check` 共用 `bridge.CheckResult`
-归一化，不按自己的参数去猜服务端回了哪种形状（否则多页文档会解出一份
-`issues:null` 的空报告，问题与退出码一起被藏起来）。
+`doc.check` 的**返回形态只有一个**：按页分组的 `CheckSet`
+（`{"revision","pages":[…],"errors","warnings"}`）。指定 `page` 时 `pages` 里只有那一页，
+汇总计数同步；`--all` / `--pages` / 省略 `page` 都回全部或列举的页面。
+
+早先"指定单页回 `CheckReport`、其余回 `CheckSet`"逼得每个调用方按自己的参数猜形状，
+猜错就解出一份空报告（还返回退出码 0）。现在 `document.CheckSet.UnmarshalJSON` 仍对
+旧版单页报告宽容解码，因此 `wf check`、`wf patch --check`、`wishframe_check` 共用
+`bridge.CheckResult`，与旧 Bridge 对接也不会出错。
 
 #### 6.2.1 自描述（`wf schema` / `wishframe_schema`）
 
 自描述文档由 `internal/bridge/schema.go` 的 `bridge.BuildSchema()` 唯一提供，CLI 与 MCP
 都只是薄壳，两者输出逐字节同源（有测试直接比对两边 JSON）。它是**字段级权威字典**：
-21 种 kind 的 props（键 / 类型 / 枚举）、20 个内置图标名、`layout` 的完整字段与示例、
+21 种 kind 的 props（键 / 类型 / 枚举）、28 个内置图标名、`layout` 的完整字段与示例、
 `annotation.target` 的对象规则、`rect` / `abs_rect` / `computed_rect` 的输出时机、
 `placement` 的锚点与偏移方向约定，以及 **17 个**事务原语各自的字段形状；
 另有 `render_rules` / `check_rules` 两组"隐性规则"（标题带高度、文字度量、表格逐格比较、

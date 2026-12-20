@@ -1207,16 +1207,25 @@ func TestCheckOverRPC(t *testing.T) {
 	b := &stubBackend{bus: command.NewBus(doc), store: storage.NewJSONFileStore()}
 	h := NewHandler(b)
 
+	// doc.check 一律返回按页分组的报告：单页请求就是只有一页的集合。
 	_, raw := rpc(t, h, MethodCheck, CheckParams{Page: "main_window"})
-	var report document.CheckReport
-	if err := json.Unmarshal(raw, &report); err != nil {
+	var set document.CheckSet
+	if err := json.Unmarshal(raw, &set); err != nil {
 		t.Fatal(err)
 	}
+	if len(set.Pages) != 1 {
+		t.Fatalf("pages = %d, want 1", len(set.Pages))
+	}
+	report := set.Pages[0]
 	if report.Counts[document.IssueOverlaps] == 0 {
 		t.Fatalf("check missed the overlap: %v", report.Counts)
 	}
 	if report.PageID != "p_main" || report.PageName != "main_window" {
 		t.Fatalf("report header = %+v", report)
+	}
+	// 汇总计数与逐页一致。
+	if set.Errors != report.Errors || set.Warnings != report.Warnings {
+		t.Fatalf("aggregates %d/%d vs page %d/%d", set.Errors, set.Warnings, report.Errors, report.Warnings)
 	}
 
 	resp := h.Handle(mkRequest(t, MethodCheck, CheckParams{Page: "nope"}))
@@ -1266,14 +1275,17 @@ func TestCheckAllPagesOverRPC(t *testing.T) {
 	b := newTestBackend(t)
 	h := NewHandler(b)
 
-	// 单页：旧结构。
+	// 单页：也只有一页的集合（形状统一）。
 	_, raw := rpc(t, h, MethodCheck, CheckParams{Page: "main_window"})
-	var single document.CheckReport
-	if err := json.Unmarshal(raw, &single); err != nil {
+	var singleSet document.CheckSet
+	if err := json.Unmarshal(raw, &singleSet); err != nil {
 		t.Fatal(err)
 	}
-	if single.PageID != "p_main" || single.PageName != "main_window" {
-		t.Fatalf("single report = %+v", single)
+	if len(singleSet.Pages) != 1 {
+		t.Fatalf("single request returned %d pages", len(singleSet.Pages))
+	}
+	if p := singleSet.Pages[0]; p.PageID != "p_main" || p.PageName != "main_window" {
+		t.Fatalf("single report = %+v", p)
 	}
 
 	// --all：按页分组。
@@ -1442,9 +1454,10 @@ func TestAnnotationsResultShapeStable(t *testing.T) {
 	}
 }
 
-// TestCheckResultNormalizesShapes doc.check 的两种返回形态都归约成确定的形状，
-// 客户端不再依据"我请求了几页"去猜服务端回了什么。
-func TestCheckResultNormalizesShapes(t *testing.T) {
+// TestCheckResultAcceptsBothShapes doc.check 的归约对"旧版单页报告"也成立。
+//
+// 当前 Bridge 恒返回 CheckSet；这里只保证客户端能读旧版 Bridge 的返回。
+func TestCheckResultAcceptsBothShapes(t *testing.T) {
 	single := json.RawMessage(`{"revision":4,"page_id":"p_main","page_name":"main",
 		"issues":[{"kind":"overlaps","severity":"warning","node_id":"n1","message":"m"}],
 		"counts":{"overlaps":1},"errors":0,"warnings":1}`)
@@ -1453,47 +1466,24 @@ func TestCheckResultNormalizesShapes(t *testing.T) {
 		"counts":{"overlaps":1},"warnings":1},{"page_id":"p_dlg","issues":[],"counts":{}}],
 		"errors":0,"warnings":1}`)
 
-	// 单页请求 + 单页返回 → 单页报告（既有输出结构不变）。
-	out, err := CheckResult(single, true)
+	// 旧版单页报告 → 包成一页的集合。
+	set, err := CheckResult(single)
 	if err != nil {
 		t.Fatal(err)
-	}
-	report, ok := out.(document.CheckReport)
-	if !ok {
-		t.Fatalf("single result = %T, want document.CheckReport", out)
-	}
-	if report.PageID != "p_main" || report.Warnings != 1 || len(report.Issues) != 1 {
-		t.Fatalf("report = %+v", report)
-	}
-
-	// 单页请求但服务端回了多页集合 → 保持集合（不丢页、也不假装只有一页）。
-	out, err = CheckResult(grouped, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	kept, ok := out.(document.CheckSet)
-	if !ok {
-		t.Fatalf("two-page result = %T, want document.CheckSet", out)
-	}
-	if len(kept.Pages) != 2 || kept.Pages[1].PageID != "p_dlg" {
-		t.Fatalf("pages lost: %+v", kept.Pages)
-	}
-
-	// 多页请求 + 单页返回 → 包成一个一页的集合。
-	out, err = CheckResult(single, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	set, ok := out.(document.CheckSet)
-	if !ok {
-		t.Fatalf("multi result = %T, want document.CheckSet", out)
 	}
 	if len(set.Pages) != 1 || set.Pages[0].PageID != "p_main" || set.Warnings != 1 {
-		t.Fatalf("normalized = %+v", set)
+		t.Fatalf("single-report normalisation = %+v", set)
 	}
-
-	// 空入参：明确报错，而不是悄悄返回空报告。
-	if _, err := CheckResult(nil, false); err == nil {
+	// 集合原样保留所有页。
+	set, err = CheckResult(grouped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(set.Pages) != 2 || set.Pages[1].PageID != "p_dlg" {
+		t.Fatalf("pages lost: %+v", set.Pages)
+	}
+	// 空入参明确报错。
+	if _, err := CheckResult(nil); err == nil {
 		t.Fatal("empty payload decoded without an error")
 	}
 }
@@ -1798,7 +1788,7 @@ func TestSchemaCarriesRenderAndCheckRules(t *testing.T) {
 		}
 	}
 	// 20 个图标清单也在里面（体检未知图标时给的 known= 与它同源）。
-	if len(schema.Icons) != 20 {
+	if len(schema.Icons) != 28 {
 		t.Fatalf("icons = %d", len(schema.Icons))
 	}
 }

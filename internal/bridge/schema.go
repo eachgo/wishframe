@@ -203,7 +203,8 @@ func BuildSchema() Schema {
 		Ops:         command.OpShapes(),
 		RenderRules: renderRules(),
 		CheckRules:  checkRules(),
-		SearchRule: "page.tree 传 query 时改为搜索模式：在 name / label / text / placeholder / items " +
+		SearchRule: "推荐用 doc.search（wf search / wishframe_search）做文本搜索；" +
+			"page.tree 的 query 参数仍保留但已不推荐。doc.search 在 name / label / text / placeholder / items " +
 			"里做大小写不敏感的子串匹配，返回 {query, count, hits[]}；每条命中带 " +
 			"page_id / node_id / path（从根到该节点的名字链）/ field（命中的字段）/ match。" +
 			"不传 page 就在整个文档里搜，传了就只搜那一页；items 的每一项单独算一条命中。",
@@ -280,7 +281,7 @@ func renderRules() []SchemaRule {
 			"没有 | 时整行只画在第一列。列宽 = 表宽 / len(columns)，每格左右各留 6px。"},
 		{Key: "select_text", Rule: "select 显示 props.label（选中项标题）；没有 label 时显示 placeholder。" +
 			"两者都只画一行，超出按列宽截断加省略号。"},
-		{Key: "icon_fallback", Rule: "props.icon 取 20 个内置名之一；其他名字不会静默变空框，" +
+		{Key: "icon_fallback", Rule: "props.icon 取 28 个内置名之一（清单见 icons）；其他名字不会静默变空框，" +
 			"而是在图标框里画前 2–3 个字符，并由 wf check 报 unknown_icon 警告。"},
 		{Key: "state_visible", Rule: "state.visible 是**白名单**：只显示列出的直接子节点，" +
 			"没列出的隐藏；state.hidden 是**排除名单**：隐藏列出的，其余照常显示。" +

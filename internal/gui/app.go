@@ -517,7 +517,7 @@ func NewAppWithController(c *Controller) *App {
 		propRef, propActiveTab, propDirection, propRatio,
 		propMin, propMax, propValue,
 		propShape, propIcon, propArrange, propActiveIndex,
-		propFontSize, propFontWeight, propColumnWidths, propSelectedRow,
+		propFontSize, propFontWeight, propColumnWidths, propColumnAlign, propSelectedRow,
 	} {
 		a.propDrafts[f] = ui.NewSignal("")
 	}

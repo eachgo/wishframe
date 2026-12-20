@@ -307,6 +307,8 @@ func (a *App) propField(n *document.Node, field string) {
 		label = field + "（逗号分隔）"
 	case propColumnWidths:
 		label = "列宽权重 column_widths（逗号分隔）"
+	case propColumnAlign:
+		label = "列对齐 column_align（left/center/right，逗号分隔）"
 	case propDirection:
 		label = "direction (horizontal / vertical)"
 	}
@@ -399,6 +401,8 @@ func fieldLabel(field string) string {
 		return "字重 font_weight"
 	case propColumnWidths:
 		return "列宽权重 column_widths（逗号分隔）"
+	case propColumnAlign:
+		return "列对齐 column_align"
 	case propSelectedRow:
 		return "选中行 selected_row（-1 = 无）"
 	}

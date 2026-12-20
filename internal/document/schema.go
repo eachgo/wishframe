@@ -54,6 +54,7 @@ const (
 	PropFontSize     = "font_size"
 	PropFontWeight   = "font_weight"
 	PropColumnWidths = "column_widths"
+	PropColumnAlign  = "column_align"
 	PropSelectedRow  = "selected_row"
 )
 
@@ -84,6 +85,9 @@ var propCatalog = map[string]PropSpec{
 		Desc: "字重档位：normal（默认）/ medium / bold"},
 	PropColumnWidths: {Key: PropColumnWidths, Type: PropNumberList,
 		Desc: "表格列宽权重，按比例分配表宽；省略或长度与 columns 不符时退回等宽"},
+	PropColumnAlign: {Key: PropColumnAlign, Type: PropStringList,
+		Enum: []string{"", "left", "center", "right"},
+		Desc: "表格每列的对齐方式 left / center / right；比 columns 短时缺的列按 left"},
 	PropSelectedRow: {Key: PropSelectedRow, Type: PropNumber,
 		Desc: "表格高亮的行下标（0 起）；-1 或省略表示没有选中行"},
 	PropValue: {Key: PropValue, Type: PropNumber, Desc: "滑杆当前值"},
@@ -112,7 +116,7 @@ var propsByKind = map[NodeKind][]string{
 	KindStatusbar:   {PropItems},
 	KindBreadcrumb:  {PropItems},
 	KindList:        {PropItems},
-	KindTable:       {PropColumns, PropItems, PropColumnWidths, PropSelectedRow},
+	KindTable:       {PropColumns, PropItems, PropColumnWidths, PropColumnAlign, PropSelectedRow},
 	KindTree:        {PropItems},
 	KindPlaceholder: {PropShape, PropFontSize, PropFontWeight},
 }
@@ -369,14 +373,15 @@ const RectOutputRule = "abs_rect 始终给出节点最终的页面绝对坐标�
 
 // ── 内置图标名 ──────────────────────────────────────────────────────────────
 
-// BuiltinIcons 是渲染层内置的 20 个线框图标名（供 props.icon 使用）。
+// BuiltinIcons 是渲染层内置的 28 个线框图标名（供 props.icon 使用，按字母序）。
 //
 // 这里是**唯一清单**：internal/render 的图标路径表必须与它一一对应（有测试
 // 比对两边的集合），体检也用它判断"这个图标名是不是写错了"。
 var BuiltinIcons = []string{
-	"alert", "arrow-left", "arrow-right", "bell", "check", "chevron-down",
-	"close", "download", "edit", "filter", "home", "info", "menu", "plus",
-	"refresh", "search", "settings", "trash", "upload", "user",
+	"alert", "arrow-left", "arrow-right", "bell", "calendar", "check", "chevron-down",
+	"clock", "close", "copy", "download", "edit", "filter", "folder", "home", "info",
+	"link", "menu", "mic", "pause", "play", "plus", "refresh", "search", "settings",
+	"trash", "upload", "user",
 }
 
 // IsBuiltinIcon 报告图标名是否内置。
