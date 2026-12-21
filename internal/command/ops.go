@@ -833,6 +833,11 @@ func applyAddPage(doc *document.Document, op Op) error {
 	}
 	id := strings.TrimSpace(op.Page.ID)
 	if id != "" {
+		// 页面 ID 同时是归档条目名（pages/<id>.json）与 JSON 键，规则与
+		// Document.Validate、存储层共用同一份（document.ValidatePageID）。
+		if err := document.ValidatePageID(id); err != nil {
+			return fmt.Errorf("add_page: %w", err)
+		}
 		if _, exists := doc.FindPage(id); exists {
 			return fmt.Errorf("duplicate page id %q", id)
 		}

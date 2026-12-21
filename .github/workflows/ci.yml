@@ -44,3 +44,17 @@ jobs:
         # 并检查整个模块的原生 UI 用法。传 ./... 会被当成目录名 chdir，在 Linux 上
         # 直接报 "chdir ./...: no such file or directory"。
         run: go tool mygo vet .
+
+      - name: dependency isolation
+        run: |
+          set -euo pipefail
+          # wf 必须始终是零 mygo 的纯命令行程序。
+          bad="$(go list -deps ./cmd/wf | grep -cE 'mygo|digitalxero|klauspost|ulikunitz|ProtonMail' || true)"
+          # 打包器（go tool mygo）的间接依赖不得进入任何一个应用二进制。
+          heavy="$(go list -deps ./cmd/wishframe | grep -cE 'digitalxero|klauspost|ulikunitz|ProtonMail' || true)"
+          echo "cmd/wf forbidden deps: $bad"
+          echo "cmd/wishframe forbidden deps: $heavy"
+          if [ "$bad" != "0" ] || [ "$heavy" != "0" ]; then
+            echo "::error::dependency isolation broke (wf=$bad, gui=$heavy)"
+            exit 1
+          fi

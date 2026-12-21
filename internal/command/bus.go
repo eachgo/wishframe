@@ -47,6 +47,22 @@ type Bus struct {
 	summary string // 当前状态的产生摘要，用于 undo/redo 事件文案
 	subs    map[int]func(Event)
 	nextSub int
+
+	// dispatchMu 保护"派发队列"与"当前是否有人在派发"。
+	//
+	// **顺序保护仍然靠 b.mu**：事件在持 b.mu 时入队（入队顺序 = revision
+	// 顺序），出锁后再按队列顺序执行回调。b.mu 的获取顺序没有改变（入队先于
+	// 解锁），dispatchMu 也只在 b.mu 之外短暂持锁——两把锁从不同时占有，
+	// 不存在反转与死锁。
+	dispatchMu  sync.Mutex
+	queue       []pendingEvent
+	dispatching bool
+}
+
+// pendingEvent 是排好队、等派发的一条事件。
+type pendingEvent struct {
+	ev   Event
+	subs []func(Event)
 }
 
 // NewBus 以给定文档创建命令总线。传入 nil 时创建一个空文档。总线持有自己的
@@ -172,9 +188,10 @@ func (b *Bus) Apply(tx Transaction) (Event, error) {
 		Diff:           diff,
 	}
 	subs := b.subscriberSnapshotLocked()
+	b.enqueueLocked(pendingEvent{ev: ev, subs: subs})
 	b.mu.Unlock()
 
-	dispatch(subs, ev)
+	b.drain()
 	return ev, nil
 }
 
@@ -214,9 +231,10 @@ func (b *Bus) UndoAs(author document.AnnotationAuthor) (Event, error) {
 		Diff:           diff,
 	}
 	subs := b.subscriberSnapshotLocked()
+	b.enqueueLocked(pendingEvent{ev: ev, subs: subs})
 	b.mu.Unlock()
 
-	dispatch(subs, ev)
+	b.drain()
 	return ev, nil
 }
 
@@ -252,9 +270,10 @@ func (b *Bus) RedoAs(author document.AnnotationAuthor) (Event, error) {
 		Diff:           diff,
 	}
 	subs := b.subscriberSnapshotLocked()
+	b.enqueueLocked(pendingEvent{ev: ev, subs: subs})
 	b.mu.Unlock()
 
-	dispatch(subs, ev)
+	b.drain()
 	return ev, nil
 }
 
@@ -328,9 +347,42 @@ func (b *Bus) subscriberSnapshotLocked() []func(Event) {
 	return out
 }
 
-func dispatch(subs []func(Event), ev Event) {
-	for _, fn := range subs {
-		safely(fn, ev)
+// enqueueLocked 把一条事件放进派发队列（调用方已持 b.mu）。
+//
+// 入队发生在解锁之前，因此队列顺序与 revision 顺序一致；回调节点不参与
+// b.mu，所以订阅者里再调 Document()/DiffSince() 不会自锁。
+func (b *Bus) enqueueLocked(item pendingEvent) {
+	b.dispatchMu.Lock()
+	b.queue = append(b.queue, item)
+	b.dispatchMu.Unlock()
+}
+
+// drain 把队列里的事件按入队顺序回调；若已有别的协程在派发，它会把新排
+// 进来的也一并派掉，本协程直接返回即可。
+func (b *Bus) drain() {
+	for {
+		b.dispatchMu.Lock()
+		if b.dispatching || len(b.queue) == 0 {
+			b.dispatchMu.Unlock()
+			return
+		}
+		b.dispatching = true
+		item := b.queue[0]
+		b.queue = b.queue[1:]
+		b.dispatchMu.Unlock()
+
+		for _, fn := range item.subs {
+			safely(fn, item.ev)
+		}
+
+		b.dispatchMu.Lock()
+		if len(b.queue) == 0 {
+			b.dispatching = false
+			b.dispatchMu.Unlock()
+			return
+		}
+		b.dispatching = false
+		b.dispatchMu.Unlock()
 	}
 }
 

@@ -394,3 +394,92 @@ func writeRawArchive(t *testing.T, path string, entries map[string][]byte) {
 		t.Fatal(err)
 	}
 }
+
+// writeDuplicatedArchive 写一份含重复条目名的归档（map 表达不了，只能直接写）。
+func writeDuplicatedArchive(t *testing.T, path string, name string, data []byte) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	zw := zip.NewWriter(f)
+	for i := 0; i < 2; i++ {
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Deflate})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestZipLoadRejectsDuplicateEntries 同名条目让"读到哪一份"取决于解压器，
+// 一个归档必须只有一种读法。
+func TestZipLoadRejectsDuplicateEntries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dup.wishframe")
+	writeDuplicatedArchive(t, path, "pages/p_x.json", []byte(`{}`))
+	_, err := NewZipStore().Load(path)
+	if err == nil || !strings.Contains(err.Error(), "duplicate entry") {
+		t.Fatalf("err = %v, want a duplicate-entry error", err)
+	}
+}
+
+// TestZipLoadRejectsBadFormat manifest.Format 必须是 wishframe-zip。
+func TestZipLoadRejectsBadFormat(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "badformat.wishframe")
+	writeRawArchive(t, path, map[string][]byte{
+		ZipManifestName: []byte(`{"schema_version":"0.1","revision":1,"format":"tar","page_order":[]}`),
+	})
+	_, err := NewZipStore().Load(path)
+	if err == nil || !strings.Contains(err.Error(), "format") {
+		t.Fatalf("err = %v, want a manifest-format error", err)
+	}
+	// 字符串"缺失"也算不对：旧包若没写 format，不会被当成合法归档悄悄读进来。
+	missing := filepath.Join(t.TempDir(), "noformat.wishframe")
+	writeRawArchive(t, missing, map[string][]byte{
+		ZipManifestName: []byte(`{"schema_version":"0.1","revision":1,"page_order":[]}`),
+	})
+	if _, err := NewZipStore().Load(missing); err == nil {
+		t.Fatal("a manifest without format was accepted")
+	}
+}
+
+// TestZipLoadRejectsPageIDMismatch 条目名、page_order 与页面内声明的 ID 必须一致。
+func TestZipLoadRejectsPageIDMismatch(t *testing.T) {
+	docPath := filepath.Join(t.TempDir(), "mismatch.wishframe")
+	page := `{"id":"p_other","name":"a","viewport":{"w":100,"h":100},"root":{"id":"n_1","name":"root","kind":"container","rect":{"w":100,"h":100}}}`
+	writeRawArchive(t, docPath, map[string][]byte{
+		ZipManifestName:         []byte(`{"schema_version":"0.1","revision":1,"format":"wishframe-zip","page_order":["p_declared"]}`),
+		"pages/p_declared.json": []byte(page),
+	})
+	_, err := NewZipStore().Load(docPath)
+	if err == nil || !strings.Contains(err.Error(), "page id") {
+		t.Fatalf("err = %v, want a page-id mismatch error", err)
+	}
+}
+
+// TestZipLoadRejectsControlCharPageID 控制字符页面 ID 写不进归档，也读不回来。
+func TestZipLoadRejectsControlCharPageID(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ctl.wishframe")
+	writeRawArchive(t, path, map[string][]byte{
+		ZipManifestName: []byte(`{"schema_version":"0.1","revision":1,"format":"wishframe-zip","page_order":["p_a\u0000b"]}`),
+	})
+	if _, err := NewZipStore().Load(path); err == nil {
+		t.Fatal("a NUL page id was accepted")
+	}
+	// 文档层同样拒绝：写盘前就在 Validate 里挡住。
+	doc := document.NewDocument("t")
+	doc.Pages = []document.Page{{
+		ID: "p_a\u0000b", Name: "a", Viewport: document.Viewport{W: 100, H: 100},
+		Root: &document.Node{ID: "n_1", Name: "root", Kind: document.KindContainer,
+			Rect: document.Rect{W: 100, H: 100}},
+	}}
+	if err := NewZipStore().Save(filepath.Join(t.TempDir(), "x.wishframe"), doc); err == nil {
+		t.Fatal("Save accepted a NUL page id")
+	}
+}

@@ -20,6 +20,9 @@ var (
 	ErrTransport = errors.New("bridge: cannot reach the live GUI")
 	// ErrUnauthorized 表示 token 与服务端不一致。
 	ErrUnauthorized = errors.New("bridge: unauthorized")
+	// ErrResponseTooLarge 表示响应体超过了客户端能接受的上限（通常是一次
+	// 倍率过大的 PNG 快照）。
+	ErrResponseTooLarge = errors.New("bridge: response is too large")
 )
 
 // Client 是 JSON-RPC 2.0 客户端：CLI 的 Live 模式与测试共用它。
@@ -81,9 +84,16 @@ func (c *Client) Call(ctx context.Context, method string, params, result any) er
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	payload, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
+	// 读上限 + 1 字节：刚好读到上限时无法区分"正好这么大"和"被截断"，多读
+	// 一个字节才判断得出。超限时给出明确的错误，而不是让 json.Unmarshal 报
+	// 一句莫名其妙的 unexpected end of JSON input。
+	payload, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return fmt.Errorf("%w: read response: %v", ErrTransport, err)
+	}
+	if len(payload) > maxResponseBytes {
+		return fmt.Errorf("%w: response to %s exceeds %d MiB (set a smaller scale for page.snapshot?)",
+			ErrResponseTooLarge, method, maxResponseBytes>>20)
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		return ErrUnauthorized

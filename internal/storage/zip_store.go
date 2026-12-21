@@ -115,6 +115,11 @@ func (s *ZipStore) Load(path string) (*document.Document, error) {
 		if err := checkArchiveName(f.Name); err != nil {
 			return nil, fmt.Errorf("storage: %s: %w", path, err)
 		}
+		// 同名条目在 ZIP 里是合法的，但"后写的覆盖先写的"会让清单、页面与
+		// 批注的解析结果取决于解压器的遍历顺序——一个归档应当只有一种读法。
+		if _, dup := entries[f.Name]; dup {
+			return nil, fmt.Errorf("storage: archive %s has duplicate entry %q", path, f.Name)
+		}
 		// 先把"声明的解压体积"加总：一个几千条目的包在开始解压之前就该被拒，
 		// 而不是等到内存已经吃掉一半。
 		declared += f.UncompressedSize64
@@ -136,6 +141,10 @@ func (s *ZipStore) Load(path string) (*document.Document, error) {
 	var manifest ZipManifest
 	if err := json.Unmarshal(manifestData, &manifest); err != nil {
 		return nil, decodeError(ZipManifestName+" of "+path, err, manifestData)
+	}
+	if manifest.Format != ZipFormat {
+		return nil, fmt.Errorf("storage: archive %s: manifest format = %q, want %q",
+			path, manifest.Format, ZipFormat)
 	}
 
 	// 运行时的累计读数：zip 头里的 UncompressedSize64 是可以撒谎的，真正
@@ -165,6 +174,12 @@ func (s *ZipStore) Load(path string) (*document.Document, error) {
 		var page document.Page
 		if err := json.Unmarshal(data, &page); err != nil {
 			return nil, decodeError(name+" of "+path, err, data)
+		}
+		// 文件名、page_order 与页面内声明的 ID 三处必须说的是同一页：
+		// 写回时条目名取自 page.ID，读的时候对不上就是归档坏了或者被改过。
+		if page.ID != pageID {
+			return nil, fmt.Errorf("storage: archive %s: entry %s holds page id %q, want %q",
+				path, name, page.ID, pageID)
 		}
 		doc.Pages = append(doc.Pages, page)
 	}
@@ -351,13 +366,11 @@ func checkArchiveName(name string) error {
 	return nil
 }
 
-// checkPageID 确保页面 ID 能安全地当作文件名片段。
+// checkPageID 确保页面 ID 能安全地当作文件名片段。规则只有一处定义：
+// document.ValidatePageID，存储层与文档校验共用它。
 func checkPageID(id string) error {
-	if id == "" {
-		return errors.New("storage: page id is empty")
-	}
-	if strings.ContainsAny(id, `/\:*?"<>|`) || strings.HasPrefix(id, ".") {
-		return fmt.Errorf("storage: page id %q is not safe to use as a file name", id)
+	if err := document.ValidatePageID(id); err != nil {
+		return fmt.Errorf("storage: %w", err)
 	}
 	return nil
 }

@@ -75,8 +75,8 @@ const usage = `wf — 愿型（Wishframe）命令行工具
   new <path> [--title|--page|--viewport|--layout]
                                        离线创建一份干净原型
   mcp                                  以 stdio MCP 服务器运行（供 Claude Desktop 等客户端接入）
-  pack <src.json> <dst.wfp>            把单文件 JSON 打成 ZIP 归档（.wfp / .wishframe）
-  unpack <src.wishframe> <dst.json>    把 ZIP 归档拆回单文件 JSON
+  pack [--force] <src.json> <dst.wfp>  把单文件 JSON 打成 ZIP 归档（.wfp / .wishframe）
+  unpack [--force] <src.wishframe> <dst.json>  把 ZIP 归档拆回单文件 JSON
 
 推荐闭环（盲测智能体照此走即可自检）:
   wf new scratch/app.wfp --page p_main    创建干净原型
@@ -1018,6 +1018,8 @@ type packResult struct {
 // runPack 在单文件 JSON 与 ZIP 归档之间无损互转。
 func (a *app) runPack() error {
 	fs := a.flagSet(a.opts.cmd)
+	force := fs.Bool("force", false, "覆盖已存在的目标文件")
+	fs.BoolVar(force, "f", false, "覆盖已存在的目标文件（同 --force）")
 	if err := parseFlags(fs, a.opts.rest); err != nil {
 		return usagef("%s: %v", a.opts.cmd, err)
 	}
@@ -1028,6 +1030,13 @@ func (a *app) runPack() error {
 
 	if src == dst {
 		return usagef("源文件与目标文件不能相同")
+	}
+	// 目标已存在时默认拒绝：pack/unpack 是"转换"而不是"覆盖"，写错目标名
+	// 不该悄悄把一份已经做好的文件换掉。要覆盖就显式说 --force。
+	if _, err := os.Stat(dst); err == nil && !*force {
+		return fmt.Errorf("%s: 目标文件已存在：%s（要覆盖请加 --force）", a.opts.cmd, dst)
+	} else if err != nil && !os.IsNotExist(err) {
+		return err
 	}
 	if a.opts.cmd == "pack" {
 		if !storage.IsArchivePath(dst) {

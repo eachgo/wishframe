@@ -83,6 +83,9 @@ func (d *Document) Validate() error {
 
 	for i := range d.Pages {
 		page := &d.Pages[i]
+		if err := ValidatePageID(page.ID); err != nil {
+			return fmt.Errorf("document: page #%d: %w", i, err)
+		}
 		switch {
 		case page.ID == "":
 			return fmt.Errorf("document: page #%d has empty id", i)
@@ -134,6 +137,30 @@ func (d *Document) Validate() error {
 		if err := validateAnnotationTarget(a, nodePage, pageIDs); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// ValidatePageID 检查页面 ID 能否安全地当文件名片段、条目名与 JSON 键：
+// 非空、不含路径分隔符与 Windows 保留字符、不以 "." 开头、不含 NUL 与
+// 其它 ASCII 控制字符。
+//
+// 这条规则同时被文档校验（Document.Validate）、新建页面（add_page）与 ZIP
+// 归档读写（page 条目名就是 pages/<id>.json）共用——写进归档的东西必须读得回来。
+func ValidatePageID(id string) error {
+	if id == "" {
+		return errors.New("document: page id is empty")
+	}
+	for i := 0; i < len(id); i++ {
+		if id[i] < 0x20 || id[i] == 0x7f {
+			return fmt.Errorf("document: page id %q contains a control character", id)
+		}
+	}
+	if strings.HasPrefix(id, ".") {
+		return fmt.Errorf("document: page id %q must not start with a dot", id)
+	}
+	if strings.ContainsAny(id, `/\:*?"<>|`) {
+		return fmt.Errorf("document: page id %q contains a path or shell character", id)
 	}
 	return nil
 }

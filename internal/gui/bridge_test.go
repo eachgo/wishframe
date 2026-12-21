@@ -2,7 +2,9 @@ package gui
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -157,20 +159,54 @@ func TestLiveBridgeWritesThroughSave(t *testing.T) {
 	_, cl := startLiveBridge(t, c)
 	ctx := context.Background()
 
+	// GUI 已经打开了一个文件：doc.save 不带 path 写回它，并同步脏标记。
 	path := t.TempDir() + "/from-agent.wishframe.json"
-	saved, err := cl.Save(ctx, path)
+	if err := c.SaveAs(path); err != nil {
+		t.Fatalf("seed file: %v", err)
+	}
+	if _, err := c.AddWidget(document.KindButton); err != nil {
+		t.Fatal(err)
+	}
+	if !c.Dirty() {
+		t.Fatal("an edit should make the controller dirty")
+	}
+	saved, err := cl.Save(ctx, "")
 	if err != nil {
 		t.Fatalf("save: %v", err)
 	}
 	if saved.Path != path {
 		t.Fatalf("path = %q, want %q", saved.Path, path)
 	}
-	// 落盘后 GUI 的当前路径与脏标记同步更新。
 	if c.Path() != path || c.Dirty() {
 		t.Fatalf("controller path = %q dirty = %v", c.Path(), c.Dirty())
 	}
 	if _, err := storage.NewJSONFileStore().Load(path); err != nil {
 		t.Fatalf("saved file does not reload: %v", err)
+	}
+}
+
+// TestLiveBridgeSaveRefusesBlankSessionPath Live 会话还没有文件时，带 path 的
+// doc.save 必须被拒（-32602）：否则一个空白文档就能让 GUI 走 SaveAs 写任意文件。
+func TestLiveBridgeSaveRefusesBlankSessionPath(t *testing.T) {
+	c := NewDefaultController(storage.NewJSONFileStore())
+	_, cl := startLiveBridge(t, c)
+	ctx := context.Background()
+
+	target := filepath.Join(t.TempDir(), "hijack.wishframe.json")
+	_, err := cl.Save(ctx, target)
+	var rpcErr *bridge.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code != bridge.CodeInvalidParams {
+		t.Fatalf("save to another path = %v, want -32602", err)
+	}
+	if _, statErr := os.Stat(target); !os.IsNotExist(statErr) {
+		t.Fatalf("a file was created at %q", target)
+	}
+	if c.Path() != "" {
+		t.Fatalf("controller path changed to %q", c.Path())
+	}
+	// 不带 path 的保存仍然只是"没有文件路径"的普通错误，不是把它写到哪去了。
+	if _, err := cl.Save(ctx, ""); err == nil {
+		t.Fatal("saving a blank session with no path succeeded")
 	}
 }
 

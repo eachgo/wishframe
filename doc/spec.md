@@ -276,13 +276,15 @@ annotations.json      {annotations[]}
 
 - **两种形态无损互转**：`wf pack <src.json> <dst.wishframe>` 与
   `wf unpack <src.wishframe> <dst.json>`，往返后文档逐字段相同。
+  目标文件已存在时默认拒绝（退出码 1，提示加 `--force`）；`--force` / `-f` 才覆盖。
 - **归档条目时间戳固定**：未修改的文档重新保存会得到完全相同的字节，
   因此在 Git 里不会产生"只是重存了一下"的噪音。但 ZIP 是压缩二进制，
   拿不到行级 diff 与三方合并——**需要这些时请存成 `.wishframe.json`**。
 - **写盘一律原子**：同目录临时文件 → `Sync` → `Chmod` → `os.Rename`，失败不留半截文件、
   也不留临时文件；读盘必须先过 `document.Validate()`。
 - **拒绝 zip slip**：条目名出现绝对路径、反斜杠或任何 `..` 段直接报错，归档不能决定文件写到哪。
-- **页面 ID 也是文件名片段**：写盘前校验它不含 `/ \ : * ? " < > |` 且不以 `.` 开头。
+- **页面 ID 也是文件名片段**：`document.ValidatePageID` 是唯一规则——非空、不含 `/ \ : * ? " < > |`、不以 `.` 开头、不含 NUL 与其它 ASCII 控制字符（`< 0x20` 与 `0x7f`）。文档校验（`Document.Validate`）、新建页面（`add_page`）与 ZIP 归档读写（条目名就是 `pages/<id>.json`）共用它。
+- **归档读回时三项对称校验**（写什么就只读回什么）：`manifest.format` 必须是 `wishframe-zip`；同名条目直接拒绝（否则"读到哪一份"取决于解压器）；每个页面条目里的 `page.ID` 必须与 `page_order` 及条目路径一致。
 - 核心引擎仅依赖逻辑 `Document`，不感知物理存储形态；GUI、`wf`、MCP 全部经同一个 `storage.OpenStore`。
 
 ## 5. 人类交互平面（`mygo` GUI 规格）
@@ -394,6 +396,16 @@ annotations.json      {annotations[]}
 
 - **联机模式（Live Bridge）**：`mygo` GUI 启动时在 `127.0.0.1` 上随机监听一个空闲端口（HTTP，路由 `POST /rpc`），并把 `{pid, addr, token, file_path, started_at}` 写进**原型文件所在目录**（未打开文件时是当前工作目录）的 `.wf-bridge.json`（`0600`）。智能体读它就接上了正在编辑的画布。
 - **无头模式（Headless CLI）**：GUI 未启动时，`wf --file <path> --headless <cmd>` 直接对磁盘文件执行同一批方法（`tree` / `inspect` / `patch` / `check` / `snapshot` …），适合纯终端自动化。
+
+两条模式共用同一份 `bridge.Handler`、同一套校验与回滚语义，区别只在于"那份内存文档在哪里"：
+
+| | Live（GUI 进程内） | Headless（每个 `wf` 进程） |
+| :--- | :--- | :--- |
+| 文档与撤销栈 | 进程内**唯一一份**：人机共享同一内存文档、同一撤销栈 | 每次调用从磁盘读入、结束后写回；**进程之间没有共享历史**，`wf undo` 必然报"撤销栈为空" |
+| `doc.diff` | 能拿到保留窗口内的增量 | 无历史可回溯，请用 `git diff` 或重读全量 |
+| 写盘 | 只能写回 GUI 当前文件（见 §6.1.1） | 由调用方用 `--file` 指定，写回它 |
+| 并发 | 多个请求到达同一进程 | 多个 `wf` 进程同时改同一文件是**最后写入者胜出**（Last-Write-Wins）：写盘是整份原子替换，没有跨进程锁。并发改同一文档时，提交后请用 `bridge.ping` 对一下 `revision`，再用 `doc.diff --since` 对账 |
+
 #### 6.1.1 安全与资源边界
 
 **安全**（Live 模式）：
@@ -402,7 +414,7 @@ annotations.json      {annotations[]}
 | :--- | :--- |
 | 监听范围 | 只绑 `127.0.0.1` 的随机空闲端口；每次启动生成新 token，`X-Wishframe-Token` 常量时间比较 |
 | DNS 重绑定 | `/rpc` 要求 `Host` 等于监听地址，并**拒绝任何带 `Origin` 的请求**（403）：浏览器把域名解析到 127.0.0.1 也打不进来 |
-| 写盘路径 | `doc.save` 只能写回 GUI 当前打开的文件；指定别的路径直接拒绝（换路径属于桌面端"另存为"）。无头模式（`--file`）由调用方自己拥有文件，不受此限 |
+| 写盘路径 | Live 模式下 `doc.save` 只能写回 GUI 当前打开的文件——**只要给了 `path` 且它不是当前文件就拒**，包括还没有打开任何文件的空白文档会话（否则一个 `path` 就能让 GUI 走"另存为"覆盖任意文件）。换路径或首次落盘必须走桌面端"另存为"。无头模式（`--file`）由调用方自己拥有文件，不受此限。`samePath` 只做绝对化 + `Clean` + （Windows / macOS）大小写归一化，**不解析符号链接** |
 | 发现文件 | `.wf-bridge.json` 固定 `0600`、不进版本库；退出时只删**token 属于本实例**的那份，两个窗口不会互删 |
 | 链接探测 | `wf` 对发现文件先做一次 TCP 探活，失败即清理残骸 |
 
@@ -411,6 +423,8 @@ annotations.json      {annotations[]}
 | 对象 | 上限 |
 | :--- | :--- |
 | 单次请求体 | 8 MiB |
+| 客户端响应体 | 32 MiB（要容纳 24 MP PNG 的 base64；超限报"response too large"而不是解码失败） |
+| 快照倍率 | `scale` 0.5–3；位图边长 ≤ 8192 px、总像素 ≤ 24 MP |
 | 归档单条目解压 | 64 MiB |
 | 归档整包累计解压 | 128 MiB |
 | 修订快照保留窗口 | 200 条（超出淘汰最旧，`doc.diff` 报"落后于保留窗口"） |
@@ -427,16 +441,16 @@ annotations.json      {annotations[]}
 
 | 方法 | 作用 | 返回要点 |
 | :--- | :--- | :--- |
-| `bridge.ping` | 探活 | `pid`、`revision`、`file_path`、协议版本 |
+| `bridge.ping` | 探活 | `pid`、`revision`、`file_path`、`version`（产品版本号，与 `wf version` 同源） |
 | `doc.summary` | 获取文档全局概览 | `revision`、页面清单（含视口、每页 `states` 明细与 `active_state`）、外部 `design_refs`、未解决批注数 |
-| `page.tree` | 导出页面精简语义树 | 节点 `id`、`name`、`kind`、层级嵌套、`rect`（页面绝对坐标）与 `abs_rect`（求解后）、**自动派生的相对方位标签**（如 `top-left`、`center-left`、`bottom-bar`）、批注计数；`--depth` / `--kind` 过滤（MCP 的 `wishframe_tree` 同样支持，共用 `bridge.TrimTreeDepth` / `FilterTreeKind`） |
+| `page.tree` | 导出页面精简语义树 | 节点 `id`、`name`、`kind`、层级嵌套、`rect`（页面绝对坐标）与 `abs_rect`（求解后）、**自动派生的相对方位标签**（如 `top-left`、`center-left`、`bottom-bar`）、批注计数。`depth` / `kind` 过滤是**客户端本地裁剪**（`bridge.TrimTreeDepth` / `FilterTreeKind`，`wf tree` 与 MCP `wishframe_tree` 共用），服务端 `page.tree` 本身只收 `page` 与 `query` |
 | `page.tree` + `query` | **跨节点文本搜索** | 在 `name` / `label` / `text` / `placeholder` / `items` 里做大小写不敏感的子串匹配，返回 `{query, count, hits[]}`；每条命中带 `page_id` / `node_id` / `path`（从根到该节点的名字链）/ `field`（命中字段）/ `match` / `spatial_hint`。不传 `page` 搜全文档，传了只搜那一页；`items` 的每一项单独算一条命中（`wf tree --query`、MCP `wishframe_tree` 的 `query`） |
 | `node.inspect` | 检查单个部件详情 | 支持按 `name` 或 `id` 查询；返回完整 `rect`、计算后布局盒、父子关系、`props`、全部关联批注，以及节点 `states` 明细与 `active_state`。省略 `page` 时**遍历所有页面**：唯一命中直接返回，多页同名则返回列出候选页面的错误（不猜） |
 | `doc.diff` | 读取增量变更（高频） | 传入 `since_revision`，返回自上次读取以来的移动、缩放、重命名、增删节点与批注更新。快照来自**内存里的保留窗口**（200 条）：`since_revision` 太旧时返回"落后于保留窗口"，调用方回退全量读取；无头模式没有历史可回溯，请用 `git diff` 或重新读取全量 |
 | `page.snapshot` | 按需导出线框快照 | `format` 省略或 `svg`：纯 Go 渲染的自包含 SVG，返回 SVG 文本与宽高元数据；`format:png`：由 GUI 进程用**同一份 Scene IR** 离屏栅格化（`scale` 0.5–3，默认 1），返回 `width_px` / `height_px` / `png_base64`。无头/离线模式要 PNG 得到 `CodeUnavailable`（提示改用 svg）。位图是纯页面内容，不含选中框/悬停框/标尺/网格（M5.3） |
 | `doc.annotations` | 列出批注 | 可按页面 / 分类 / 状态过滤（`wf annotations`） |
 | `doc.check` | 几何与文本体检 | **恒返回按页分组的 `CheckSet`**（`page` 给定时 `pages` 里只有那一页）。8 类诊断：`overlaps` / `out_of_parent` / `out_of_viewport` / `text_overflow` / `caption_collision` / `unknown_icon` / `stale_state_ref` / `broken_link`（`wf check`、`wf patch --check`）；`button` 的 `arrange=icon_only` 不参与文字检查；`placement.position=overlay` 豁免 `overlaps`；单页体检同样带着整份文档的页面 ID 集合，`broken_link` 不会因为只查一页而漏报 |
-| `doc.save` | 落盘 | 省略 `path` 写回当前文件；Live 模式下指定别的路径会被拒（换路径只能由桌面端"另存为"发起） |
+| `doc.save` | 落盘 | 省略 `path` 写回当前文件（`SaveResult.revision` 是写盘前锁定的快照版本）；Live 模式下**任何**不是当前文件的 `path` 都被拒，包括"还没有打开文件"的空白文档会话——首次落盘与换路径只能由桌面端"另存为"发起 |
 | `doc.search` | 跨节点文本搜索 | `{query, count, hits[]}`：在 name / label / text / placeholder / items 里做子串匹配。每条命中带 `page_id` / `node_id` / `path` / `field` / `match` / `spatial_hint`；`query` 为空是参数错误（`wf search`、`wishframe_search`） |
 | `doc.undo` / `doc.redo` | 共享撤销栈 | 与人类 `Ctrl+Z` / `Ctrl+Y` 同一条栈，事件作者记为 `agent`（GUI 会照常高亮）；受暂停门控；栈空返回 `CodeUnavailable`（`wf undo` / `wf redo`、`wishframe_undo` / `wishframe_redo`） |
 | `tx.preview` | 预检事务 | 在文档副本上跑完整校验：不写盘、不推送 GUI、不进历史栈。返回 `{dry_run, valid, error?, event?, revision, check?, layout_notes?}`；`dry_run:true` 就是它的标志。`layout_notes` 点名"placement 覆盖了声明坐标"的节点（anchor / x_pct / y_pct），提醒对齐子节点读 `abs_rect` |
@@ -534,6 +548,10 @@ annotations.json      {annotations[]}
 
   父容器为 `free`（或未声明 layout）时三者一致；`row`/`column`/`grid` 或 `placement` 参与时，
   对齐子节点要读 `abs_rect`，不要拿 `rect` 相加。
+- **事件顺序**：订阅者收到的 `Revision` 严格递增——事件在持总线锁时按 revision
+  顺序入队，出锁后按队列顺序派发（GUI 因此先看到旧状态再看到新状态）。回调在锁外
+  执行，里面可以安全地再读 `Document()` / `DiffSince()`。
+- **属性强类型且严格**（续）：`link_page` 的 `""` 会被记成"显式给出"，所以 `merge` 能清除它。
 - **单页文档的 `page_id` 可以省略**：`tx.apply` / `tx.preview` 在文档恰好一页时，
   给没写 `page_id` 的 op 补上那一页（此时"哪一页"没有歧义）。多页文档仍然必须显式指定，
   命令层的校验不放宽。
@@ -559,7 +577,7 @@ annotations.json      {annotations[]}
 | `wf snapshot [--page] [--format svg\|png] [--scale n] [--out f] [--annotations]` | 视觉快照 | `svg` 默认、省略 `--out` 打 stdout；`png` 需在线 GUI，`--scale` 0.5–3 |
 | `wf schema [--section s]` | 离线自描述 | `overview` / `kinds` / `ops` / `rules` / `examples`；省略为全量 |
 | `wf new <path>` | 离线新建 | `--title`、`--page`、`--viewport WxH`、`--layout`；按后缀写 JSON 或 `.wfp` |
-| `wf pack <src.json> <dst.wfp>` / `wf unpack <src.wfp> <dst.json>` | 存储互转 | 单文件 JSON ↔ ZIP 多页归档，无损 |
+| `wf pack [--force] <src.json> <dst.wfp>` / `wf unpack [--force] <src.wfp> <dst.json>` | 存储互转 | 单文件 JSON ↔ ZIP 多页归档，无损；目标已存在默认拒绝，`--force` / `-f` 覆盖 |
 | `wf mcp` | stdio MCP Server | 与在线 GUI 共用同一份文档；配 `--file … --headless` 可完全离线 |
 
 全局选项：`--file <path>`（无头模式必需）、`--bridge <discovery.json>`、`--headless`。

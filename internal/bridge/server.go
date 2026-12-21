@@ -20,8 +20,12 @@ const (
 	HeaderToken = "X-Wishframe-Token"
 	// PathRPC 是唯一的 RPC 端点。
 	PathRPC = "/rpc"
-	// maxBodyBytes 限制单次请求体积，避免同机进程把 GUI 的堆吃光。
-	maxBodyBytes = 8 << 20
+	// maxRequestBytes 限制单次请求体积，避免同机进程把 GUI 的堆吃光。
+	maxRequestBytes = 8 << 20
+	// maxResponseBytes 是客户端读响应的上限。它比请求上限大得多：一次
+	// `page.snapshot format=png` 的 base64 就有 24 MP × 4 字节 × 4/3 的量级，
+	// 8 MiB 会把合法响应截断。
+	maxResponseBytes = 32 << 20
 	// shutdownGrace 是 Close 等待在飞请求收尾的上限。
 	shutdownGrace = 3 * time.Second
 )
@@ -244,7 +248,7 @@ func (s *Server) serveRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body := http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	body := http.MaxBytesReader(w, r.Body, maxRequestBytes)
 	defer func() { _ = r.Body.Close() }()
 
 	var req Request

@@ -39,14 +39,6 @@ type AgentWriteGate interface {
 	WithAgentWrite(fn func() error) error
 }
 
-// AgentGate 是可选能力：后端可以声明"人类暂时不接受智能体写入"。
-//
-// 只有 GUI 后端实现它（人在界面上点暂停）；CLI 无头模式没人守着，也就不需要。
-type AgentGate interface {
-	// AgentPaused 报告是否拒绝智能体的写事务。
-	AgentPaused() bool
-}
-
 // LiveRasterizer 是可选能力：把一页线框离屏栅格化成 PNG。
 //
 // 只有 GUI 后端实现它——栅格化要 mygo 的绘制与文字后端，那是 GUI 进程里才
@@ -301,17 +293,16 @@ func (h *Handler) apply(raw json.RawMessage) (any, *RPCError) {
 		return nil
 	}
 
+	// 只有一条门控：实现了 AgentWriteGate 的后端（GUI）把"检查暂停 + 提交"
+	// 做成一个原子动作。没有这条能力就直开——没有人守着暂停开关。
 	var err error
 	if gate, ok := h.backend.(AgentWriteGate); ok {
-		// 原子门控：检查暂停与提交在同一把锁里，暂停不会再被"卡在中间"。
 		if gateErr := gate.WithAgentWrite(submit); gateErr != nil {
 			if errors.Is(gateErr, ErrAgentPaused) {
 				return nil, newError(CodeUnavailable, nil, ErrAgentPausedMsg)
 			}
 			err = gateErr
 		}
-	} else if g, ok := h.backend.(AgentGate); ok && g.AgentPaused() {
-		return nil, newError(CodeUnavailable, nil, ErrAgentPausedMsg)
 	} else {
 		err = submit()
 	}
@@ -328,14 +319,18 @@ func (h *Handler) save(raw json.RawMessage) (any, *RPCError) {
 	}
 	path := strings.TrimSpace(p.Path)
 	cur := h.backend.FilePath()
-	// Live 模式下只有 GUI 是"写盘的主人"：请求指定另一个路径等于让智能体
-	// 用人类的进程写任意文件（而且发现文件里的 FilePath 会与磁盘脱节）。
-	// 无头模式（backend.FilePath 由 --file 给定、Save 直接写它）没有 GUI 可
-	// 代劳，因此保留显式路径——那本来就是调用方自己的文件。
-	if path != "" && cur != "" && !samePath(path, cur) && h.liveMode() {
-		return nil, invalidParams("doc.save cannot write another path in Live mode: "+
-			"the GUI owns %q; calling doc.save with no path saves there, "+
-			"and \"save as\" must be started from the desktop app", cur)
+	// Live 模式下只有 GUI 是"写盘的主人"：请求指定路径就等于让智能体用人类的
+	// 进程写任意文件（而且发现文件里的 FilePath 会与磁盘脱节）。判定条件是
+	// **只要给了 path 且它不是当前文件**，包括"当前还没有文件"（空白文档）——
+	// 否则空会话里一个 path 就能让 GUI 走 SaveAs，绕过这条约束。
+	// 无头模式没有 GUI 可代劳：`--file` 已经给定当前文件，省略 path 就写回它。
+	if h.liveMode() && path != "" && (cur == "" || !samePath(path, cur)) {
+		owned := "no file is open yet"
+		if cur != "" {
+			owned = fmt.Sprintf("the GUI owns %q", cur)
+		}
+		return nil, invalidParams("doc.save cannot write another path in Live mode: %s; "+
+			"save first (no path) or use \"save as\" in the desktop app", owned)
 	}
 	if path == "" {
 		path = cur
@@ -343,11 +338,14 @@ func (h *Handler) save(raw json.RawMessage) (any, *RPCError) {
 	if path == "" {
 		return nil, unavailable("no file path: pass \"path\" or save the document in the GUI first")
 	}
+	// 修订号在写盘之前取：这是"将要落盘的那份内容"的版本。写盘之后再读
+	// Bus().Revision() 可能撞上并发提交，返回一个比文件新的数字。
+	rev := h.backend.Bus().Revision()
 	if err := h.backend.Save(path); err != nil {
 		return nil, newError(CodeInternalError, &ErrorData{Method: MethodSave, Reason: err.Error()},
 			"save failed")
 	}
-	return SaveResult{Path: path, Revision: h.backend.Bus().Revision()}, nil
+	return SaveResult{Path: path, Revision: rev}, nil
 }
 
 // annotations 列出文档里的批注，可按页面 / 分类 / 状态过滤。
@@ -401,8 +399,7 @@ func (h *Handler) annotations(raw json.RawMessage) (any, *RPCError) {
 
 // check 做几何与文本体检（纯 Go，与 GUI/CLI 同一套逻辑）。
 //
-// 指定单页时返回单页报告；要求多页（Pages / All / 省略 Page 且文档多页）时
-// 返回按页分组的 CheckSet。
+// 返回形态只有一种：按页分组的 CheckSet——指定单页时 Pages 里只有那一页。
 func (h *Handler) check(raw json.RawMessage) (any, *RPCError) {
 	var p CheckParams
 	if err := decodeParams(raw, &p); err != nil {
@@ -485,8 +482,6 @@ func (h *Handler) historyOp(undo bool) (any, *RPCError) {
 			}
 			err = gateErr
 		}
-	} else if g, ok := h.backend.(AgentGate); ok && g.AgentPaused() {
-		return nil, newError(CodeUnavailable, nil, ErrAgentPausedMsg)
 	} else {
 		err = run()
 	}
@@ -708,6 +703,7 @@ func placementNotes(doc *document.Document, nodeIDs []string) []string {
 		return nil
 	}
 	var notes []string
+	layouts := make(map[string]map[string]document.Rect)
 	for _, id := range nodeIDs {
 		page, node := findNodeWithPage(doc, id)
 		if page == nil || node == nil {
@@ -727,7 +723,14 @@ func placementNotes(doc *document.Document, nodeIDs []string) []string {
 		if reason == "" {
 			continue
 		}
-		abs, ok := document.ComputePageLayout(page)[node.ID]
+		// 同一页只算一次排版：ComputePageLayout 要遍历整棵树，逐个节点调用
+		// 在"批量改了一页上很多节点"时是平方级浪费。
+		rects, cached := layouts[page.ID]
+		if !cached {
+			rects = document.ComputePageLayout(page)
+			layouts[page.ID] = rects
+		}
+		abs, ok := rects[node.ID]
 		if !ok {
 			continue
 		}

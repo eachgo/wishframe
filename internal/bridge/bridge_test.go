@@ -1488,13 +1488,20 @@ func TestCheckResultAcceptsBothShapes(t *testing.T) {
 	}
 }
 
-// gatedBackend 在后端之上加一个"人类暂停接收"开关（C-204）。
+// gatedBackend 在后端之上加一个"人类暂停接收"开关。
+//
+// 它实现的是 AgentWriteGate（原子门控）：检查暂停与提交在同一把锁里。
 type gatedBackend struct {
 	*stubBackend
 	paused bool
 }
 
-func (b *gatedBackend) AgentPaused() bool { return b.paused }
+func (b *gatedBackend) WithAgentWrite(fn func() error) error {
+	if b.paused {
+		return ErrAgentPaused
+	}
+	return fn()
+}
 
 // TestApplyRefusedWhenAgentPaused 暂停期间 tx.apply 被拒绝并说明原因，
 // 其它写（save）与读接口不受影响。

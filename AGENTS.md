@@ -175,6 +175,17 @@ GitHub Release；`workflow_dispatch` 只产 workflow artifacts（正式打 tag �
   新能力一律加在 bridge 方法上，再薄封装到 CLI / MCP。
 - `internal/gui` 负责人类平面：`Controller` 已满足 `bridge.Backend`（经由 `BridgeBackend`），
   外部事务由 `onBusEvent` 自动归一化（脏标记、选区清理、智能体高亮）。
+  订阅者按 revision 严格递增收到事件（`Bus` 在锁内入队、锁外派发），回调里再读
+  总线不会自锁。
+- **会话边界**：Live 模式下 GUI、Bridge、`wf` 说的是同一份内存文档与同一个撤销栈；
+  Headless 每次调用各自读盘、没有跨进程历史（`wf undo` 必报空），并发写盘是
+  Last-Write-Wins（整份原子替换，无跨进程锁）。
+- **写盘归属**：Live 的 `doc.save` 只许写回 GUI 当前文件——空白会话给出 `path` 也拒
+  （-32602）；`samePath` 只做绝对化 + Clean + 大小写归一化，不解析符号链接。
+- **响应体上限**：请求 8 MiB、响应 32 MiB（`maxRequestBytes` / `maxResponseBytes`），
+  客户端超限报 `ErrResponseTooLarge`，不要用 `io.LimitReader` 静默截断。
+- **页面 ID 校验只有一处**：`document.ValidatePageID`，文档校验、`add_page` 与 ZIP
+  归档条目名共用；归档读回时还校验 `manifest.format`、重复条目与 `page.ID` 一致性。
 - 存储按扩展名分派：`storage.OpenStore(path)` 是唯一入口，`.wfp` 与 `.wishframe` 走 ZIP
   （`storage.IsArchivePath` 是唯一判断点），其余走单文件 JSON（`.wishframe.json`）；
   新增格式要同时补 `OpenStore` 分支、往返测试与 `wf pack/unpack`。

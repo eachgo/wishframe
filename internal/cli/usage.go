@@ -77,11 +77,15 @@ add_page / set_viewport / update_document …）。整批要么全部生效要�
 `,
 	"pack": `wf pack — 单文件 JSON 打成 ZIP 归档
 
-用法: wf pack <src.json> <dst.wfp|dst.wishframe>
+用法: wf pack [--force] <src.json> <dst.wfp|dst.wishframe>
+
+  --force, -f  覆盖已存在的目标文件（默认拒绝，提示使用 --force）
 `,
 	"unpack": `wf unpack — ZIP 归档拆回单文件 JSON
 
-用法: wf unpack <src.wfp|src.wishframe> <dst.json>
+用法: wf unpack [--force] <src.wfp|src.wishframe> <dst.json>
+
+  --force, -f  覆盖已存在的目标文件（默认拒绝，提示使用 --force）
 `,
 	"new": `wf new — 离线创建一份干净原型
 
