@@ -34,7 +34,7 @@ internal/
   bridge/        JSON-RPC 2.0 协议、方法分发、本地服务、发现文件、客户端、自描述 schema
   cli/           wf 命令实现：模式路由、Live / Headless 传输、pack/unpack、紧凑 JSON 输出
   kit/           自定义控件与控件集：全局库（.wfkit.json）、提取归零、放置重映射，零 mygo 依赖
-  mcp/           stdio MCP Server：17 个强类型工具、isError 语义
+  mcp/           stdio MCP Server：18 个强类型工具、isError 语义
   gui/           画布几何与吸附、视图状态机、线框渲染、三栏工作区（唯一允许 import mygo 的库）
 doc/             spec.md（唯一事实来源）与 releases/<version>.md（发行说明）
 testdata/        长期保存、参与测试与截图的原型样例
@@ -190,6 +190,9 @@ GitHub Release；`workflow_dispatch` 只产 workflow artifacts（正式打 tag �
   Last-Write-Wins（整份原子替换，无跨进程锁）。
 - **写盘归属**：Live 的 `doc.save` 只许写回 GUI 当前文件——空白会话给出 `path` 也拒
   （-32602）；`samePath` 只做绝对化 + Clean + 大小写归一化，不解析符号链接。
+- **页面流是纯推导**：`document.BuildFlow` 只读 `props.link_page` 与页面顺序，不新增
+  持久化字段。新增"页面之间的关系"时先问一句"能不能从现有字段算出来"——能就别加字段。
+  `doc.flow` / `wf flow` / GUI 流程视图共用这一份推导，不要在别处再遍历一遍跳转。
 - **控件集只经 `internal/kit`**：`.wfkit.json` 的解码/校验/原子写盘与坐标归零都收在
   `internal/kit`，Bridge / CLI / MCP / GUI 都调它，不要在别处再写一份读写逻辑。
   `document.ValidatePageID` 同时是 kit 与 stencil 的 ID 规则（ID 就是文件名片段）；

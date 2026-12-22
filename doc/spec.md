@@ -489,7 +489,7 @@ MCP 是 `wishframe_kit_list` / `wishframe_kit_stamp` / `wishframe_kit_save`（�
 | 撤销 / 重做栈 | 各 200 层 |
 | 文档嵌套深度 | 64 层 |
 | 数值合法性 | `Viewport` / `Rect` / `Layout` / `Placement` 里的 NaN 与 Inf 一律拒绝 |
-- **双入口适配**：底层是 JSON-RPC 2.0，向上薄封装出 **`wf` CLI 命令**（桌面 GUI 的入口是另一个二进制 `wishframe`）与 **MCP Server**（`wf mcp`，stdio 传输，**17** 个工具对应 §6.2/§6.3/§4.1 的方法：ping / summary / tree / search / inspect / diff / patch / save / undo / redo / annotations / check / snapshot / **schema**）。
+- **双入口适配**：底层是 JSON-RPC 2.0，向上薄封装出 **`wf` CLI 命令**（桌面 GUI 的入口是另一个二进制 `wishframe`）与 **MCP Server**（`wf mcp`，stdio 传输，**18** 个工具对应 §6.2/§6.3/§4.1/§6.6 的方法：ping / summary / tree / search / inspect / diff / patch / save / undo / redo / annotations / check / snapshot / **schema**）。
   CLI 与 MCP 共用同一份 `bridge.Handler`，语义只有一份。
 - **协议错误码**：`-32700` 解析失败、`-32600` 请求非法、`-32601` 方法不存在、`-32602` 参数非法、`-32603` 内部错误，以及本工具特有的 `-32001` 未授权、`-32002` 找不到、`-32003` 事务已整批回滚、`-32004` 当前不可用（例如暂停接收、没有文档）。
 
@@ -641,6 +641,7 @@ GUI 面板里的 info 用提示色（不是警告橙），摘要按级别列出�
 | `wf new <path>` | 离线新建 | `--title`、`--page`、`--viewport WxH`、`--layout`；按后缀写 JSON 或 `.wfp` |
 | `wf pack [--force] <src.json> <dst.wfp>` / `wf unpack [--force] <src.wfp> <dst.json>` | 存储互转 | 单文件 JSON ↔ ZIP 多页归档，无损；目标已存在默认拒绝，`--force` / `-f` 覆盖 |
 | `wf kit list\|show\|export\|import\|delete` | 自定义控件集（**离线可用**） | `list` 列控件集与各自控件；`show <kit> [stencil]` 看完整子树；`export <kit> <out.wfkit.json> [--force]`；`import <in.wfkit.json> [--force]`；`delete <kit> [stencil]` |
+| `wf flow [--page <p>] [--mermaid]` | **页面流转图** | 从 `link_page` 纯推导：`pages`（入/出度、是否首屏）、`edges`（带起点节点与触发文案）、`broken`（失效跳转）、`entries` / `orphans`；`--mermaid` 直接打印可粘贴的 `flowchart LR` |
 | `wf kit save --nodes <id…> --name <名>` / `wf kit stamp --stencil <id>` | 存为控件 / 放置控件（需要文档） | `save` 从 `--page` + `--nodes` 提取（`--kit` / `--kit-name` / `--desc` / `--tags`）；`stamp` 放置，`--x/--y` 省略自动找空位，headless 成功后自动落盘 |
 | `wf mcp` | stdio MCP Server | 与在线 GUI 共用同一份文档；配 `--file … --headless` 可完全离线 |
 
@@ -648,16 +649,39 @@ GUI 面板里的 info 用提示色（不是警告橙），摘要按级别列出�
 它们写在子命令前后都认（`wf mcp --file x.wfp` 与 `wf --file x.wfp mcp` 等价）。
 `wf <cmd> --help` 在连接 Bridge、检查 `--file` **之前**就打印用法并退 0，离线也能查。
 
+### 6.6 页面流（`doc.flow` / `wf flow` / GUI 流程视图）
+
+页面流**完全由现有数据推导**，没有新的持久化字段：节点上的 `props.link_page` 是唯一事实
+来源，页面顺序取 `Document.Pages` 的切片顺序（也是 `page_order` 与 `wf tree` 用的那份）。
+
+| 字段 | 含义 |
+| :--- | :--- |
+| `pages[]` | 每页的 `id` / `name` / `widget_count` / `in_degree` / `out_degree` / `is_first` |
+| `edges[]` | `from_page` → `to_page`，带 `from_node` / `from_node_name` / `trigger`（节点文案，没有就是 `click`） |
+| `broken[]` | 指向不存在页面的跳转（与体检 `broken_link` 同一口径） |
+| `entries[]` | 入度为 0 的页面（入口候选） |
+| `orphans[]` | 没人指向、也不是首屏的页面（原型里最容易漏画入口的地方） |
+
+- `format=mermaid` 返回可直接粘贴的 `flowchart LR`：标签里会破坏语法的字符被转义，
+  断链用虚线箭头 + "（不存在）"标签，输出**逐字节确定**（同一文档两次调用相同）。
+- `page` 过滤只保留与该页相关的边与断链，**节点集合不变**：砍掉节点会让"这页没人指向"
+  看不出来。
+- GUI 的「流程」按钮切换到只读视图：按 BFS 深度分列排卡片（入口与"走不到的环"从第 0 列
+  开始，环路靠 visited 截断），断链卡片用危险色边框提示，点卡片切回编辑并选中该页，
+  「复制 Mermaid」把全文放进剪贴板。
+- **预览返回栈**：`Ctrl/⌘+点击` 跳转时把来源页压入 `navBack`（同一页不重复），`Alt+←`
+  或状态栏「← 返回」回到上一页；换文档（新建/打开）时清空。
+
 ### 6.5 MCP 工具与参数要点
 
 `wf mcp` 把同一批原语以 [MCP](https://modelcontextprotocol.io) 工具的形式暴露给 Claude Desktop、
-Cursor 等客户端（stdio 传输，stdout 只有协议帧，日志走 stderr）。17 个工具与 §6.2/§6.3/§4.1 的方法
+Cursor 等客户端（stdio 传输，stdout 只有协议帧，日志走 stderr）。18 个工具与 §6.2/§6.3/§4.1/§6.6 的方法
 一一对应，字段以 `wishframe_schema` 的输出为准：
 
 `wishframe_ping`、`wishframe_summary`、`wishframe_tree`、`wishframe_search`、`wishframe_inspect`、
 `wishframe_diff`、`wishframe_patch`、`wishframe_save`、`wishframe_undo`、`wishframe_redo`、
 `wishframe_annotations`、`wishframe_check`、`wishframe_snapshot`、`wishframe_schema`、
-`wishframe_kit_list`、`wishframe_kit_stamp`、`wishframe_kit_save`（共 17 个）。
+`wishframe_kit_list`、`wishframe_kit_stamp`、`wishframe_kit_save`、`wishframe_flow`（共 18 个）。
 
 几处需要留意的参数：
 
@@ -723,7 +747,8 @@ wf --file app.wfp --headless snapshot --out preview.svg       # 5 出图肉眼�
 | M5.3 轻量跳转与位图 | `props.link_page` + 检查器下拉 + `Ctrl+Click` 跳页；体检第 8 类 `broken_link`；`page.snapshot` 的 `format=png`（GUI 离屏栅格化，`scale` 0.5–3） | `link_test`（document / command / render / gui）全绿；位图有 PNG 头/尺寸/无副作用断言 | ✅ |
 | M5.4 版本收口与发布流 | 版本单一真源（`internal/bridge.defaultVersion` = `mygo.json` = `0.5.0`）、`-ldflags` 注入、`wf version`、`.github/workflows/release.yml`（三平台零 cgo + SHA256SUMS） | `TestVersion*` 全绿；本地实测 `-X main.buildVersion` 与 `MYGO_LDFLAGS` 注入均生效 | ✅ |
 | M5.5 自定义控件与控件集 | `.wfkit.json` 全局库（`WISHFRAME_KIT_DIR`）、`kit.list/get/save/stamp/delete`、`wf kit` 子命令组、3 个 MCP 工具（17 个）、GUI 控件集面板与「存为控件」 | `internal/kit` 提取/放置/存储单测全绿；放置整组可一次撤销 | ✅ |
-| M5.6 更强的跳转表达 | 页面跳转连线（Flow，Axure 式箭头）、安装器与自动更新 | 待定 | — |
+| M5.6 页面流与预览返回栈 | `doc.flow`（JSON / Mermaid）、`wf flow`、`wishframe_flow`、GUI 流程视图（分层卡片 + 断链告警）与 `Alt+←` 返回栈 | `internal/document/flow_test.go` 覆盖空文档/环路/断链/重复目标/Mermaid 稳定性 | ✅ |
+| M5.7 更强的跳转表达 | 页面跳转连线（Flow，Axure 式箭头）、安装器与自动更新 | 待定 | — |
 
 ### 8.1 验证矩阵
 

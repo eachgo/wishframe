@@ -142,6 +142,8 @@ func (a *App) followLink(n *document.Node) {
 		a.notify("「%s」指向的页面 %q 不存在，可在检查器里改或清空", n.Name, link)
 		return
 	}
+	// 记下来源页，Alt+← 才能回来（同页不重复压栈）。
+	a.pushNavBack(a.ctl.PageID())
 	if err := a.ctl.SetPage(target.ID); err != nil {
 		a.notifyErr("跳转失败：%s", humanError(err))
 		return
@@ -512,6 +514,9 @@ func (a *App) openFile(path string) error {
 	if err := a.ctl.Open(path); err != nil {
 		return err
 	}
+	// 换文档就是换上下文：返回栈、Flow 视图都回到初始状态。
+	a.clearNavBack()
+	a.flowMode.Set(false)
 	a.fitNow()
 	a.rememberRecent(path)
 	return nil

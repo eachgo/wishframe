@@ -72,6 +72,9 @@ type Schema struct {
 	// SearchRule 说明 page.tree / wishframe_tree 的 query 搜索语义。
 	SearchRule string `json:"search_rule,omitempty"`
 
+	// Flow 说明页面流转图（M5.5 Wave 2）：从 link_page 纯推导。
+	FlowRule string `json:"flow_rule,omitempty"`
+
 	// Kits 描述自定义控件集（M5.5）：全局库的位置、文件格式与 kit.* 方法。
 	Kits *schemaKits `json:"kits,omitempty"`
 }
@@ -215,8 +218,14 @@ func BuildSchema() Schema {
 		OverlayExample: `{"type":"update_props","page_id":"p_main","node_id":"n_dock",` +
 			`"placement":{"position":"overlay","anchor":"bottom-center",` +
 			`"w_mode":"percent","w_pct":60,"offset_y":-16}}`,
-		Ops:         command.OpShapes(),
-		Kits:        schemaKitsSpec(),
+		Ops:  command.OpShapes(),
+		Kits: schemaKitsSpec(),
+		FlowRule: "doc.flow（wf flow / wishframe_flow）从每个节点的 props.link_page 推导页面流转图，" +
+			"不写任何持久化字段：pages 带 in_degree/out_degree 与 is_first，" +
+			"edges 带 from_page/from_node/to_page/trigger（trigger 取节点文案，没有就是 click），" +
+			"broken 列出指向不存在页面的跳转（与体检 broken_link 同一口径），" +
+			"entries 是入度为 0 的页，orphans 是没人指向且非首屏的页。" +
+			"传 page 只保留与该页相关的边（节点集合不变），format=mermaid 返回可粘贴的 flowchart 文本。",
 		RenderRules: renderRules(),
 		CheckRules:  checkRules(),
 		SearchRule: "推荐用 doc.search（wf search / wishframe_search）做文本搜索；" +
@@ -270,6 +279,7 @@ func BuildSchemaSection(section string) (Schema, error) {
 		out.Placements = full.Placements
 		out.Icons = full.Icons
 		out.Kits = full.Kits
+		out.FlowRule = full.FlowRule
 	case SchemaSectionKinds:
 		out.Kinds = full.Kinds
 	case SchemaSectionOps:

@@ -71,7 +71,7 @@ func TestGuardSpacingGrid(t *testing.T) {
 	bad := regexp.MustCompile(`s\.(Padding|Gap)\(\s*(1|2|3|5|6|7|9|10|11|13|14)\b`)
 	for _, name := range []string{
 		"app.go", "inspector.go", "outline.go", "canvas_view.go",
-		"pagebar.go", "checkpanel.go",
+		"pagebar.go", "checkpanel.go", "kitpanel.go", "flow_view.go",
 	} {
 		src, err := os.ReadFile(filepath.Clean(name))
 		if err != nil {
@@ -197,6 +197,8 @@ func TestGuardDialogsAreNamed(t *testing.T) {
 		{"recent", func() { a.showRecents() }, "最近打开"},
 		{"confirm", func() { a.guardUnsaved(confirmNew, func() {}) }, "有未保存的改动"},
 		{"pin", func() { a.openPinDialog(a.ctl.SelectedNodeID()) }, "钉一条批注"},
+		{"kit-save", func() { a.openKitSave() }, "存为自定义控件"},
+		{"kit-path", func() { a.openKitPathDialog(kitPathModeImport) }, "导入控件集"},
 	}
 	for _, d := range open {
 		d.open()

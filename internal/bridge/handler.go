@@ -161,6 +161,8 @@ func (h *Handler) dispatch(req Request) (any, *RPCError) {
 		return h.kitStamp(req.Params)
 	case MethodKitDelete:
 		return h.kitDelete(req.Params)
+	case MethodFlow:
+		return h.flow(req.Params)
 	default:
 		return nil, newError(CodeMethodNotFound, &ErrorData{Method: req.Method},
 			"unknown method %q", req.Method)
@@ -680,6 +682,37 @@ func (h *Handler) snapshotPNG(pageID string, scale float64) (any, *RPCError) {
 		Scale:     scale,
 		PNGBase64: base64.StdEncoding.EncodeToString(png),
 	}, nil
+}
+
+// ── 页面流（M5.5 Wave 2） ───────────────────────────────────────────────────
+
+// flow 返回页面流转图：从 link_page 纯推导，不读也不写任何持久化字段。
+func (h *Handler) flow(raw json.RawMessage) (any, *RPCError) {
+	var p FlowParams
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	format := strings.ToLower(strings.TrimSpace(p.Format))
+	switch format {
+	case "", "json", "mermaid":
+	default:
+		return nil, invalidParams(`format must be "json" or "mermaid"`)
+	}
+	doc := h.backend.Bus().Document()
+	graph := document.BuildFlow(doc)
+	pageID := ""
+	if strings.TrimSpace(p.Page) != "" {
+		page, rerr := resolvePage(doc, p.Page)
+		if rerr != nil {
+			return nil, rerr
+		}
+		pageID = page.ID
+		graph = graph.FilterFlow(pageID)
+	}
+	if format == "mermaid" {
+		return FlowResult{Format: "mermaid", Page: pageID, Text: graph.Mermaid()}, nil
+	}
+	return FlowResult{Format: "json", Page: pageID, Graph: &graph}, nil
 }
 
 // ── 自定义控件集（M5.5） ────────────────────────────────────────────────────

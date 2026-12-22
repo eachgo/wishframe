@@ -37,6 +37,8 @@ var (
 	iconRecent = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><circle cx="8" cy="8" r="5.75"/><path d="M8 4.75 L8 8 L10.75 9.5"/></g></svg>`)
 	// 内联报错（与本套同风格：16×16、圆头）：圆圈感叹号，报错除颜色外还有形状线索。
 	// 体检（与本套同风格）：方框里一个对勾，检查通过的意思。
+	// 流程（iconmcp: git-branch-ish 节点连线）：三个圆点 + 两条折线，示意页面跳转。
+	iconFlow  = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><rect x="2.25" y="2.75" width="4.5" height="3.5" rx="1"/><rect x="9.25" y="9.75" width="4.5" height="3.5" rx="1"/><path d="M6.75 4.5 L11.5 4.5 C11.914 4.5 12.25 4.836 12.25 5.25 L12.25 9.75"/></g></svg>`)
 	iconCheck = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2"/><path d="M5.1 8.2 7.1 10.1 10.9 5.9"/></g></svg>`)
 	// 定位变更（与本套同风格）：十字准星。
 	iconLocate = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><circle cx="8" cy="8" r="3.1"/><path d="M8 1.75V3.6M8 12.4v1.85M1.75 8H3.6M12.4 8h1.85"/></g></svg>`)

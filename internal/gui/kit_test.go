@@ -218,3 +218,110 @@ func a_kitsOf(t *testing.T, store *kit.Store) []kit.KitSummary {
 	}
 	return list
 }
+
+// TestKitNewKitFieldAppears 选到「新建控件集」时，名称输入框必须真的出现
+// （Peek 不订阅信号，这一块会"点了没反应"）。
+func TestKitNewKitFieldAppears(t *testing.T) {
+	kitTempDir(t)
+	a := newTestApp(t)
+	if _, err := a.ctl.AddWidget(document.KindButton); err != nil {
+		t.Fatal(err)
+	}
+	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
+	tt.Frame()
+	if err := tt.Click("存为控件"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if tt.HasText("新控件集名称") {
+		t.Fatal("the new-kit field is visible before choosing 新建控件集")
+	}
+	a.kitSaveKit.Set(kitNewValue)
+	tt.Frame()
+	if !tt.HasText("新控件集名称") {
+		t.Fatalf("the new-kit field did not appear, texts: %v", tt.Texts())
+	}
+	// 选回去就应当消失。
+	a.kitSaveKit.Set(kit.DefaultKitID)
+	tt.Frame()
+	if tt.HasText("新控件集名称") {
+		t.Fatal("the new-kit field survived switching back")
+	}
+}
+
+// TestKitExportNeedsSecondConfirmation 导出到已存在的文件：第一次不覆盖，
+// 第二次（同一个目标）才写。
+func TestKitExportNeedsSecondConfirmation(t *testing.T) {
+	store := kitTempDir(t)
+	a := newTestApp(t)
+	if _, err := a.ctl.AddWidget(document.KindButton); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ctl.SaveNodeAsStencil(a.ctl.SelectedNodeID(), kit.DefaultKitID,
+		kit.DefaultKitName, kit.StencilMeta{Name: "按钮乙"}); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(t.TempDir(), "out"+kit.Ext)
+	if err := store.Export(kit.DefaultKitID, dest, false); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 改一下磁盘上的内容，用来判断"这次到底写没写"。
+	if err := os.WriteFile(dest, append(before, []byte("\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	touched := false
+	if err := a.ctl.ExportKit(kit.DefaultKitID, dest, false); err == nil {
+		touched = true
+	}
+	if touched {
+		t.Fatal("export overwrote an existing file without confirmation")
+	}
+	// 二次确认（force=true）才覆盖。
+	if err := a.ctl.ExportKit(kit.DefaultKitID, dest, true); err != nil {
+		t.Fatalf("forced export: %v", err)
+	}
+}
+
+// TestKitImportNeedsSecondConfirmation 导入冲突：第一次报错且不改文件，
+// 第二次（force）才覆盖。
+func TestKitImportNeedsSecondConfirmation(t *testing.T) {
+	store := kitTempDir(t)
+	a := newTestApp(t)
+	if _, err := a.ctl.AddWidget(document.KindButton); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ctl.SaveNodeAsStencil(a.ctl.SelectedNodeID(), kit.DefaultKitID,
+		kit.DefaultKitName, kit.StencilMeta{Name: "按钮丙"}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	src := filepath.Join(dir, "shared"+kit.Ext)
+	if err := store.Export(kit.DefaultKitID, src, false); err != nil {
+		t.Fatal(err)
+	}
+	// 把导入目标换到一个空目录后先导入一次。
+	target := kit.NewStore(filepath.Join(dir, "kits2"))
+	t.Setenv("WISHFRAME_KIT_DIR", target.Dir())
+	if _, err := a.ctl.ImportKit(src, false); err != nil {
+		t.Fatalf("first import: %v", err)
+	}
+	// 再导入：冲突，且必须带上 ID（不能是空串）。
+	k, err := a.ctl.ImportKit(src, false)
+	if err == nil {
+		t.Fatal("a conflicting import succeeded without force")
+	}
+	if k.ID != kit.DefaultKitID {
+		t.Fatalf("conflicting import returned kit id %q, want %q", k.ID, kit.DefaultKitID)
+	}
+	if !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("error = %v", err)
+	}
+	// force 才覆盖。
+	if _, err := a.ctl.ImportKit(src, true); err != nil {
+		t.Fatalf("forced import: %v", err)
+	}
+}

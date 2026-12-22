@@ -33,6 +33,7 @@ func TestToolInputSchemasMatchArguments(t *testing.T) {
 		ToolKitList:     {"kit_id"},
 		ToolKitStamp:    {"kit_id", "page", "parent_id", "stencil_id", "x", "y"},
 		ToolKitSave:     {"description", "kit_id", "kit_name", "name", "node_ids", "nodes", "page", "stencil_id", "tags"},
+		ToolFlow:        {"format", "page"},
 	}
 
 	srv := New(Config{})

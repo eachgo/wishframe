@@ -111,7 +111,7 @@ func (a *App) refreshKitStencils() {
 func (a *App) kitPanel() {
 	ui.Text("点一行就把控件放到画布上（整组可一次 Ctrl+Z 撤回）").Style(paneMutedSty)
 	ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Gap(gapTight), s.Width(s.Fill))).Children(func() {
-		ui.Select(a.kitFilter, a.kitFilterValues()).
+		ui.SelectNamed(a.kitFilter, a.kitFilterValues(), a.kitFilterLabel).
 			Label("控件集筛选").
 			Style(s.Of(s.Grow(1), s.MinWidth(0), s.Height(28))).
 			OnChange(a.refreshKitStencils)
@@ -322,12 +322,14 @@ func (a *App) kitSaveDialog() {
 		})
 		ui.Column().Style(fieldSty).Children(func() {
 			ui.Text("所属控件集").Style(descHint)
-			ui.Select(a.kitSaveKit, a.kitSaveKitValues()).
+			ui.SelectNamed(a.kitSaveKit, a.kitSaveKitValues(), a.kitSaveKitLabel).
 				Label("所属控件集").
 				OnChange(a.onKitSelectChanged).
 				Style(s.Of(s.Width(s.Fill)))
 		})
-		ui.Show(func() bool { return a.kitSaveKit.Peek() == kitNewValue }, func() {
+		// Get() 而不是 Peek()：Peek 不订阅信号，选到「新建控件集」时这一块
+		// 不会重建（输入框看着"点了没反应"）。
+		ui.Show(func() bool { return a.kitSaveKit.Get() == kitNewValue }, func() {
 			a.fieldKeyHint("新控件集名称", kitErrKit, "", func() ui.Element {
 				return ui.TextInput(a.kitSaveKitName).
 					Placeholder("团队组件库").
@@ -443,15 +445,19 @@ func (a *App) importKit() {
 	if err != nil || path == "" {
 		return
 	}
-	if _, err := a.ctl.ImportKit(path, false); err != nil {
+	// 二次确认：同一个目标再点一次才覆盖（marker 见 kitConfirm）。
+	marker := "import:" + path
+	force := a.kitConfirm.Peek() == marker
+	if _, err := a.ctl.ImportKit(path, force); err != nil {
 		if isKitExists(err) {
-			a.kitConfirm.Set("import:" + path)
+			a.kitConfirm.Set(marker)
 			a.setKitErr("控件集 %s 已存在：再点一次「导入」确认覆盖", filepath.Base(path))
 			return
 		}
 		a.setKitErr("导入失败：%s", humanError(err))
 		return
 	}
+	a.kitConfirm.Set("")
 	a.clearKitErr()
 	a.reloadKits()
 	a.notifyOK("已导入控件集 %s", filepath.Base(path))
@@ -472,15 +478,18 @@ func (a *App) exportKit() {
 	if err != nil || dest == "" {
 		return
 	}
-	if err := a.ctl.ExportKit(kitID, dest, false); err != nil {
+	marker := "export:" + dest
+	force := a.kitConfirm.Peek() == marker
+	if err := a.ctl.ExportKit(kitID, dest, force); err != nil {
 		if isTargetExists(err) {
-			a.kitConfirm.Set("export:" + dest)
+			a.kitConfirm.Set(marker)
 			a.setKitErr("目标已存在：再点一次「导出」确认覆盖 %s", filepath.Base(dest))
 			return
 		}
 		a.setKitErr("导出失败：%s", humanError(err))
 		return
 	}
+	a.kitConfirm.Set("")
 	a.clearKitErr()
 	a.notifyOK("已导出到 %s", dest)
 }
@@ -579,23 +588,20 @@ func (a *App) commitKitPath() {
 		return
 	}
 	if a.kitPathMode.Peek() == kitPathModeImport {
-		force := false
+		// 与原生弹窗那条路一致：第一次只报冲突，用户再点一次「确定」才覆盖。
+		marker := "import:" + path
+		force := a.kitConfirm.Peek() == marker
 		if _, err := a.ctl.ImportKit(path, force); err != nil {
 			if isKitExists(err) {
-				a.kitErr.Set("控件集已存在：再点一次「导入」并确认覆盖（或在 CLI 里 `wf kit import --force`）")
-				if _, err := a.ctl.ImportKit(path, true); err != nil {
-					a.kitPathErr.Set(humanError(err))
-					return
-				}
-				a.kitPathOpen.Set(false)
-				a.reloadKits()
-				a.notifyOK("已覆盖导入 %s", filepath.Base(path))
-				a.kitErr.Set("")
+				a.kitConfirm.Set(marker)
+				a.kitPathErr.Set("控件集已存在：再点一次「确定」确认覆盖")
 				return
 			}
 			a.kitPathErr.Set(humanError(err))
 			return
 		}
+		a.kitConfirm.Set("")
+		a.kitPathErr.Set("")
 		a.kitPathOpen.Set(false)
 		a.reloadKits()
 		a.notifyOK("已导入控件集 %s", filepath.Base(path))
@@ -609,10 +615,18 @@ func (a *App) commitKitPath() {
 			kitID = kit.DefaultKitID
 		}
 	}
-	if err := a.ctl.ExportKit(kitID, path, true); err != nil {
+	marker := "export:" + path
+	force := a.kitConfirm.Peek() == marker
+	if err := a.ctl.ExportKit(kitID, path, force); err != nil {
+		if isTargetExists(err) {
+			a.kitConfirm.Set(marker)
+			a.kitPathErr.Set("目标已存在：再点一次「确定」确认覆盖")
+			return
+		}
 		a.kitPathErr.Set(humanError(err))
 		return
 	}
+	a.kitConfirm.Set("")
 	a.kitPathOpen.Set(false)
 	a.notifyOK("已导出到 %s", path)
 }

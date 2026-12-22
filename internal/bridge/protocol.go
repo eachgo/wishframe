@@ -50,6 +50,9 @@ const (
 	MethodKitSave   = "kit.save"
 	MethodKitStamp  = "kit.stamp"
 	MethodKitDelete = "kit.delete"
+
+	// MethodFlow 返回页面流转图（M5.5 Wave 2）：纯推导，不改文档。
+	MethodFlow = "doc.flow"
 )
 
 // AllMethods 按文档顺序列出全部方法，供网关自检、CLI 帮助与测试遍历。
@@ -58,6 +61,7 @@ var AllMethods = []string{
 	MethodAnnotations, MethodCheck, MethodSnapshot, MethodPreview,
 	MethodSearch, MethodUndo, MethodRedo,
 	MethodKitList, MethodKitGet, MethodKitSave, MethodKitStamp, MethodKitDelete,
+	MethodFlow,
 }
 
 // JSON-RPC 2.0 标准错误码。
@@ -358,6 +362,22 @@ type SnapshotResult struct {
 	Scale float64 `json:"scale,omitempty"`
 	// PNGBase64 是 base64 编码的 PNG 字节（png 模式）。
 	PNGBase64 string `json:"png_base64,omitempty"`
+}
+
+// FlowParams 是 doc.flow 的参数。
+type FlowParams struct {
+	// Page 非空时只保留与该页相关的入边 / 出边与断链（节点集合不变）。
+	Page string `json:"page,omitempty"`
+	// Format 是 "json"（默认）或 "mermaid"。
+	Format string `json:"format,omitempty"`
+}
+
+// FlowResult 是 doc.flow 的返回：JSON 形态给结构化数据，mermaid 形态给文本。
+type FlowResult struct {
+	Format string              `json:"format"`
+	Page   string              `json:"page,omitempty"`
+	Graph  *document.FlowGraph `json:"graph,omitempty"`
+	Text   string              `json:"text,omitempty"`
 }
 
 // KitListResult 是 kit.list 的返回：控件集摘要列表。

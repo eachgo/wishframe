@@ -247,7 +247,9 @@ func (s *Store) Import(srcPath string, force bool) (Kit, error) {
 	}
 	if !force {
 		if _, err := s.Get(k.ID); err == nil {
-			return Kit{}, ErrKitExists
+			// 带上读出来的 kit：调用方（CLI / GUI）才能说"已存在的是哪一个"，
+			// 而不是打印一对空引号。
+			return k, ErrKitExists
 		} else if !errors.Is(err, ErrKitNotFound) {
 			return Kit{}, err
 		}

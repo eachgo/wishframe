@@ -2,6 +2,7 @@ package kit
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -425,5 +426,30 @@ func TestSlugify(t *testing.T) {
 		if got := Slugify(in); got != want {
 			t.Fatalf("Slugify(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// TestImportConflictKeepsKitID 冲突时返回的 Kit 必须带着 ID：CLI 与 GUI 都靠
+// 它说"已存在的是哪一个"，返回零值会让错误信息打印一对空引号。
+func TestImportConflictKeepsKitID(t *testing.T) {
+	src := tempStore(t)
+	st := sampleStencil(t)
+	if _, err := src.UpsertStencil("team", "团队控件", st); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "team"+Ext)
+	if err := src.Export("team", file, false); err != nil {
+		t.Fatal(err)
+	}
+	dst := tempStore(t)
+	if _, err := dst.Import(file, false); err != nil {
+		t.Fatal(err)
+	}
+	k, err := dst.Import(file, false)
+	if !errors.Is(err, ErrKitExists) {
+		t.Fatalf("second import = %v, want ErrKitExists", err)
+	}
+	if k.ID != "team" || k.Name != "团队控件" {
+		t.Fatalf("conflicting import returned %+v, want the existing kit's identity", k.Summary())
 	}
 }

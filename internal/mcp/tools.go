@@ -42,6 +42,7 @@ const (
 	ToolKitList     = "wishframe_kit_list"
 	ToolKitStamp    = "wishframe_kit_stamp"
 	ToolKitSave     = "wishframe_kit_save"
+	ToolFlow        = "wishframe_flow"
 )
 
 // ToolNames 按定义顺序列出全部工具名。
@@ -52,6 +53,8 @@ var ToolNames = []string{
 	ToolSearch, ToolUndo, ToolRedo,
 	// M5.5 自定义控件集。
 	ToolKitList, ToolKitStamp, ToolKitSave,
+	// M5.5 Wave 2：页面流转图。
+	ToolFlow,
 }
 
 // 空对象的 JSON Schema（ping / summary 不需要参数）。
@@ -412,6 +415,22 @@ func (s *Server) defineTools() []Tool {
 				"additionalProperties": false
 			}`),
 			Call: s.toolKitSave,
+		},
+		{
+			Name: ToolFlow,
+			Description: "Derive the page-flow graph from link_page: pages with in/out degree, " +
+				"edges with their trigger text, broken links, entry pages and orphans. Reads no " +
+				"extra state (everything comes from props.link_page), so it is cheap and always " +
+				"current. format=\"mermaid\" returns a pasteable flowchart LR instead of JSON.",
+			InputSchema: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"page": {"type": "string", "description": "Only edges touching this page. The node list stays complete."},
+					"format": {"type": "string", "enum": ["json", "mermaid"], "description": "json (default) or a Mermaid flowchart text."}
+				},
+				"additionalProperties": false
+			}`),
+			Call: s.toolFlow,
 		},
 	}
 }
@@ -875,6 +894,24 @@ func (s *Server) toolKitSave(ctx context.Context, raw json.RawMessage) (any, err
 		NodeIDs: args.NodeIDs, Nodes: args.Nodes,
 		StencilID: args.StencilID, Name: args.Name,
 		Description: args.Description, Tags: args.Tags,
+	}, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// toolFlow 返回页面流转图（M5.5 Wave 2）。
+func (s *Server) toolFlow(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		Page   string `json:"page"`
+		Format string `json:"format"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	var out bridge.FlowResult
+	if err := s.caller.Call(ctx, bridge.MethodFlow, bridge.FlowParams{
+		Page: args.Page, Format: args.Format,
 	}, &out); err != nil {
 		return nil, err
 	}

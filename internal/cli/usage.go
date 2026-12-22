@@ -6,6 +6,26 @@ import "fmt"
 // 就打印它并退出 0——离线也该能查用法。
 
 var commandUsage = map[string]string{
+	"flow": `wf flow — 页面流转图（Flow）
+
+用法: wf flow [--page <id|name>] [--mermaid]
+
+从每个节点的 props.link_page 纯推导，不写任何持久化字段：
+
+  pages   每页的 widget_count / in_degree / out_degree / is_first
+  edges   每条 from_page → to_page，带 from_node 与 trigger（节点文案，没有就是 click）
+  broken  指向不存在页面的跳转（与体检 broken_link 同一口径）
+  entries 入度为 0 的页面（入口候选）
+  orphans 没人指向、也不是首屏的页面（原型里最容易漏画入口的地方）
+
+  --page     只保留与该页相关的边与断链；节点集合不变（"这页没人指向"要能看出来）
+  --mermaid  直接打印可粘贴的 flowchart LR 文本，而不是 JSON
+
+推荐闭环：
+  wf flow                       # 看整体结构（JSON）
+  wf flow --mermaid > flow.md   # 粘进文档或 PR
+  wf flow --page 回滚确认       # 只看这一页进出的关系
+`,
 	"kit": `wf kit — 自定义控件集（PS 画笔模式：全局库 + .wfkit.json 分享）
 
 用法:
@@ -221,7 +241,7 @@ PNG 输出是纯页面内容：页面背景 + 控件 + 文字，不含选中框�
 
 用法: wf mcp
 
-把同一批原语包装成 17 个 MCP 工具，供 Claude Desktop 等客户端接入；
+把同一批原语包装成 18 个 MCP 工具，供 Claude Desktop 等客户端接入；
 stdout 只写协议帧，日志一律走 stderr。
 
   wishframe_ping         进程、修订号与当前文件
@@ -241,6 +261,7 @@ stdout 只写协议帧，日志一律走 stderr。
   wishframe_kit_list     自定义控件集与其中的控件
   wishframe_kit_stamp    把一个自定义控件放到画布上（整组一笔事务）
   wishframe_kit_save     把一组节点存成自定义控件
+  wishframe_flow         页面流转图（json 或 mermaid）
 
 wishframe_patch 的 dry_run 只在文档副本上试跑（不落盘、不自动保存），
 check 会把受影响页面的体检结果一并返回，page_id 作为未写 page_id 的 op 的默认值。

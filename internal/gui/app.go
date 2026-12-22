@@ -226,6 +226,13 @@ type App struct {
 	pageStateText *ui.Signal[string]
 	pageStateVis  *ui.Signal[string]
 
+	// 页面流视图与返回栈（M5.5 Wave 2）。
+	flowMode *ui.Signal[bool]
+	// navBack 是预览跳转的返回栈（Ctrl/⌘+点击走过页时压入）。
+	navBack []string
+	// clipboard 由入口注入（复制 Mermaid 用）；为 nil 时退化为提示。
+	clipboard func(string) error
+
 	// 自定义控件集（M5.5）：面板形态、筛选、搜索、列表与就地错误。
 	kitTab    *ui.Signal[string]
 	kitFilter *ui.Signal[string]
@@ -514,6 +521,7 @@ func NewAppWithController(c *Controller) *App {
 		kitFilter:         ui.NewSignal(kitAllValue),
 		kitQuery:          ui.NewSignal(""),
 		kitVersion:        ui.NewSignal(0),
+		flowMode:          ui.NewSignal(false),
 		kitErr:            ui.NewSignal(""),
 		kitConfirm:        ui.NewSignal(""),
 		kitSaveOpen:       ui.NewSignal(false),
@@ -874,7 +882,17 @@ func (a *App) View() {
 		ui.Row().Style(bodySty).Children(func() {
 			a.outlinePane()
 			ui.Divider()
-			a.canvasPane()
+			// 画布区在"编辑"与"页面流"之间切换：编辑态是原来的三栏画布，
+			// Flow 态是只读的页面卡片视图（双击卡片回到编辑并选中该页）。
+			ui.Column().Style(s.Of(s.Grow(1), s.Height(s.Fill), s.MinWidth(0))).Children(func() {
+				ui.Dynamic(func() {
+					if a.flowMode.Get() {
+						a.flowView()
+						return
+					}
+					a.canvasPane()
+				})
+			})
 			ui.Divider()
 			a.inspectorPane()
 		})
@@ -889,6 +907,8 @@ func (a *App) View() {
 	ui.Shortcut(ui.Cmd, ui.KeyS, a.save)
 	ui.Shortcut(ui.Cmd, ui.KeyO, a.chooseOpen)
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyS, a.chooseSaveAs)
+	// Alt+← 返回上一页（预览跳转的返回栈）。
+	ui.Shortcut(ui.Alt, ui.KeyLeft, a.navBackTo)
 	ui.Shortcut(0, ui.KeyF2, a.renameSelected)
 	ui.Shortcut(0, ui.KeyDelete, a.deleteSelected)
 	ui.Shortcut(ui.Cmd, ui.KeyG, a.toggleGrid)
@@ -976,6 +996,7 @@ func (a *App) toolbar() {
 
 				ui.Divider()
 
+				a.flowButton()
 				a.gridButton()
 				a.gridExtendButton()
 				a.rulersButton()
@@ -1357,6 +1378,8 @@ func (a *App) statusline() {
 		Style(s.Of(s.Width(s.Fill), s.Padding(gapField, gapTight), s.Gap(gapSection), s.Background(s.Palette.Surface))).
 		Label(a11yStatus).
 		Children(func() {
+			// 返回上一页（Alt+← 的鼠标对应物）：只在栈非空时可用。
+			a.navBackButton()
 			ui.Text(a.statusText).Style(s.Of(descHint, s.SingleLine(true)))
 			// C-112：保存状态要**常驻可见**，不能只靠一条会消失的消息。
 			ui.Text(a.savedLabel).Style(s.Of(s.FontSize(fontCaption), s.SingleLine(true),
@@ -1475,6 +1498,8 @@ func (a *App) newDocument() {
 	// 新建会丢掉当前文档：有未保存改动时必须先确认。
 	a.guardUnsaved(confirmNew, func() {
 		a.ctl.Reset(NewDefaultDocument())
+		a.clearNavBack()
+		a.flowMode.Set(false)
 		a.renaming.Set("")
 		a.fitNow()
 		a.notifyOK("已新建空白 main_window 文档")
