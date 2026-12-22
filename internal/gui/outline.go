@@ -37,11 +37,7 @@ func (a *App) outlinePane() {
 
 			ui.Divider()
 
-			ui.Text("控件").Style(paneHeadSty)
-			ui.Text("点击插入到选中容器（或页面根）").Style(paneMutedSty)
-			ui.ScrollView().Style(s.Of(s.Width(s.Fill), s.Grow(2), s.MinHeight(120))).Children(func() {
-				a.widgetTray()
-			})
+			a.widgetPicker()
 		})
 }
 

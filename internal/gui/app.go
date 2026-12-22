@@ -17,6 +17,7 @@ import (
 
 	"github.com/eachgo/wishframe/internal/bridge"
 	"github.com/eachgo/wishframe/internal/document"
+	"github.com/eachgo/wishframe/internal/kit"
 	"github.com/eachgo/wishframe/internal/storage"
 )
 
@@ -224,6 +225,31 @@ type App struct {
 	pageStateName *ui.Signal[string]
 	pageStateText *ui.Signal[string]
 	pageStateVis  *ui.Signal[string]
+
+	// 自定义控件集（M5.5）：面板形态、筛选、搜索、列表与就地错误。
+	kitTab    *ui.Signal[string]
+	kitFilter *ui.Signal[string]
+	kitQuery  *ui.Signal[string]
+	// kitKitsCache / kitItemsCache 是普通字段：Signal 要求可比较类型，而切片
+	// 不可比较。列表变动用 kitVersion 计数器驱动界面重建（与"最近打开"同一招）。
+	kitKitsCache  []kit.KitSummary
+	kitItemsCache []kit.StencilSummary
+	kitVersion    *ui.Signal[int]
+	kitErr        *ui.Signal[string]
+	kitConfirm    *ui.Signal[string]
+	kitSaveOpen   *ui.Signal[bool]
+	kitSaveName   *ui.Signal[string]
+	kitSaveKit    *ui.Signal[string]
+	// kitSaveKitName 是"新建控件集"的名称输入。
+	kitSaveKitName *ui.Signal[string]
+	kitSaveDesc    *ui.Signal[string]
+	kitSaveTags    *ui.Signal[string]
+	kitSaveErr     *ui.Signal[string]
+	// kitPathOpen / kitPathDraft / kitPathErr 是没有原生对话框时的路径输入。
+	kitPathOpen  *ui.Signal[bool]
+	kitPathMode  *ui.Signal[string]
+	kitPathDraft *ui.Signal[string]
+	kitPathErr   *ui.Signal[string]
 
 	// 体检面板（P-106）
 	checkOpen *ui.Signal[bool]
@@ -484,6 +510,23 @@ func NewAppWithController(c *Controller) *App {
 		pageStateName:     ui.NewSignal(""),
 		pageStateText:     ui.NewSignal(""),
 		pageStateVis:      ui.NewSignal(""),
+		kitTab:            ui.NewSignal(kitTabBasic),
+		kitFilter:         ui.NewSignal(kitAllValue),
+		kitQuery:          ui.NewSignal(""),
+		kitVersion:        ui.NewSignal(0),
+		kitErr:            ui.NewSignal(""),
+		kitConfirm:        ui.NewSignal(""),
+		kitSaveOpen:       ui.NewSignal(false),
+		kitSaveName:       ui.NewSignal(""),
+		kitSaveKit:        ui.NewSignal(kit.DefaultKitID),
+		kitSaveKitName:    ui.NewSignal(""),
+		kitSaveDesc:       ui.NewSignal(""),
+		kitSaveTags:       ui.NewSignal(""),
+		kitSaveErr:        ui.NewSignal(""),
+		kitPathOpen:       ui.NewSignal(false),
+		kitPathMode:       ui.NewSignal(kitPathModeImport),
+		kitPathDraft:      ui.NewSignal(""),
+		kitPathErr:        ui.NewSignal(""),
 		checkOpen:         ui.NewSignal(false),
 		bridgePaused:      ui.NewSignal(false),
 		discPath:          ui.NewSignal(""),
@@ -533,7 +576,7 @@ func NewAppWithController(c *Controller) *App {
 	a.fieldErrs = make(map[string]*ui.Signal[string])
 	for _, key := range []string{
 		errName, errX, errY, errW, errH, errGap, errPadding, errLayout, errRename, errPage,
-		errState,
+		errState, kitErrName, kitErrKit,
 	} {
 		a.fieldErrs[key] = ui.NewSignal("")
 	}
@@ -2070,6 +2113,9 @@ func (a *App) dialogs() {
 		})
 	})
 
+	a.kitSaveDialog()
+	a.kitPathDialog()
+
 	ui.Dialog(a.pinOpen, func(panel ui.Element) {
 		panel.Label("钉一条批注").
 			Style(s.Of(s.Padding(gapSection), s.Gap(gapField), s.Direction(s.Vertical), s.Width(480)))
@@ -2283,6 +2329,9 @@ const (
 	errPage    = "page"
 	// errState 是"状态名"一栏的内联错误键（P-202）。
 	errState = "state"
+	// 自定义控件弹窗里的两个字段（M5.5）。
+	kitErrName = "kit_name"
+	kitErrKit  = "kit_kit"
 )
 
 // propErrorKey 是某个 props 字段的内联错误键。

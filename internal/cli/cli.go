@@ -72,6 +72,8 @@ const usage = `wf — 愿型（Wishframe）命令行工具
   check [--page <id|name>]              页面几何与文本体检
   snapshot [--page|--format|--scale|--out] 线框快照：SVG 离线可用，PNG 需 GUI 在线
   schema                               输出协议自描述（离线，写 patch 前先读）
+  kit list|show|export|import|delete   自定义控件集（离线可用）
+  kit save|stamp                       存为控件 / 放置控件（走 Live 或 --headless）
   new <path> [--title|--page|--viewport|--layout]
                                        离线创建一份干净原型
   mcp                                  以 stdio MCP 服务器运行（供 Claude Desktop 等客户端接入）
@@ -306,12 +308,12 @@ var knownCommands = map[string]bool{
 	"pack": true, "unpack": true, "new": true, "schema": true,
 	"annotations": true, "check": true, "snapshot": true,
 	"search": true, "undo": true, "redo": true,
-	"version": true,
+	"version": true, "kit": true,
 }
 
 // commandList 是"可用子命令"提示的唯一来源（拼错时按它提示）。
 const commandList = "version ping summary tree search inspect diff patch save undo redo " +
-	"annotations check snapshot schema new mcp pack unpack"
+	"annotations check snapshot schema new kit mcp pack unpack"
 
 func (a *app) run() error {
 	if !knownCommands[a.opts.cmd] {
@@ -331,6 +333,16 @@ func (a *app) run() error {
 		return a.runNew()
 	case "pack", "unpack":
 		return a.runPack()
+	case "kit":
+		// kit 的离线子命令（list/show/export/import/delete）不需要 GUI 或
+		// --file；save/stamp 要文档，走下面的会话。
+		if !kitNeedsSession(a.opts.rest) {
+			return a.runKitOffline()
+		}
+		// save / stamp 的必需参数先查：缺参数是用法错误，不该报成"没有在线 GUI"。
+		if err := a.validateKitSessionArgs(); err != nil {
+			return err
+		}
 	}
 
 	// ping 只对在线 GUI 有意义，因此单独走强制 Live 的解析。
@@ -369,6 +381,8 @@ func (a *app) run() error {
 		return a.runHistory(sess, true)
 	case "redo":
 		return a.runHistory(sess, false)
+	case "kit":
+		return a.runKitSession(sess)
 	case "mcp":
 		return a.runMCP(sess)
 	default:

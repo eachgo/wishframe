@@ -30,6 +30,9 @@ func TestToolInputSchemasMatchArguments(t *testing.T) {
 		ToolCheck:       {"all", "page", "pages"},
 		ToolSnapshot:    {"annotations", "format", "page", "scale"},
 		ToolSchema:      {"section"},
+		ToolKitList:     {"kit_id"},
+		ToolKitStamp:    {"kit_id", "page", "parent_id", "stencil_id", "x", "y"},
+		ToolKitSave:     {"description", "kit_id", "kit_name", "name", "node_ids", "nodes", "page", "stencil_id", "tags"},
 	}
 
 	srv := New(Config{})

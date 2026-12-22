@@ -61,7 +61,9 @@ func takesValue(arg string) bool {
 	switch strings.TrimLeft(arg, "-") {
 	case "page", "file", "bridge", "ops", "ops-file", "summary", "since", "path",
 		"title", "viewport", "layout", "name",
-		"depth", "kind", "status", "out", "query", "section", "format":
+		"depth", "kind", "status", "out", "query", "section", "format",
+		// kit 子命令的参数
+		"nodes", "kit", "kit-name", "desc", "tags", "stencil", "x", "y", "parent":
 		return true
 	}
 	return false

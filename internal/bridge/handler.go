@@ -13,6 +13,7 @@ import (
 
 	"github.com/eachgo/wishframe/internal/command"
 	"github.com/eachgo/wishframe/internal/document"
+	"github.com/eachgo/wishframe/internal/kit"
 	"github.com/eachgo/wishframe/internal/render"
 )
 
@@ -74,10 +75,26 @@ var ErrAgentPaused = errors.New(ErrAgentPausedMsg)
 // 它不持有可变状态，可以安全地被多个 HTTP 处理协程并发调用。
 type Handler struct {
 	backend Backend
+	// kits 是自定义控件集的全局库。零值时按需在 kit.DefaultDir() 上创建，
+	// 因此 `WISHFRAME_KIT_DIR` 在进程启动后设置也能生效（测试与 CLI 都靠它）。
+	kits *kit.Store
 }
 
 // NewHandler 以给定后端创建分发器。
 func NewHandler(b Backend) *Handler { return &Handler{backend: b} }
+
+// NewHandlerWithKits 以指定控件集库创建分发器（测试与自定义部署用）。
+func NewHandlerWithKits(b Backend, kits *kit.Store) *Handler {
+	return &Handler{backend: b, kits: kits}
+}
+
+// kitsStore 返回控件集库：优先注入的那个，否则按 DefaultDir 现取。
+func (h *Handler) kitsStore() *kit.Store {
+	if h.kits != nil {
+		return h.kits
+	}
+	return kit.NewStore(kit.DefaultDir())
+}
 
 // Backend 返回分发器使用的后端。
 func (h *Handler) Backend() Backend { return h.backend }
@@ -134,6 +151,16 @@ func (h *Handler) dispatch(req Request) (any, *RPCError) {
 		return h.undo()
 	case MethodRedo:
 		return h.redo()
+	case MethodKitList:
+		return h.kitList(req.Params)
+	case MethodKitGet:
+		return h.kitGet(req.Params)
+	case MethodKitSave:
+		return h.kitSave(req.Params)
+	case MethodKitStamp:
+		return h.kitStamp(req.Params)
+	case MethodKitDelete:
+		return h.kitDelete(req.Params)
 	default:
 		return nil, newError(CodeMethodNotFound, &ErrorData{Method: req.Method},
 			"unknown method %q", req.Method)
@@ -653,6 +680,287 @@ func (h *Handler) snapshotPNG(pageID string, scale float64) (any, *RPCError) {
 		Scale:     scale,
 		PNGBase64: base64.StdEncoding.EncodeToString(png),
 	}, nil
+}
+
+// ── 自定义控件集（M5.5） ────────────────────────────────────────────────────
+
+// kitList 列出全局库里的控件集（可选只列一个）。
+func (h *Handler) kitList(raw json.RawMessage) (any, *RPCError) {
+	var p KitListParams
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	store := h.kitsStore()
+	var kits []kit.KitSummary
+	if strings.TrimSpace(p.KitID) != "" {
+		k, err := store.Get(p.KitID)
+		if err != nil {
+			return nil, kitError(err)
+		}
+		kits = []kit.KitSummary{k.Summary()}
+	} else {
+		list, err := store.List()
+		if err != nil {
+			return nil, newError(CodeInternalError, nil, "list kits: %s", err.Error())
+		}
+		kits = list
+	}
+	if kits == nil {
+		kits = []kit.KitSummary{}
+	}
+	return KitListResult{Dir: store.Dir(), Count: len(kits), Kits: kits}, nil
+}
+
+// kitGet 返回一个控件集的完整内容（含子树）。
+func (h *Handler) kitGet(raw json.RawMessage) (any, *RPCError) {
+	var p KitGetParams
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(p.KitID) == "" {
+		return nil, invalidParams(`kit.get requires "kit_id"`)
+	}
+	k, err := h.kitsStore().Get(p.KitID)
+	if err != nil {
+		return nil, kitError(err)
+	}
+	return k, nil
+}
+
+// kitSave 把画布上的节点（或直接给的子树）沉淀成自定义控件。
+func (h *Handler) kitSave(raw json.RawMessage) (any, *RPCError) {
+	var p KitSaveParams
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	name := strings.TrimSpace(p.Name)
+	if name == "" {
+		return nil, invalidParams(`kit.save requires "name"`)
+	}
+	meta := kit.StencilMeta{
+		ID:          strings.TrimSpace(p.StencilID),
+		Name:        name,
+		Description: p.Description,
+		Tags:        p.Tags,
+	}
+
+	var st kit.Stencil
+	var err error
+	switch {
+	case len(p.Nodes) > 0:
+		// 智能体自己造的组合：同样归零、同样净化。
+		st, err = kit.ExtractStencilFromNodes(p.Nodes, meta)
+	case len(p.NodeIDs) > 0:
+		doc := h.backend.Bus().Document()
+		page, rerr := resolvePage(doc, p.Page)
+		if rerr != nil {
+			return nil, rerr
+		}
+		if verr := kit.ValidateNodeOwnership(page, p.NodeIDs); verr != nil {
+			return nil, notFound("%s", verr.Error())
+		}
+		st, err = kit.ExtractStencil(page, p.NodeIDs, meta)
+	default:
+		return nil, invalidParams(`kit.save needs either "node_ids" (with an optional "page") or "nodes"`)
+	}
+	if err != nil {
+		return nil, invalidParams("%s", err.Error())
+	}
+
+	kitID := strings.TrimSpace(p.KitID)
+	if kitID == "" {
+		kitID = kit.DefaultKitID
+	}
+	kitName := strings.TrimSpace(p.KitName)
+	if kitName == "" && kitID == kit.DefaultKitID {
+		kitName = kit.DefaultKitName
+	}
+	k, err := h.kitsStore().UpsertStencil(kitID, kitName, st)
+	if err != nil {
+		return nil, kitError(err)
+	}
+	return map[string]any{
+		"kit_id":     k.ID,
+		"kit_name":   k.Name,
+		"kit_dir":    h.kitsStore().Dir(),
+		"stencil":    st.Summary(k.ID),
+		"kit_count":  len(k.Items),
+		"updated_at": k.UpdatedAt,
+	}, nil
+}
+
+// kitStamp 把一个自定义控件整组放到画布上：单笔事务，作者强制为 agent。
+func (h *Handler) kitStamp(raw json.RawMessage) (any, *RPCError) {
+	var p KitStampParams
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(p.StencilID) == "" {
+		return nil, invalidParams(`kit.stamp requires "stencil_id"`)
+	}
+	store := h.kitsStore()
+	k, st, err := store.FindStencil(strings.TrimSpace(p.KitID), p.StencilID)
+	if err != nil {
+		return nil, kitError(err)
+	}
+
+	doc := h.backend.Bus().Document()
+	page, rerr := resolvePage(doc, p.Page)
+	if rerr != nil {
+		return nil, rerr
+	}
+	parentID := strings.TrimSpace(p.ParentID)
+	parent := page.Root
+	if parentID != "" {
+		node, ok := page.FindNode(parentID)
+		if !ok {
+			return nil, notFound("unknown parent %q", parentID)
+		}
+		if !node.Kind.Valid() || !document.HostsChildren(node.Kind) {
+			return nil, invalidParams("parent %q cannot host children", parentID)
+		}
+		parent = node
+	}
+	offsetX, offsetY := p.X, p.Y
+	if offsetX == 0 && offsetY == 0 {
+		// 没给坐标就放在父容器里一个空位（与 GUI 的插入行为一致）。
+		offsetX, offsetY = freeSpot(parent, st.Width, st.Height)
+	}
+
+	nodes, err := kit.Instantiate(doc, page, st, offsetX, offsetY)
+	if err != nil {
+		return nil, invalidParams("%s", err.Error())
+	}
+	ops := make([]command.Op, 0, len(nodes))
+	for _, n := range nodes {
+		ops = append(ops, command.Op{
+			Type:     command.OpAddNode,
+			PageID:   page.ID,
+			ParentID: parent.ID,
+			Node:     n,
+		})
+	}
+	var created []string
+	for _, n := range nodes {
+		document.WalkNodes(n, func(node *document.Node) bool {
+			created = append(created, node.ID)
+			return true
+		})
+	}
+	result := KitStampResult{KitID: k.ID, StencilID: st.ID, CreatedIDs: created}
+	submit := func() error {
+		ev, applyErr := h.backend.Bus().Apply(command.Transaction{
+			Author:  document.AuthorAgent,
+			Summary: "放置控件: " + st.Name,
+			Ops:     ops,
+		})
+		if applyErr != nil {
+			return applyErr
+		}
+		result.Revision = ev.Revision
+		result.LayoutNotes = placementNotes(h.backend.Bus().Document(), ev.ChangedNodeIDs)
+		return nil
+	}
+	var err2 error
+	if gate, ok := h.backend.(AgentWriteGate); ok {
+		if gateErr := gate.WithAgentWrite(submit); gateErr != nil {
+			if errors.Is(gateErr, ErrAgentPaused) {
+				return nil, newError(CodeUnavailable, nil, ErrAgentPausedMsg)
+			}
+			err2 = gateErr
+		}
+	} else {
+		err2 = submit()
+	}
+	if err2 != nil {
+		return nil, applyError(err2)
+	}
+	for _, n := range nodes {
+		result.TopIDs = append(result.TopIDs, n.ID)
+	}
+	return result, nil
+}
+
+// kitDelete 删除一个控件（给了 stencil_id）或整个控件集。
+func (h *Handler) kitDelete(raw json.RawMessage) (any, *RPCError) {
+	var p KitDeleteParams
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	kitID := strings.TrimSpace(p.KitID)
+	if kitID == "" {
+		return nil, invalidParams(`kit.delete requires "kit_id"`)
+	}
+	store := h.kitsStore()
+	if sid := strings.TrimSpace(p.StencilID); sid != "" {
+		if err := store.DeleteStencil(kitID, sid); err != nil {
+			return nil, kitError(err)
+		}
+		return map[string]any{"kit_id": kitID, "stencil_id": sid, "deleted": "stencil"}, nil
+	}
+	if err := store.DeleteKit(kitID); err != nil {
+		return nil, kitError(err)
+	}
+	return map[string]any{"kit_id": kitID, "deleted": "kit"}, nil
+}
+
+// freeSpot 在父容器里挑一个尽量不压住已有兄弟的落点。
+//
+// 与 GUI 的插入行为同源（先叠在已有内容下方、再试右侧、最后左上角级联错开），
+// 但这里是纯坐标计算，因此 Bridge / CLI / MCP 都能用，不必依赖 GUI。
+func freeSpot(parent *document.Node, w, h float64) (float64, float64) {
+	const pad, gap, cascade = 12.0, 8.0, 18.0
+	if parent == nil {
+		return pad, pad
+	}
+	left := parent.Rect.X + pad
+	top := parent.Rect.Y + pad
+	right, bottom := left, top
+	for _, c := range parent.Children {
+		if r := c.Rect.X + c.Rect.W; r > right {
+			right = r
+		}
+		if b := c.Rect.Y + c.Rect.H; b > bottom {
+			bottom = b
+		}
+	}
+	limitX := parent.Rect.X + parent.Rect.W
+	limitY := parent.Rect.Y + parent.Rect.H
+	if y := bottom + gap; y+h <= limitY {
+		return left, y
+	}
+	if x := right + gap; x+w <= limitX {
+		return x, top
+	}
+	x := left + float64(len(parent.Children)%6)*cascade
+	y := top + float64(len(parent.Children)%3)*cascade
+	if x+w > limitX {
+		x = math.Max(limitX-w, parent.Rect.X)
+	}
+	if y+h > limitY {
+		y = math.Max(limitY-h, parent.Rect.Y)
+	}
+	return x, y
+}
+
+// kitError 把控件集错误翻译成协议错误码。
+func kitError(err error) *RPCError {
+	switch {
+	case errors.Is(err, kit.ErrKitNotFound):
+		return notFound("no such kit")
+	case errors.Is(err, kit.ErrStencilNotFound):
+		return notFound("no such stencil in this kit")
+	case errors.Is(err, kit.ErrKitExists):
+		return newError(CodeRollback, &ErrorData{Reason: err.Error()},
+			"a kit with this id already exists; pass force to overwrite")
+	case errors.Is(err, kit.ErrTargetExists):
+		return newError(CodeRollback, &ErrorData{Reason: err.Error()},
+			"the target file already exists; pass force to overwrite")
+	case errors.Is(err, kit.ErrKitTooLarge):
+		return invalidParams("%s", err.Error())
+	default:
+		return newError(CodeInternalError, &ErrorData{Reason: err.Error()}, "kit operation failed")
+	}
 }
 
 // ── 辅助 ────────────────────────────────────────────────────────────────────

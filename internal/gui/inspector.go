@@ -54,7 +54,21 @@ func (a *App) inspectorBody(snap *WorkspaceSnapshot) {
 				Label("部件名称").
 				Style(s.Of(s.Width(s.Fill)))
 		})
-		ui.Text("类型 " + KindLabel(n.Kind) + "（" + n.Kind.String() + "）").Style(descHint)
+		// 类型行右侧是「存为控件」：选中一个具体部件（或容器）时才有意义，
+		// 选中页面根时禁用——整页不是一个可复用的控件。
+		ui.Row().Style(s.Of(rowSty, s.Width(s.Fill))).Children(func() {
+			ui.Text("类型 " + KindLabel(n.Kind) + "（" + n.Kind.String() + "）").
+				Style(s.Of(descHint, s.Grow(1), s.MinWidth(0), s.SingleLine(true)))
+			ui.Button("存为控件").
+				Style(compactButtonSty).
+				Tooltip("把选中的部件（含子节点）存成可复用的自定义控件").
+				Disabled(func() bool {
+					snap := a.snap.Get()
+					return snap == nil || snap.Page == nil || snap.Page.Root == nil ||
+						snap.Selected == snap.Page.Root.ID
+				}).
+				OnClick(a.openKitSave)
+		})
 
 		a.section("位置与尺寸")
 		ui.Row().Style(s.Of(rowSty, s.Width(s.Fill))).Children(func() {

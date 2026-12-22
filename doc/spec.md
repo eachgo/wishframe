@@ -297,6 +297,34 @@ annotations.json      {annotations[]}
 - **归档读回时三项对称校验**（写什么就只读回什么）：`manifest.format` 必须是 `wishframe-zip`；同名条目直接拒绝（否则"读到哪一份"取决于解压器）；每个页面条目里的 `page.ID` 必须与 `page_order` 及条目路径一致。
 - 核心引擎仅依赖逻辑 `Document`，不感知物理存储形态；GUI、`wf`、MCP 全部经同一个 `storage.OpenStore`。
 
+### 4.1 自定义控件与控件集（`.wfkit.json`）
+
+自定义控件（stencil）是"把画布上的一组部件沉淀成可复用模板"。借鉴 Photoshop 的画笔面板：
+**全局库**放在用户配置目录，**单文件**用于分享，与任何具体原型无关。
+
+```
+<dir>/<kit_id>.wfkit.json          # 每个控件集一个文件（纯文本、2 空格缩进）
+```
+
+- 目录规则：环境变量 `WISHFRAME_KIT_DIR` 非空时直接使用，否则
+  `<os.UserConfigDir()>/wishframe/kits`。目录不存在时 `list` 返回空列表而不是报错；
+  默认控件集 `personal`（「我的控件」）**首次保存时按需创建**，不在启动时静默写盘。
+- 文件格式：`{"format":"wishframe.kit/v1","id","name","description?","author?","updated_at?","items":[…]}`，
+  每个 `item` 是 `{id,name,description?,tags?,width,height,nodes[]}`。`id` 走
+  `document.ValidatePageID`（它同时是文件名片段）；文件读取上限 4 MiB，`DisallowUnknownFields()` 严格解码。
+- **坐标口径**：Wishframe 里子节点也是页面绝对坐标，所以模板的"归零"是对**整棵子树**
+  的每个节点减去同一个 `(minX, minY)`；放置时再加回去。只平移顶层会让子节点留在原位置。
+- **跨项目净化**：提取时清空每个节点的 `link_page`、`states`、`active_state`——
+  页面 ID 与状态名都是文档内标识，带到另一个项目里只会变成 `broken_link` / `stale_state_ref`。
+- **父子同选去重**：同时选中容器与其子节点时只保留最顶层，子节点随容器一起复制一次。
+- **放置是一笔事务**：整组 `add_node` 一次 `tx.apply`，因此一次 `Ctrl+Z` 撤回整组；
+  每个节点重新分配文档内唯一 ID 与页内唯一名字（`send_btn` → `send_btn_2`）。
+
+Bridge 方法：`kit.list`、`kit.get`、`kit.save`（从 `page`+`node_ids` 提取，或直接给 `nodes`）、
+`kit.stamp`（`page` / `kit_id` / `stencil_id` / `x` / `y` / `parent_id`，省略坐标自动找空位）、
+`kit.delete`（给 `stencil_id` 删一个控件，不给就删整个控件集）。CLI 是 `wf kit …`（见 §6.4），
+MCP 是 `wishframe_kit_list` / `wishframe_kit_stamp` / `wishframe_kit_save`（共 17 个工具）。
+
 ## 5. 人类交互平面（`mygo` GUI 规格）
 
 ### 5.1 视觉基调
@@ -461,7 +489,7 @@ annotations.json      {annotations[]}
 | 撤销 / 重做栈 | 各 200 层 |
 | 文档嵌套深度 | 64 层 |
 | 数值合法性 | `Viewport` / `Rect` / `Layout` / `Placement` 里的 NaN 与 Inf 一律拒绝 |
-- **双入口适配**：底层是 JSON-RPC 2.0，向上薄封装出 **`wf` CLI 命令**（桌面 GUI 的入口是另一个二进制 `wishframe`）与 **MCP Server**（`wf mcp`，stdio 传输，**14** 个工具对应 §6.2/§6.3 的方法：ping / summary / tree / search / inspect / diff / patch / save / undo / redo / annotations / check / snapshot / **schema**）。
+- **双入口适配**：底层是 JSON-RPC 2.0，向上薄封装出 **`wf` CLI 命令**（桌面 GUI 的入口是另一个二进制 `wishframe`）与 **MCP Server**（`wf mcp`，stdio 传输，**17** 个工具对应 §6.2/§6.3/§4.1 的方法：ping / summary / tree / search / inspect / diff / patch / save / undo / redo / annotations / check / snapshot / **schema**）。
   CLI 与 MCP 共用同一份 `bridge.Handler`，语义只有一份。
 - **协议错误码**：`-32700` 解析失败、`-32600` 请求非法、`-32601` 方法不存在、`-32602` 参数非法、`-32603` 内部错误，以及本工具特有的 `-32001` 未授权、`-32002` 找不到、`-32003` 事务已整批回滚、`-32004` 当前不可用（例如暂停接收、没有文档）。
 
@@ -612,6 +640,8 @@ GUI 面板里的 info 用提示色（不是警告橙），摘要按级别列出�
 | `wf schema [--section s]` | 离线自描述 | `overview` / `kinds` / `ops` / `rules` / `examples`；省略为全量 |
 | `wf new <path>` | 离线新建 | `--title`、`--page`、`--viewport WxH`、`--layout`；按后缀写 JSON 或 `.wfp` |
 | `wf pack [--force] <src.json> <dst.wfp>` / `wf unpack [--force] <src.wfp> <dst.json>` | 存储互转 | 单文件 JSON ↔ ZIP 多页归档，无损；目标已存在默认拒绝，`--force` / `-f` 覆盖 |
+| `wf kit list\|show\|export\|import\|delete` | 自定义控件集（**离线可用**） | `list` 列控件集与各自控件；`show <kit> [stencil]` 看完整子树；`export <kit> <out.wfkit.json> [--force]`；`import <in.wfkit.json> [--force]`；`delete <kit> [stencil]` |
+| `wf kit save --nodes <id…> --name <名>` / `wf kit stamp --stencil <id>` | 存为控件 / 放置控件（需要文档） | `save` 从 `--page` + `--nodes` 提取（`--kit` / `--kit-name` / `--desc` / `--tags`）；`stamp` 放置，`--x/--y` 省略自动找空位，headless 成功后自动落盘 |
 | `wf mcp` | stdio MCP Server | 与在线 GUI 共用同一份文档；配 `--file … --headless` 可完全离线 |
 
 全局选项：`--file <path>`（无头模式必需）、`--bridge <discovery.json>`、`--headless`。
@@ -621,12 +651,13 @@ GUI 面板里的 info 用提示色（不是警告橙），摘要按级别列出�
 ### 6.5 MCP 工具与参数要点
 
 `wf mcp` 把同一批原语以 [MCP](https://modelcontextprotocol.io) 工具的形式暴露给 Claude Desktop、
-Cursor 等客户端（stdio 传输，stdout 只有协议帧，日志走 stderr）。14 个工具与 §6.2/§6.3 的方法
+Cursor 等客户端（stdio 传输，stdout 只有协议帧，日志走 stderr）。17 个工具与 §6.2/§6.3/§4.1 的方法
 一一对应，字段以 `wishframe_schema` 的输出为准：
 
 `wishframe_ping`、`wishframe_summary`、`wishframe_tree`、`wishframe_search`、`wishframe_inspect`、
 `wishframe_diff`、`wishframe_patch`、`wishframe_save`、`wishframe_undo`、`wishframe_redo`、
-`wishframe_annotations`、`wishframe_check`、`wishframe_snapshot`、`wishframe_schema`。
+`wishframe_annotations`、`wishframe_check`、`wishframe_snapshot`、`wishframe_schema`、
+`wishframe_kit_list`、`wishframe_kit_stamp`、`wishframe_kit_save`（共 17 个）。
 
 几处需要留意的参数：
 
@@ -688,10 +719,11 @@ wf --file app.wfp --headless snapshot --out preview.svg       # 5 出图肉眼�
 | M4.2 交互与无障碍 | 失焦提交、中文内联报错、工具栏防抖、键盘导航、对比度与角色语义 | `TestGuardThemeContrast` 等护栏全绿 | ✅ |
 | M4.3 安全与资源边界 | Live 保存路径限制、DNS 重绑定防护、发现文件归属、历史/归档/文档上限 | 对应单测通过（含 `-race`） | ✅ |
 | M5.1 单一渲染源 | `internal/render/scene.go` 的 Scene IR：21 种控件只排一次版，SVG 快照与画布共享 | 两个后端像素对照一致；`scene_test` 覆盖 21 种 kind 与坐标有限性 | ✅ |
-| M5.2 协议与查询面收口 | `doc.check` 单一封包、`doc.search`、`doc.undo/redo`、图标 20→28、`table.column_align`、`tx.preview` 的 `layout_notes` | 14 个 Bridge 方法 / 14 个 MCP 工具、28 图标、17 原语均有单测 | ✅ |
+| M5.2 协议与查询面收口 | `doc.check` 单一封包、`doc.search`、`doc.undo/redo`、图标 20→28、`table.column_align`、`tx.preview` 的 `layout_notes` | Bridge 方法 / MCP 工具、28 图标、17 原语均有单测 | ✅ |
 | M5.3 轻量跳转与位图 | `props.link_page` + 检查器下拉 + `Ctrl+Click` 跳页；体检第 8 类 `broken_link`；`page.snapshot` 的 `format=png`（GUI 离屏栅格化，`scale` 0.5–3） | `link_test`（document / command / render / gui）全绿；位图有 PNG 头/尺寸/无副作用断言 | ✅ |
 | M5.4 版本收口与发布流 | 版本单一真源（`internal/bridge.defaultVersion` = `mygo.json` = `0.5.0`）、`-ldflags` 注入、`wf version`、`.github/workflows/release.yml`（三平台零 cgo + SHA256SUMS） | `TestVersion*` 全绿；本地实测 `-X main.buildVersion` 与 `MYGO_LDFLAGS` 注入均生效 | ✅ |
-| M5.5 更强的跳转表达 | 页面跳转连线（Flow，Axure 式箭头）、安装器与自动更新 | 待定 | — |
+| M5.5 自定义控件与控件集 | `.wfkit.json` 全局库（`WISHFRAME_KIT_DIR`）、`kit.list/get/save/stamp/delete`、`wf kit` 子命令组、3 个 MCP 工具（17 个）、GUI 控件集面板与「存为控件」 | `internal/kit` 提取/放置/存储单测全绿；放置整组可一次撤销 | ✅ |
+| M5.6 更强的跳转表达 | 页面跳转连线（Flow，Axure 式箭头）、安装器与自动更新 | 待定 | — |
 
 ### 8.1 验证矩阵
 

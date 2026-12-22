@@ -8,6 +8,7 @@ import (
 
 	"github.com/eachgo/wishframe/internal/command"
 	"github.com/eachgo/wishframe/internal/document"
+	"github.com/eachgo/wishframe/internal/kit"
 	"github.com/eachgo/wishframe/internal/render"
 )
 
@@ -70,6 +71,20 @@ type Schema struct {
 
 	// SearchRule 说明 page.tree / wishframe_tree 的 query 搜索语义。
 	SearchRule string `json:"search_rule,omitempty"`
+
+	// Kits 描述自定义控件集（M5.5）：全局库的位置、文件格式与 kit.* 方法。
+	Kits *schemaKits `json:"kits,omitempty"`
+}
+
+// schemaKits 是自定义控件集的自描述片段。
+type schemaKits struct {
+	Format      string   `json:"format"`
+	Ext         string   `json:"ext"`
+	Dir         string   `json:"dir_rule"`
+	Methods     []string `json:"methods"`
+	Extract     string   `json:"extract_rule"`
+	Instantiate string   `json:"instantiate_rule"`
+	Example     string   `json:"example"`
 }
 
 // SchemaRule 是一条带键的规则说明，便于智能体按 key 检索。
@@ -201,6 +216,7 @@ func BuildSchema() Schema {
 			`"placement":{"position":"overlay","anchor":"bottom-center",` +
 			`"w_mode":"percent","w_pct":60,"offset_y":-16}}`,
 		Ops:         command.OpShapes(),
+		Kits:        schemaKitsSpec(),
 		RenderRules: renderRules(),
 		CheckRules:  checkRules(),
 		SearchRule: "推荐用 doc.search（wf search / wishframe_search）做文本搜索；" +
@@ -208,6 +224,22 @@ func BuildSchema() Schema {
 			"里做大小写不敏感的子串匹配，返回 {query, count, hits[]}；每条命中带 " +
 			"page_id / node_id / path（从根到该节点的名字链）/ field（命中的字段）/ match。" +
 			"不传 page 就在整个文档里搜，传了就只搜那一页；items 的每一项单独算一条命中。",
+	}
+}
+
+// schemaKitsSpec 描述自定义控件集：格式、目录规则、提取与实例化的坐标口径。
+func schemaKitsSpec() *schemaKits {
+	return &schemaKits{
+		Format:  kit.Format,
+		Ext:     kit.Ext,
+		Dir:     "WISHFRAME_KIT_DIR（非空时直接使用），否则 <UserConfigDir>/wishframe/kits；测试与 CI 靠这个变量隔离",
+		Methods: []string{"kit.list", "kit.get", "kit.save", "kit.stamp", "kit.delete"},
+		Extract: "从选中节点提取模板：rect 先对齐到 ComputePageLayout 的绝对矩形，再把整棵子树整体平移，" +
+			"使联合包围盒左上角落到 (0,0)；同时清空每个节点的 link_page 与动态状态" +
+			"（页面 ID / 状态名是新文档里不存在的标识，带过去只会变成 broken_link / stale_state_ref）。",
+		Instantiate: "放置模板：整棵子树每个节点同时平移 (x,y)，重新分配文档内唯一的 ID、页内唯一的名字；" +
+			"整组作为**单笔** tx.apply 提交，因此一次 Ctrl+Z 撤回整组。",
+		Example: `{"kit_id":"personal","stencil_id":"send_btn","x":240,"y":320}`,
 	}
 }
 
@@ -237,6 +269,7 @@ func BuildSchemaSection(section string) (Schema, error) {
 		out.Layouts = full.Layouts
 		out.Placements = full.Placements
 		out.Icons = full.Icons
+		out.Kits = full.Kits
 	case SchemaSectionKinds:
 		out.Kinds = full.Kinds
 	case SchemaSectionOps:

@@ -20,7 +20,9 @@ Wishframe 是一款面向人类与 AI 智能体共同使用的低/中保真界�
   轻量页面跳转（`link_page`）、批注与几何体检。
 - **两种存储无损互转**：`.wfp`（ZIP 多页归档，默认）与 `.wishframe.json`（Git 友好的纯文本），
   `wf pack` / `wf unpack` 随时互转。
-- **14 个 MCP 工具 + 8 类结构化体检**：点名重叠、越界、文字裁剪、标题带碰撞、未知图标、
+- **自定义控件（控件集）**：把画布上的一组部件存成模板，跨文档一键放回；`.wfkit.json`
+  纯文本可分享、可进 Git，`wf kit` 与 GUI 面板都能管。
+- **17 个 MCP 工具 + 8 类结构化体检**：点名重叠、越界、文字裁剪、标题带碰撞、未知图标、
   悬空状态引用与坏跳转；快照支持纯 Go 生成的 SVG，在线 GUI 下另可出位图 PNG。
 - **纯 Go、零 cgo**：Windows / macOS / Linux 一份代码，仓库自带零 cgo 的三平台发布流水线。
 
@@ -64,7 +66,7 @@ stdout 只有一行紧凑 JSON，诊断走 stderr，退出码 `0`（成功）/ `
 }
 ```
 
-14 个工具覆盖读（`summary` / `tree` / `search` / `inspect` / `diff`）、写（`patch` / `save` /
+17 个工具覆盖读（`summary` / `tree` / `search` / `inspect` / `diff`）、写（`patch` / `save` /
 `undo` / `redo`）、批注、体检、快照与自描述。事务被回滚时返回 `isError: true` 与原因，会话不中断。
 
 ### 存储互转
@@ -93,6 +95,7 @@ go test ./...
 - [`AGENTS.md`](AGENTS.md) — 仓库约定与工程边界（面向编码代理）
 - `wf schema` / `wishframe_schema` — 查看全部控件、图标与操作字段
 - [`doc/releases/`](doc/releases) — 各版本发行说明
+- `wf kit` — 自定义控件集（`wf kit list` 看一眼，`wf kit export` 分享）
 
 ## 许可证
 

@@ -18,6 +18,7 @@ import (
 
 	"github.com/eachgo/wishframe/internal/command"
 	"github.com/eachgo/wishframe/internal/document"
+	"github.com/eachgo/wishframe/internal/kit"
 )
 
 // JSONRPCVersion 是唯一支持的协议版本。
@@ -42,6 +43,13 @@ const (
 	// MethodUndo / MethodRedo 让智能体也能走共享撤销栈。
 	MethodUndo = "doc.undo"
 	MethodRedo = "doc.redo"
+
+	// 自定义控件集（M5.5）：全局库在用户配置目录下，与文档无关。
+	MethodKitList   = "kit.list"
+	MethodKitGet    = "kit.get"
+	MethodKitSave   = "kit.save"
+	MethodKitStamp  = "kit.stamp"
+	MethodKitDelete = "kit.delete"
 )
 
 // AllMethods 按文档顺序列出全部方法，供网关自检、CLI 帮助与测试遍历。
@@ -49,6 +57,7 @@ var AllMethods = []string{
 	MethodPing, MethodSummary, MethodTree, MethodInspect, MethodDiff, MethodApply, MethodSave,
 	MethodAnnotations, MethodCheck, MethodSnapshot, MethodPreview,
 	MethodSearch, MethodUndo, MethodRedo,
+	MethodKitList, MethodKitGet, MethodKitSave, MethodKitStamp, MethodKitDelete,
 }
 
 // JSON-RPC 2.0 标准错误码。
@@ -233,6 +242,55 @@ type SnapshotParams struct {
 	Scale float64 `json:"scale,omitempty"`
 }
 
+// KitListParams / KitGetParams / KitSaveParams / KitStampParams / KitDeleteParams
+// 是自定义控件集的参数。
+type KitListParams struct {
+	// KitID 非空时只返回这一个控件集（含 items 摘要）。
+	KitID string `json:"kit_id,omitempty"`
+}
+
+// KitGetParams 取一个控件集（含完整子树）。
+type KitGetParams struct {
+	KitID string `json:"kit_id"`
+}
+
+// KitSaveParams 把画布上的节点（或直接给的子树）沉淀成自定义控件。
+//
+// 两种来源二选一：`page` + `node_ids` 从文档提取；`nodes` 直接给（智能体
+// 自己造组合时用）。两条路径都会归零坐标并清掉跨文档引用。
+type KitSaveParams struct {
+	KitID   string `json:"kit_id,omitempty"`
+	KitName string `json:"kit_name,omitempty"`
+	// Page 是来源页面（省略时用文档首页）。
+	Page string `json:"page,omitempty"`
+	// NodeIDs 是要提取的节点（含子孙）。
+	NodeIDs []string `json:"node_ids,omitempty"`
+	// Nodes 是直接给定的子树（与 NodeIDs 二选一）。
+	Nodes []*document.Node `json:"nodes,omitempty"`
+	// StencilID 省略时按名字生成；同名即覆盖。
+	StencilID   string   `json:"stencil_id,omitempty"`
+	Name        string   `json:"name,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+}
+
+// KitStampParams 把一个自定义控件放到画布上。
+type KitStampParams struct {
+	Page      string  `json:"page,omitempty"`
+	KitID     string  `json:"kit_id,omitempty"`
+	StencilID string  `json:"stencil_id"`
+	X         float64 `json:"x"`
+	Y         float64 `json:"y"`
+	// ParentID 省略时放在页面根下。
+	ParentID string `json:"parent_id,omitempty"`
+}
+
+// KitDeleteParams 删除一个控件（给了 stencil_id）或整个控件集。
+type KitDeleteParams struct {
+	KitID     string `json:"kit_id"`
+	StencilID string `json:"stencil_id,omitempty"`
+}
+
 // ── 各方法的强类型结果 ──────────────────────────────────────────────────────
 
 // PingResult 是 bridge.ping 的返回体：探活同时顺带确认修订号与文件路径。
@@ -300,6 +358,23 @@ type SnapshotResult struct {
 	Scale float64 `json:"scale,omitempty"`
 	// PNGBase64 是 base64 编码的 PNG 字节（png 模式）。
 	PNGBase64 string `json:"png_base64,omitempty"`
+}
+
+// KitListResult 是 kit.list 的返回：控件集摘要列表。
+type KitListResult struct {
+	Dir   string           `json:"dir"`
+	Count int              `json:"count"`
+	Kits  []kit.KitSummary `json:"kits"`
+}
+
+// KitStampResult 是 kit.stamp 的返回：新建的节点 ID 与提交后的修订号。
+type KitStampResult struct {
+	Revision    int64    `json:"revision"`
+	KitID       string   `json:"kit_id"`
+	StencilID   string   `json:"stencil_id"`
+	TopIDs      []string `json:"top_ids"`
+	CreatedIDs  []string `json:"created_ids"`
+	LayoutNotes []string `json:"layout_notes,omitempty"`
 }
 
 // Methods 返回全部方法名（已排序的副本，便于稳定输出帮助信息）。

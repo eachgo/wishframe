@@ -6,6 +6,28 @@ import "fmt"
 // 就打印它并退出 0——离线也该能查用法。
 
 var commandUsage = map[string]string{
+	"kit": `wf kit — 自定义控件集（PS 画笔模式：全局库 + .wfkit.json 分享）
+
+用法:
+  wf kit list                                 列出全局库里的控件集（离线）
+  wf kit show <kit_id> [stencil_id]           查看控件集 / 单个控件（离线，含完整子树）
+  wf kit export <kit_id> <out.wfkit.json> [--force|-f]   导出（离线）
+  wf kit import <in.wfkit.json> [--force|-f]  导入（离线；同 ID 存在需 --force）
+  wf kit delete <kit_id> [stencil_id]         删除整个控件集或其中一个控件（离线）
+  wf kit save --nodes <id1,id2> --name <名> [--page <p>] [--kit personal]
+              [--kit-name <显示名>] [--desc <说明>] [--tags a,b]
+                                              把画布上的节点沉淀成控件（要文档）
+  wf kit stamp --stencil <id> [--kit <kit_id>] [--page <p>] [--x <x> --y <y>]
+              [--parent <容器 id>]            放置控件（要文档；省略坐标自动找空位）
+
+控件集存放位置：WISHFRAME_KIT_DIR（非空时直接使用），否则 <用户配置目录>/wishframe/kits。
+每个控件集一个 文件：<dir>/<kit_id>.wfkit.json（纯文本、2 空格缩进，适合进 Git）。
+默认控件集是 "personal"（「我的控件」），首次保存时按需创建。
+
+坐标口径：模板里的节点是归零后的页面绝对坐标；放置时整棵子树一起平移，
+并重新分配文档内唯一的 ID 与页内唯一的名字——整组是一笔事务，一次 Ctrl+Z
+就能撤回整组。提取时会清掉 link_page 与动态状态（跨项目会变成悬空引用）。
+`,
 	"version": `wf version — 打印版本号
 
 用法: wf version
@@ -199,7 +221,7 @@ PNG 输出是纯页面内容：页面背景 + 控件 + 文字，不含选中框�
 
 用法: wf mcp
 
-把同一批原语包装成 14 个 MCP 工具，供 Claude Desktop 等客户端接入；
+把同一批原语包装成 17 个 MCP 工具，供 Claude Desktop 等客户端接入；
 stdout 只写协议帧，日志一律走 stderr。
 
   wishframe_ping         进程、修订号与当前文件
@@ -216,6 +238,9 @@ stdout 只写协议帧，日志一律走 stderr。
   wishframe_check        几何与文本体检（恒返回按页分组的报告，单页时只有一页）
   wishframe_snapshot     页面 SVG 线框快照
   wishframe_schema       完整的写入自描述（与 wf schema 同源）
+  wishframe_kit_list     自定义控件集与其中的控件
+  wishframe_kit_stamp    把一个自定义控件放到画布上（整组一笔事务）
+  wishframe_kit_save     把一组节点存成自定义控件
 
 wishframe_patch 的 dry_run 只在文档副本上试跑（不落盘、不自动保存），
 check 会把受影响页面的体检结果一并返回，page_id 作为未写 page_id 的 op 的默认值。

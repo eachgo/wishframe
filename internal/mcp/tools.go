@@ -39,6 +39,9 @@ const (
 	ToolSearch      = "wishframe_search"
 	ToolUndo        = "wishframe_undo"
 	ToolRedo        = "wishframe_redo"
+	ToolKitList     = "wishframe_kit_list"
+	ToolKitStamp    = "wishframe_kit_stamp"
+	ToolKitSave     = "wishframe_kit_save"
 )
 
 // ToolNames 按定义顺序列出全部工具名。
@@ -47,6 +50,8 @@ var ToolNames = []string{
 	ToolAnnotations, ToolCheck, ToolSnapshot, ToolSchema,
 	// 三个 M-02 新增工具排在末尾，与 defineTools 的顺序保持一致。
 	ToolSearch, ToolUndo, ToolRedo,
+	// M5.5 自定义控件集。
+	ToolKitList, ToolKitStamp, ToolKitSave,
 }
 
 // 空对象的 JSON Schema（ping / summary 不需要参数）。
@@ -347,6 +352,66 @@ func (s *Server) defineTools() []Tool {
 				"empty.",
 			InputSchema: json.RawMessage(emptySchema),
 			Call:        s.toolRedo,
+		},
+		{
+			Name: ToolKitList,
+			Description: "List the user's custom control kits (stencils): each kit with its " +
+				"stencils' id, name, size and node count. The library lives outside the " +
+				"document, so this works offline and for every project. Pass kit_id to " +
+				"inspect one kit only.",
+			InputSchema: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"kit_id": {"type": "string", "description": "Only this kit. Omit to list every kit."}
+				},
+				"additionalProperties": false
+			}`),
+			Call: s.toolKitList,
+		},
+		{
+			Name: ToolKitStamp,
+			Description: "Place a custom control (stencil) on the page as one atomic transaction: " +
+				"the whole subtree is offset, every node gets a fresh unique id and a page-unique " +
+				"name, and one doc.undo reverts the entire group. Omit x/y to let the server pick " +
+				"a free spot inside the parent. Works offline (--headless) and against a running GUI.",
+			InputSchema: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"stencil_id": {"type": "string", "description": "Stencil id from wishframe_kit_list."},
+					"kit_id": {"type": "string", "description": "Kit id; omit to search every kit."},
+					"page": {"type": "string", "description": "Target page id or name. Defaults to the only page."},
+					"x": {"type": "number", "description": "Left edge in page-absolute coordinates. Omit for a free spot."},
+					"y": {"type": "number", "description": "Top edge in page-absolute coordinates."},
+					"parent_id": {"type": "string", "description": "Container node to place into. Defaults to the page root."}
+				},
+				"required": ["stencil_id"],
+				"additionalProperties": false
+			}`),
+			Call: s.toolKitStamp,
+		},
+		{
+			Name: ToolKitSave,
+			Description: "Save a group of nodes as a reusable custom control. Either pass page + " +
+				"node_ids to extract from the document, or pass nodes to store a subtree you built " +
+				"yourself. Coordinates are normalised to the top-left corner and link_page / dynamic " +
+				"states are stripped, so the stencil stays valid in other projects.",
+			InputSchema: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"name": {"type": "string", "description": "Stencil name (required)."},
+					"node_ids": {"type": "array", "items": {"type": "string"}, "description": "Nodes to extract (their subtrees come along)."},
+					"nodes": {"type": "array", "items": {"type": "object"}, "description": "Subtrees given directly instead of node_ids."},
+					"page": {"type": "string", "description": "Source page for node_ids. Defaults to the only page."},
+					"kit_id": {"type": "string", "description": "Target kit id. Defaults to personal."},
+					"kit_name": {"type": "string", "description": "Display name when the kit is created."},
+					"stencil_id": {"type": "string", "description": "Stencil id; defaults to a slug of the name. Same id overwrites."},
+					"description": {"type": "string", "description": "What this control is for."},
+					"tags": {"type": "array", "items": {"type": "string"}, "description": "Tags for filtering in the panel."}
+				},
+				"required": ["name"],
+				"additionalProperties": false
+			}`),
+			Call: s.toolKitSave,
 		},
 	}
 }
@@ -742,4 +807,76 @@ func decodeArgs(raw json.RawMessage, into any) error {
 		return fmt.Errorf("invalid arguments: %w", err)
 	}
 	return nil
+}
+
+// ── 自定义控件集（M5.5） ───────────────────────────────────────────────────
+
+func (s *Server) toolKitList(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		KitID string `json:"kit_id"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	var out bridge.KitListResult
+	if err := s.caller.Call(ctx, bridge.MethodKitList, bridge.KitListParams{KitID: args.KitID}, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Server) toolKitStamp(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		StencilID string  `json:"stencil_id"`
+		KitID     string  `json:"kit_id"`
+		Page      string  `json:"page"`
+		X         float64 `json:"x"`
+		Y         float64 `json:"y"`
+		ParentID  string  `json:"parent_id"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	var out bridge.KitStampResult
+	if err := s.caller.Call(ctx, bridge.MethodKitStamp, bridge.KitStampParams{
+		Page: args.Page, KitID: args.KitID, StencilID: args.StencilID,
+		X: args.X, Y: args.Y, ParentID: args.ParentID,
+	}, &out); err != nil {
+		return nil, err
+	}
+	// 无头模式（--file --headless）没有 GUI 代劳保存：落盘否则改动只活在内存里。
+	if s.autosave != nil {
+		if err := s.autosave(ctx); err != nil {
+			return nil, fmt.Errorf("kit.stamp applied (revision %d) but saving failed: %w",
+				out.Revision, err)
+		}
+	}
+	return out, nil
+}
+
+func (s *Server) toolKitSave(ctx context.Context, raw json.RawMessage) (any, error) {
+	var args struct {
+		Name        string           `json:"name"`
+		NodeIDs     []string         `json:"node_ids"`
+		Nodes       []*document.Node `json:"nodes"`
+		Page        string           `json:"page"`
+		KitID       string           `json:"kit_id"`
+		KitName     string           `json:"kit_name"`
+		StencilID   string           `json:"stencil_id"`
+		Description string           `json:"description"`
+		Tags        []string         `json:"tags"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := s.caller.Call(ctx, bridge.MethodKitSave, bridge.KitSaveParams{
+		KitID: args.KitID, KitName: args.KitName, Page: args.Page,
+		NodeIDs: args.NodeIDs, Nodes: args.Nodes,
+		StencilID: args.StencilID, Name: args.Name,
+		Description: args.Description, Tags: args.Tags,
+	}, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
