@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -132,5 +134,90 @@ func TestStartupWithUnreadableFileKeepsRunning(t *testing.T) {
 	}
 	if _, ok := app2.Controller().Page(); !ok {
 		t.Fatal("corrupt file left no usable page")
+	}
+}
+
+// TestMygoManifestForDesktopDistribution 打包清单必须能支撑"双击打开"与
+// 纯原生 Linux 安装包：两种原型后缀都注册、Linux 不依赖 WebKitGTK。
+func TestMygoManifestForDesktopDistribution(t *testing.T) {
+	root := filepath.Join("..", "..")
+	data, err := os.ReadFile(filepath.Join(root, "mygo.json"))
+	if err != nil {
+		t.Fatalf("read mygo.json: %v", err)
+	}
+	var m struct {
+		Name             string `json:"name"`
+		Slug             string `json:"slug"`
+		Identifier       string `json:"identifier"`
+		Version          string `json:"version"`
+		Copyright        string `json:"copyright"`
+		Publisher        string `json:"publisher"`
+		License          string `json:"license"`
+		Icon             string `json:"icon"`
+		Main             string `json:"main"`
+		FileAssociations []struct {
+			Ext      []string `json:"ext"`
+			Name     string   `json:"name"`
+			MimeType string   `json:"mimeType"`
+		} `json:"fileAssociations"`
+		Linux struct {
+			WebView *bool    `json:"webview"`
+			Formats []string `json:"formats"`
+		} `json:"linux"`
+	}
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatalf("parse mygo.json: %v", err)
+	}
+
+	for _, field := range []struct{ name, value string }{
+		{"name", m.Name}, {"slug", m.Slug}, {"identifier", m.Identifier},
+		{"version", m.Version}, {"copyright", m.Copyright},
+		{"publisher", m.Publisher}, {"license", m.License},
+		{"icon", m.Icon}, {"main", m.Main},
+	} {
+		if strings.TrimSpace(field.value) == "" {
+			t.Errorf("mygo.json: %s is empty", field.name)
+		}
+	}
+	if m.License != "MIT" {
+		t.Errorf("license = %q, want MIT (the repo ships LICENSE)", m.License)
+	}
+	if !strings.HasPrefix(m.Main, "./cmd/") {
+		t.Errorf("main = %q, want ./cmd/<entry>", m.Main)
+	}
+
+	// 文件关联：只注册原型后缀，不能抢 .json（那会接管所有 JSON 文件）。
+	exts := map[string]bool{}
+	for _, fa := range m.FileAssociations {
+		for _, e := range fa.Ext {
+			exts[e] = true
+		}
+		if strings.TrimSpace(fa.Name) == "" {
+			t.Errorf("a file association has no name: %+v", fa)
+		}
+	}
+	for _, want := range []string{"wfp", "wishframe"} {
+		if !exts[want] {
+			t.Errorf("fileAssociations lacks .%s", want)
+		}
+	}
+	for _, forbidden := range []string{"json", "wfkit"} {
+		if exts[forbidden] {
+			t.Errorf("fileAssociations must not claim .%s", forbidden)
+		}
+	}
+
+	// Linux 纯原生：不依赖 WebKitGTK，产出 deb + rpm。
+	if m.Linux.WebView == nil || *m.Linux.WebView {
+		t.Error("linux.webview must be explicitly false (native UI needs no WebKitGTK)")
+	}
+	has := map[string]bool{}
+	for _, f := range m.Linux.Formats {
+		has[f] = true
+	}
+	for _, want := range []string{"deb", "rpm"} {
+		if !has[want] {
+			t.Errorf("linux.formats lacks %q: %v", want, m.Linux.Formats)
+		}
 	}
 }

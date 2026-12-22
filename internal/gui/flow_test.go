@@ -1,12 +1,14 @@
 package gui
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/eachgo/wishframe/internal/document"
 	"github.com/eachgo/wishframe/internal/kit"
+	"github.com/eachgo/wishframe/internal/storage"
 )
 
 // flowApp 造一份两页互跳的文档，并返回窗口。
@@ -217,3 +219,252 @@ func contains(haystack, needle string) bool {
 }
 
 var _ = kit.DefaultKitID
+
+// TestNavDepthTracksStack 「← 返回」按钮靠信号驱动：栈深变化要跟着走。
+func TestNavDepthTracksStack(t *testing.T) {
+	a, tt := flowApp(t)
+	if got := a.navDepth.Peek(); got != 0 {
+		t.Fatalf("initial navDepth = %d", got)
+	}
+	a.pushNavBack("p_a")
+	if got := a.navDepth.Get(); got != 1 {
+		t.Fatalf("navDepth after push = %d", got)
+	}
+	// 同一页连续压栈不重复。
+	a.pushNavBack("p_a")
+	if got := a.navDepth.Get(); got != 1 {
+		t.Fatalf("navDepth after a duplicate push = %d", got)
+	}
+	// 按钮此时应当可点（Disabled 读的是信号）。
+	tt.Frame()
+	if err := tt.Click("← 返回"); err != nil {
+		t.Fatalf("click 返回: %v", err)
+	}
+	tt.Frame()
+	if got := a.navDepth.Get(); got != 0 {
+		t.Fatalf("navDepth after going back = %d", got)
+	}
+	// 清空也同步。
+	a.pushNavBack("p_b")
+	a.clearNavBack()
+	if got := a.navDepth.Get(); got != 0 {
+		t.Fatalf("navDepth after clear = %d", got)
+	}
+}
+
+// TestCopyFlowMermaidUsesWindowClipboard 没有测试钩子时走真实窗口的剪贴板。
+func TestCopyFlowMermaidUsesWindowClipboard(t *testing.T) {
+	a, tt := flowApp(t)
+	tt.Frame()
+	if a.viewCtx.Load() == nil {
+		t.Fatal("the view context was not captured")
+	}
+	a.clipboard = nil
+	a.copyFlowMermaid()
+	if !contains(a.msg.Peek(), "已复制") {
+		t.Fatalf("message = %q, want a copy confirmation", a.msg.Peek())
+	}
+}
+
+// TestFlowCardListsOutEdgesWithDedup 卡片列出具体出边（按目标去重）并可点击跳页。
+func TestFlowCardListsOutEdgesWithDedup(t *testing.T) {
+	a, tt := flowApp(t)
+	// 再加一个指向同一目标的按钮：图上仍只应显示一条 → 目标。
+	first := a.ctl.Document().Pages[0].ID
+	target := a.ctl.Document().Pages[1].ID
+	if _, err := a.ctl.AddWidget(document.KindButton); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ctl.SetSelectedPropText(propLinkPage, target); err != nil {
+		t.Fatal(err)
+	}
+	graph := document.BuildFlow(a.ctl.Document())
+	edges := distinctEdges(graph, first)
+	if len(edges) != 1 || edges[0].ToPage != target {
+		t.Fatalf("distinct edges = %+v, want one edge to %s", edges, target)
+	}
+	if err := a.ctl.SetPage(first); err != nil {
+		t.Fatal(err)
+	}
+	a.flowMode.Set(true)
+	tt.Frame()
+	if !containsJoined(tt.Texts(), "→ 详情（") {
+		t.Fatalf("flow card does not list the out edge: %v", tt.Texts())
+	}
+	// 点那行目标：退出 Flow 并跳过去。
+	if err := tt.Click("前往 详情"); err != nil {
+		t.Fatalf("click the out edge: %v", err)
+	}
+	tt.Frame()
+	if a.flowMode.Peek() {
+		t.Fatal("clicking an out edge did not leave the flow view")
+	}
+	if got := a.ctl.PageID(); got != target {
+		t.Fatalf("page = %q, want %q", got, target)
+	}
+}
+
+// TestFlowCardFoldsExtraEdges 超过 4 条折叠成「另有 K 条」。
+func TestFlowCardFoldsExtraEdges(t *testing.T) {
+	a := newTestApp(t)
+	first := a.ctl.Document().Pages[0].ID
+	var targets []string
+	for i := 0; i < 6; i++ {
+		if _, err := a.ctl.AddPage(""); err != nil {
+			t.Fatal(err)
+		}
+		page, ok := a.ctl.Page()
+		if !ok {
+			t.Fatal("no page after AddPage")
+		}
+		targets = append(targets, page.ID)
+	}
+	for _, target := range targets {
+		if err := a.ctl.SetPage(first); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.ctl.AddWidget(document.KindButton); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.ctl.SetSelectedPropText(propLinkPage, target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	graph := document.BuildFlow(a.ctl.Document())
+	if got := len(distinctEdges(graph, first)); got != 6 {
+		t.Fatalf("edges = %d", got)
+	}
+	a.flowMode.Set(true)
+	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
+	tt.Frame()
+	if !containsJoined(tt.Texts(), "另有 2 条") {
+		t.Fatalf("extra edges were not folded: %v", tt.Texts())
+	}
+}
+
+// TestOpenLoadedDocumentResetsNav 打开内置示例要清返回栈并退出 Flow。
+func TestOpenLoadedDocumentResetsNav(t *testing.T) {
+	a, _ := flowApp(t)
+	a.pushNavBack("p_a")
+	a.flowMode.Set(true)
+	a.openLoadedDocument(NewDefaultDocument(), "示例")
+	if len(a.navBack) != 0 || a.navDepth.Peek() != 0 {
+		t.Fatalf("navBack = %v depth = %d", a.navBack, a.navDepth.Peek())
+	}
+	if a.flowMode.Peek() {
+		t.Fatal("the flow view survived opening a document")
+	}
+}
+
+// containsJoined 在若干文本里找子串。
+func containsJoined(texts []string, needle string) bool {
+	for _, t := range texts {
+		if contains(t, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestOpenExternalFileCleanState 干净文档：直接打开并把视图适配好。
+func TestOpenExternalFileCleanState(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ext.wishframe.json")
+	doc := document.NewDocument("ext")
+	doc.Pages = []document.Page{{ID: "p_x", Name: "外部页", Viewport: document.Viewport{W: 400, H: 300},
+		Root: &document.Node{ID: "n_x", Name: "root", Kind: document.KindContainer,
+			Rect: document.Rect{W: 400, H: 300}}}}
+	if err := storage.OpenStore(path).Save(path, doc); err != nil {
+		t.Fatal(err)
+	}
+	a := newTestApp(t)
+	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
+	tt.Frame()
+	a.pushNavBack("p_old")
+	a.flowMode.Set(true)
+
+	a.OpenExternalFile(path)
+	tt.Frame()
+	if got := a.ctl.PageID(); got != "p_x" {
+		t.Fatalf("page = %q, want the opened document's page", got)
+	}
+	if len(a.navBack) != 0 || a.flowMode.Peek() {
+		t.Fatalf("nav state survived: navBack=%v flow=%v", a.navBack, a.flowMode.Peek())
+	}
+	if !contains(a.msg.Peek(), "已打开") {
+		t.Fatalf("message = %q", a.msg.Peek())
+	}
+}
+
+// TestOpenExternalFileDirtyAsksFirst 脏文档：先弹未保存确认，改动不丢。
+func TestOpenExternalFileDirtyAsksFirst(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ext2.wishframe.json")
+	doc := document.NewDocument("ext2")
+	doc.Pages = []document.Page{{ID: "p_y", Name: "外部页2", Viewport: document.Viewport{W: 400, H: 300},
+		Root: &document.Node{ID: "n_y", Name: "root", Kind: document.KindContainer,
+			Rect: document.Rect{W: 400, H: 300}}}}
+	if err := storage.OpenStore(path).Save(path, doc); err != nil {
+		t.Fatal(err)
+	}
+	a := newTestApp(t)
+	a.ctl.SaveAs(filepath.Join(dir, "current.wishframe.json"))
+	if _, err := a.ctl.AddWidget(document.KindButton); err != nil {
+		t.Fatal(err)
+	}
+	if !a.ctl.Dirty() {
+		t.Fatal("the fixture should be dirty")
+	}
+	before := a.ctl.PageID()
+
+	a.OpenExternalFile(path)
+	if a.confirmOpen.Peek() != true {
+		t.Fatal("opening over a dirty document did not ask for confirmation")
+	}
+	// 尚未确认：文档必须原样。
+	if got := a.ctl.PageID(); got != before {
+		t.Fatalf("the document was replaced before confirmation (page %q)", got)
+	}
+	// 取消：什么都不变。
+	a.confirmCancel()
+	if a.ctl.PageID() != before {
+		t.Fatal("cancelling the confirmation still switched documents")
+	}
+	// 再来一次并确认：这次真的打开（改动被放弃）。
+	a.OpenExternalFile(path)
+	a.confirmDiscard()
+	if got := a.ctl.PageID(); got != "p_y" {
+		t.Fatalf("page = %q, want the opened document's page", got)
+	}
+}
+
+// TestOpenExternalFileInvalidPath 打不开的文件只留状态栏错误，不崩不换文档。
+func TestOpenExternalFileInvalidPath(t *testing.T) {
+	a := newTestApp(t)
+	before := a.ctl.PageID()
+	a.OpenExternalFile(filepath.Join(t.TempDir(), "nope.wishframe.json"))
+	if got := a.ctl.PageID(); got != before {
+		t.Fatalf("an invalid path switched the document to %q", got)
+	}
+	if a.msgLevel.Peek() != msgError || a.msg.Peek() == "" {
+		t.Fatalf("message = %q level = %q", a.msg.Peek(), a.msgLevel.Peek())
+	}
+}
+
+// TestOpenExternalFileSamePath 重复打开同一个文件：只提示，不重载。
+func TestOpenExternalFileSamePath(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "same.wishframe.json")
+	a := newTestApp(t)
+	if err := a.ctl.SaveAs(path); err != nil {
+		t.Fatal(err)
+	}
+	rev := a.ctl.Revision()
+	a.OpenExternalFile(path)
+	if a.ctl.Revision() != rev {
+		t.Fatalf("re-opening the same file reloaded it (revision %d)", a.ctl.Revision())
+	}
+	if !contains(a.msg.Peek(), "已经打开") {
+		t.Fatalf("message = %q", a.msg.Peek())
+	}
+}

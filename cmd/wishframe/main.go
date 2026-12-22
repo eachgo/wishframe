@@ -54,9 +54,33 @@ func main() {
 	app := gui.NewAppWithLoad(opts.path)
 
 	var srv *bridge.Server
+	// win / ready 用于处理文件关联的冷启动竞态：macOS 会在 WhenReady **之前**
+	// 发 OnOpenFile（双击 .wfp 启动时就是这样）。窗口没建好之前先把路径暂存，
+	// 就绪后立刻补上打开动作。
+	var win *mygo.Window
+	var ready bool
+	var pendingPath string
+
+	// openedFromCLI 记录"命令行已经打开过的那份文件"：OnOpenFile 对同一个文件
+	// 的重复通知不该再加载一次（会平白重置视图与脏标记）。
+	openedFromCLI := opts.path
+
+	mygo.App.OnOpenFile(func(path string) {
+		if !ready || win == nil {
+			pendingPath = path
+			return
+		}
+		if gui.SameDocumentPath(path, app.Controller().Path()) {
+			// 已经打开的那份：只把窗口提到前面。
+			win.Focus()
+			return
+		}
+		app.OpenExternalFile(path)
+		win.Focus()
+	})
 
 	mygo.App.WhenReady(func() {
-		win := mygo.NewWindow(mygo.WindowOptions{
+		win = mygo.NewWindow(mygo.WindowOptions{
 			Title:     app.Title(),
 			Width:     gui.AppWindowWidth,
 			Height:    gui.AppWindowHeight,
@@ -67,6 +91,14 @@ func main() {
 		})
 		// 文件名与未保存标记跟着文档状态走，原生标题栏始终说实话。
 		app.OnTitle(win.SetTitle)
+		// 窗口已就绪：补上冷启动期间收到的文件（双击 .wfp 启动）。
+		ready = true
+		if pendingPath != "" {
+			if !gui.SameDocumentPath(pendingPath, openedFromCLI) {
+				app.OpenExternalFile(pendingPath)
+			}
+			pendingPath = ""
+		}
 		// 原生打开/另存为对话框（U-102）：不注入时 App 会退回手动输入路径。
 		open, save := gui.NativeFilePicker(win)
 		app.SetFilePicker(open, save)

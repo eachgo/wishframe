@@ -323,7 +323,25 @@ annotations.json      {annotations[]}
 Bridge 方法：`kit.list`、`kit.get`、`kit.save`（从 `page`+`node_ids` 提取，或直接给 `nodes`）、
 `kit.stamp`（`page` / `kit_id` / `stencil_id` / `x` / `y` / `parent_id`，省略坐标自动找空位）、
 `kit.delete`（给 `stencil_id` 删一个控件，不给就删整个控件集）。CLI 是 `wf kit …`（见 §6.4），
-MCP 是 `wishframe_kit_list` / `wishframe_kit_stamp` / `wishframe_kit_save`（共 17 个工具）。
+MCP 是 `wishframe_kit_list` / `wishframe_kit_stamp` / `wishframe_kit_save`（共 18 个工具，另一个是 `wishframe_flow`）。
+
+### 4.2 桌面分发与文件关联
+
+- **文件关联**（`mygo.json` 的 `fileAssociations`）：`.wfp` 与 `.wishframe` 两个原型后缀，
+  MIME `application/x-wishframe-prototype`。**不注册** `.json` 或 `.wfkit.json`——抢通用
+  JSON 关联会毁掉别人的工具链。
+- **双击打开**：`cmd/wishframe` 注册 `mygo.App.OnOpenFile`。macOS 可能在 `WhenReady`
+  **之前**就发事件（双击 .wfp 冷启动），因此入口先暂存路径、窗口就绪后再打开；
+  运行中再收到事件时若同一文件只置顶窗口，否则走 `App.OpenExternalFile`。
+- **不静默覆盖**：`OpenExternalFile` 在文档有未保存改动时复用「打开」的未保存确认，
+  用户确认/保存后才加载；失败只写状态栏。
+- **Linux 纯原生**：`linux.webview: false` → 包只依赖 GTK（实测 DEB 的 `Depends` 是
+  `libgtk-4-1`，不含 WebKitGTK）；`linux.formats: ["deb", "rpm"]`。
+- **发布产物**（`release.yml`，全部 `CGO_ENABLED=0`、`MYGO_LDFLAGS` 注入版本）：
+  Windows `wishframe-setup-<ver>-amd64.exe`（NSIS）、macOS `<ver>-darwin-arm64.dmg`、
+  Linux `wishframe_<ver>_amd64.deb` + `wishframe-<ver>-1.x86_64.rpm`；另有三平台便携
+  `zip`/`tar.gz`（含 GUI + `wf` + README + LICENSE）。全部汇总到 `dist/` 并写
+  `SHA256SUMS.txt`、`sha256sum -c` 自检。**不做自动更新**（推迟到后续里程碑）。
 
 ## 5. 人类交互平面（`mygo` GUI 规格）
 
@@ -748,7 +766,8 @@ wf --file app.wfp --headless snapshot --out preview.svg       # 5 出图肉眼�
 | M5.4 版本收口与发布流 | 版本单一真源（`internal/bridge.defaultVersion` = `mygo.json` = `0.5.0`）、`-ldflags` 注入、`wf version`、`.github/workflows/release.yml`（三平台零 cgo + SHA256SUMS） | `TestVersion*` 全绿；本地实测 `-X main.buildVersion` 与 `MYGO_LDFLAGS` 注入均生效 | ✅ |
 | M5.5 自定义控件与控件集 | `.wfkit.json` 全局库（`WISHFRAME_KIT_DIR`）、`kit.list/get/save/stamp/delete`、`wf kit` 子命令组、3 个 MCP 工具（17 个）、GUI 控件集面板与「存为控件」 | `internal/kit` 提取/放置/存储单测全绿；放置整组可一次撤销 | ✅ |
 | M5.6 页面流与预览返回栈 | `doc.flow`（JSON / Mermaid）、`wf flow`、`wishframe_flow`、GUI 流程视图（分层卡片 + 断链告警）与 `Alt+←` 返回栈 | `internal/document/flow_test.go` 覆盖空文档/环路/断链/重复目标/Mermaid 稳定性 | ✅ |
-| M5.7 更强的跳转表达 | 页面跳转连线（Flow，Axure 式箭头）、安装器与自动更新 | 待定 | — |
+| M5.7 原生桌面分发 | `.wfp` / `.wishframe` 文件关联（双击打开、冷启动竞态、脏文档先确认）、`App.OnOpenFile`、NSIS / DMG / DEB+RPM 原生安装包、`linux.webview: false` | `release.yml` 三平台产出安装包并 `sha256sum -c` 校验；`TestMygoManifestForDesktopDistribution` 盯住清单 | ✅ |
+| M5.8 更强的跳转表达 | 页面跳转连线（Flow，Axure 式箭头）、安装器与自动更新 | 待定 | — |
 
 ### 8.1 验证矩阵
 
@@ -799,5 +818,5 @@ wf --file app.wfp --headless snapshot --out preview.svg       # 5 出图肉眼�
 
 | # | 事项 | 现状与倾向 |
 | :--- | :--- | :--- |
-| 4 | 页面跳转连线（Flow） | **留待 M5 评估**。当前用 `behavior` 批注记录"点这个按钮去哪里"，动态状态已能表达同一区域的不同分支；要不要引入 Axure 式的连线取决于分发阶段的实际需求 |
+| 4 | 页面跳转连线（Flow） | **已落地（M5.6）**：只读的推导视图——`doc.flow` / `wf flow` / `wishframe_flow` 出图（JSON 或 Mermaid），GUI「流程」按钮看分层卡片与出边目标，`Alt+←` 走返回栈。**不引入** Axure 式的连线编辑器：跳转关系已经由 `props.link_page` 表达（`behavior` 批注补文字说明），再画一遍线只会多出一份要同步的状态 |
 

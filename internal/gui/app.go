@@ -230,6 +230,9 @@ type App struct {
 	flowMode *ui.Signal[bool]
 	// navBack 是预览跳转的返回栈（Ctrl/⌘+点击走过页时压入）。
 	navBack []string
+	// navDepth 让「← 返回」按钮跟着栈深响应式变亮/变灰：按钮的 Disabled
+	// 必须读信号，直接读切片字段只会在构建那一帧求值一次。
+	navDepth *ui.Signal[int]
 	// clipboard 由入口注入（复制 Mermaid 用）；为 nil 时退化为提示。
 	clipboard func(string) error
 
@@ -522,6 +525,7 @@ func NewAppWithController(c *Controller) *App {
 		kitQuery:          ui.NewSignal(""),
 		kitVersion:        ui.NewSignal(0),
 		flowMode:          ui.NewSignal(false),
+		navDepth:          ui.NewSignal(0),
 		kitErr:            ui.NewSignal(""),
 		kitConfirm:        ui.NewSignal(""),
 		kitSaveOpen:       ui.NewSignal(false),

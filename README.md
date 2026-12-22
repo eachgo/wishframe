@@ -78,6 +78,22 @@ wf pack   testdata/sample.wishframe.json proto.wfp
 wf unpack proto.wfp back.wishframe.json
 ```
 
+## 下载与安装
+
+发版产物来自 `.github/workflows/release.yml`（三平台零 cgo 构建）：
+
+| 平台 | 原生安装包（推荐给使用者） | 便携包（开发者 / CI） |
+| :--- | :--- | :--- |
+| Windows | `wishframe-setup-<ver>-amd64.exe`（NSIS 安装程序，注册文件关联） | `wishframe-<ver>-windows-amd64.zip` |
+| macOS | `wishframe-<ver>-darwin-arm64.dmg`（拖进 Applications） | `wishframe-<ver>-darwin-arm64.tar.gz` |
+| Linux | `wishframe_<ver>_amd64.deb` / `wishframe-<ver>-1.x86_64.rpm` | `wishframe-<ver>-linux-amd64.tar.gz` |
+
+- 原生安装包会注册 `.wfp` / `.wishframe` 的文件关联：**双击原型文件即用 Wishframe 打开**
+  （Windows 与 Linux 安装时注册，macOS 随 `.app` 的 Info.plist 生效）。
+- 便携包解压后同时拿到 GUI（`wishframe`）与 `wf` CLI，适合放进 `PATH` 做脚本与智能体接入。
+- Linux 包只依赖 GTK（`linux.webview: false`）：愿型是纯原生 GPU UI，不拉 WebKitGTK。
+- 所有产物都在 `SHA256SUMS.txt` 里，发布页可校验。
+
 ## 从源码构建
 
 Go 1.27+；生产构建零 cgo（`-race` 测试本身需要 C 工具链）。

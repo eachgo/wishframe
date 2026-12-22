@@ -152,83 +152,141 @@ jobs:
           # tag 与 mygo.json 不一致时以 tag 为准，并在日志里留痕。
           sed -i.bak "s/\"version\": *\"[^\"]*\"/\"version\": \"$VERSION\"/" mygo.json
 
-      - name: Build Wishframe (windows, mygo packager)
+      # Windows 的 NSIS 安装包需要 makensis；没有时 mygo 会自己下载一份。
+      - name: NSIS preflight (windows)
         if: matrix.archive == 'zip'
         shell: bash
         run: |
-          # MYGO_LDFLAGS 排在 mygo 自己的 -ldflags 之后，因此这里的 -X 生效。
-          export MYGO_LDFLAGS="-X main.buildVersion=$VERSION"
-          go tool mygo build -skip-installer -skip-build-command -platform windows/amd64
-          ls -l build/windows-amd64/
-
-      - name: Build Wishframe (darwin / linux)
-        if: matrix.archive != 'zip'
-        shell: bash
-        run: |
-          mkdir -p stage
-          go build -trimpath -ldflags "-s -w -X main.buildVersion=$VERSION" \
-            -o "stage/wishframe" ./cmd/wishframe
-          # 不在这里跑 GUI 二进制：Linux/macOS runner 上没有窗口系统，跑起来
-          # 只会得到一句与构建无关的显示错误。改为确认注入的版本号确实进了
-          # 二进制（-X 写进 rodata），确定性更好。
-          if ! grep -aq "$VERSION" stage/wishframe; then
-            echo "::error::the injected version $VERSION is not in stage/wishframe"
-            exit 1
+          if command -v makensis >/dev/null 2>&1; then
+            echo "makensis: $(makensis -VERSION)"
+          else
+            echo "makensis not found; mygo build downloads NSIS on Windows"
           fi
 
-      - name: Build wf
+      # ── 原生安装包（mygo 打包器）：Windows NSIS / macOS DMG / Linux DEB+RPM ──
+      #
+      # 一条命令产出该平台的原生安装包，版本号靠 MYGO_LDFLAGS 注入
+      # （它排在 mygo 自己的 -ldflags 之后，因此 -X 生效）。
+      - name: Build native installer (mygo)
+        shell: bash
+        env:
+          MYGO_LDFLAGS: "-X main.buildVersion=${{ env.VERSION }}"
+        run: |
+          set -euo pipefail
+          go tool mygo build -skip-build-command -platform ${{ matrix.platform }}
+          echo "--- build tree:"
+          find build -maxdepth 2 -type f | sort
+
+      # ── 便携包（开发者 / CLI 用户：解压即用） ────────────────────────────────
+      - name: Stage portable payload
         shell: bash
         run: |
-          mkdir -p stage
-          go build -trimpath -ldflags "-s -w -X main.buildVersion=$VERSION" \
+          set -euo pipefail
+          mkdir -p stage out
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            cp build/windows-amd64/Wishframe.exe stage/wishframe.exe
+            binary=stage/wishframe.exe
+          else
+            # macOS/Linux 的 .app 里也有可执行文件，但便携包要的是"单个二进制"：
+            # 直接 go build 一份，路径可控、也不必拆包。
+            go build -trimpath -ldflags "-s -w -X main.buildVersion=${{ env.VERSION }}" \
+              -o stage/wishframe ./cmd/wishframe
+            chmod +x stage/wishframe
+            binary=stage/wishframe
+          fi
+          if ! grep -aq "${{ env.VERSION }}" "$binary"; then
+            echo "::error::the injected version ${{ env.VERSION }} is not in $binary"
+            exit 1
+          fi
+          go build -trimpath -ldflags "-s -w -X main.buildVersion=${{ env.VERSION }}" \
             -o "stage/wf${{ matrix.archive == 'zip' && '.exe' || '' }}" ./cmd/wf
           "stage/wf${{ matrix.archive == 'zip' && '.exe' || '' }}" version
-
-      - name: Stage Windows payload
-        if: matrix.archive == 'zip'
-        shell: bash
-        run: |
-          cp build/windows-amd64/Wishframe.exe stage/wishframe.exe
-          if ! grep -aq "$VERSION" stage/wishframe.exe; then
-            echo "::error::the injected version $VERSION is not in Wishframe.exe"
-            exit 1
+          cp README.md stage/README.md
+          if [ -f LICENSE ]; then cp LICENSE stage/LICENSE; fi
+          if [ -f doc/releases/${{ env.VERSION }}.md ]; then
+            cp "doc/releases/${{ env.VERSION }}.md" "stage/release-notes.md"
           fi
-          cp README.md stage/README.md || true
-          if [ -f LICENSE ]; then cp LICENSE stage/LICENSE; fi
           ls -l stage/
 
-      - name: Stage POSIX payload
-        if: matrix.archive != 'zip'
-        shell: bash
-        run: |
-          cp README.md stage/README.md || true
-          if [ -f LICENSE ]; then cp LICENSE stage/LICENSE; fi
-          chmod +x stage/wishframe stage/wf
-          ls -l stage/
-
-      - name: Pack zip
+      - name: Pack portable archive
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
           $name = "wishframe-$env:VERSION-${{ matrix.suffix }}.zip"
-          Compress-Archive -Path stage/* -DestinationPath $name -Force
-          Get-FileHash $name -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $name" } | Out-File -Encoding ascii "$name.sha256"
+          Compress-Archive -Path stage/* -DestinationPath "out/$name" -Force
 
-      - name: Pack tarball
+      - name: Pack portable tarball
         if: matrix.archive != 'zip'
         shell: bash
         run: |
-          name="wishframe-$VERSION-${{ matrix.suffix }}.tar.gz"
-          tar -C stage -czf "$name" .
-          shasum -a 256 "$name" | awk '{print $1"  "$2}' > "$name.sha256"
-          cat "$name.sha256"
+          set -euo pipefail
+          name="wishframe-${{ env.VERSION }}-${{ matrix.suffix }}.tar.gz"
+          tar -C stage -czf "out/$name" .
 
-      - name: Upload platform artifact
+      # ── 把原生安装包收进 out/（名称由打包器决定，按后缀找最稳） ─────────────
+      - name: Collect native installers
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          # 安装包的文件名由打包器决定（含版本号/架构），按后缀找最稳。
+          case "${{ matrix.platform }}" in
+            windows/*) find build -type f \( -iname '*setup*.exe' -o -iname '*installer*.exe' \) -exec cp {} out/ \; ;;
+            darwin/*)  find build -type f -iname '*.dmg' -exec cp {} out/ \; ;;
+            *)         find build -type f -iname '*.deb' -exec cp {} out/ \;
+                       find build -type f -iname '*.rpm' -exec cp {} out/ \; ;;
+          esac
+          echo "--- out/:"
+          ls -l out/
+
+      - name: Assert native installer exists
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ matrix.platform }}" in
+            windows/*)
+              ls out/*setup*.exe >/dev/null 2>&1 || { echo "::error::no NSIS installer (*setup*.exe) was produced"; ls -l build out; exit 1; } ;;
+            darwin/*)
+              ls out/*.dmg >/dev/null 2>&1 || { echo "::error::no .dmg was produced"; ls -l build out; exit 1; } ;;
+            *)
+              ls out/*.deb >/dev/null 2>&1 || { echo "::error::no .deb was produced"; ls -l build out; exit 1; }
+              ls out/*.rpm >/dev/null 2>&1 || { echo "::error::no .rpm was produced"; ls -l build out; exit 1; } ;;
+          esac
+
+      # 纯原生 UI：DEB 的 Depends 里不能出现 webkit（mygo.json 的 linux.webview=false）。
+      - name: Linux packages must not depend on WebKitGTK
+        if: matrix.platform == 'linux/amd64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          deb=$(ls out/*.deb | head -n1)
+          echo "--- $deb"
+          dpkg-deb -I "$deb" | sed -n '/Depends/p'
+          if dpkg-deb -I "$deb" | grep -qi webkit; then
+            echo "::error::$deb depends on WebKitGTK although linux.webview is false"
+            exit 1
+          fi
+
+      - name: Write checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd out
+          # 每个产物一行；release job 会把各平台的 .sha256 汇总成 SHA256SUMS.txt。
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum * > checksums.sha256
+          else
+            shasum -a 256 * > checksums.sha256
+          fi
+          cat checksums.sha256
+
+      - name: Upload platform artifacts
         uses: actions/upload-artifact@v4
         with:
           name: wishframe-${{ matrix.suffix }}
-          path: |
-            wishframe-${{ matrix.suffix }}.*
+          # 显式上传 out/ 里的全部产物：早先这里只匹配了缺版本号通配符的模式，
+          # 归档会被漏掉。所有东西都进 out/，glob 就不再依赖文件名拼接。
+          path: out/*
           if-no-files-found: error
 
   release:

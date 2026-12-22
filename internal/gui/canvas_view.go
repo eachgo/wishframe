@@ -502,6 +502,9 @@ func (a *App) openSample() {
 // 的情况下把改动写回某个安装目录。
 func (a *App) openLoadedDocument(doc *document.Document, label string) {
 	a.ctl.Reset(doc)
+	// 与 openFile 一致：换文档要丢掉上一份的返回栈，并退出只读的 Flow 视图。
+	a.clearNavBack()
+	a.flowMode.Set(false)
 	a.fitNow()
 	a.notifyOK("已打开%s", label)
 }

@@ -31,6 +31,14 @@ func (a *App) pushNavBack(pageID string) {
 	if len(a.navBack) > navBackLimit {
 		a.navBack = a.navBack[len(a.navBack)-navBackLimit:]
 	}
+	a.syncNavDepth()
+}
+
+// syncNavDepth 把栈深写进信号（按钮的可用状态靠它）。
+func (a *App) syncNavDepth() {
+	if a.navDepth != nil {
+		a.navDepth.Set(len(a.navBack))
+	}
 }
 
 // navBackTo 返回上一页（栈空时什么也不做）。
@@ -41,6 +49,7 @@ func (a *App) navBackTo() {
 	}
 	target := a.navBack[len(a.navBack)-1]
 	a.navBack = a.navBack[:len(a.navBack)-1]
+	a.syncNavDepth()
 	page, ok := a.ctl.Document().FindPage(target)
 	if !ok {
 		a.notify("上一页已不存在（%s）", target)
@@ -56,7 +65,10 @@ func (a *App) navBackTo() {
 }
 
 // clearNavBack 清空返回栈（换文档时调用）。
-func (a *App) clearNavBack() { a.navBack = nil }
+func (a *App) clearNavBack() {
+	a.navBack = nil
+	a.syncNavDepth()
+}
 
 // flowButton 是工具栏的「流程」开关：切换只读的页面流视图。
 func (a *App) flowButton() {
@@ -84,7 +96,7 @@ func (a *App) navBackButton() {
 	ui.Button("← 返回").
 		Style(compactButtonSty).
 		Tooltip("回到上一页（Alt+←）。只在用跳转走过页之后可用").
-		Disabled(func() bool { return len(a.navBack) == 0 }).
+		Disabled(func() bool { return a.navDepth.Get() == 0 }).
 		OnClick(a.navBackTo)
 }
 
@@ -169,6 +181,9 @@ func flowColumns(g document.FlowGraph) [][]string {
 
 // flowView 是画布区在 Flow 模式下的内容。
 func (a *App) flowView() {
+	// 订阅文档快照：智能体经 Bridge 改了页面或跳转时，Flow 视图也要跟着刷新
+	// （否则会停在"打开那一刻"的图上）。
+	_ = a.snap.Get()
 	graph := document.BuildFlow(a.ctl.Document())
 	ui.Column().
 		Style(s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Direction(s.Vertical),
@@ -251,11 +266,52 @@ func (a *App) flowCard(graph document.FlowGraph, pageID string) {
 			})
 			meta := fmt.Sprintf("%d 个部件 · 入 %d / 出 %d", page.WidgetCount, page.InDegree, page.OutDegree)
 			ui.Text(meta).Style(s.Of(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)))
+			// 具体出边：去重后最多显示 4 条，超出的折叠成一句话。每条都能点，
+			// 比"出 3"这种数字有用得多——看图的人想知道的是"能去哪儿"。
+			for i, edge := range distinctEdges(graph, page.ID) {
+				if i >= 4 {
+					break
+				}
+				target := edge.ToPage
+				row := ui.ButtonBase().
+					Label(fmt.Sprintf("前往 %s", edge.ToPageName)).
+					Tooltip(fmt.Sprintf("跳到 %s（触发：%s）", edge.ToPageName, edge.Trigger)).
+					Style(s.Of(s.Padding(gapTight, 0), s.MinHeight(24), s.Cursor(s.CursorPointer))).
+					OnClick(func() { a.flowOpenPage(target) })
+				row.Children(func() {
+					ui.Text(fmt.Sprintf("→ %s（%s）", edge.ToPageName, edge.Trigger)).
+						Style(s.Of(s.FontSize(fontMicro), s.TextColor(s.Palette.Accent), s.SingleLine(true)))
+				})
+			}
+			if more := len(distinctEdges(graph, page.ID)) - 4; more > 0 {
+				ui.Text(fmt.Sprintf("… 另有 %d 条", more)).
+					Style(s.Of(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)))
+			}
 			if broken > 0 {
 				ui.Text(fmt.Sprintf("⚠ %d 条跳转失效", broken)).
 					Style(s.Of(s.FontSize(fontMicro), s.TextColor(s.Palette.Danger), s.SingleLine(true)))
 			}
 		})
+}
+
+// distinctEdges 返回某页的出边，按目标页去重（保留第一次出现的触发文案）。
+//
+// 同一页里三个按钮都指向"详情"时，图上只需要一条"→ 详情"，否则卡片会被
+// 重复行塞满。
+func distinctEdges(graph document.FlowGraph, pageID string) []document.FlowEdge {
+	seen := make(map[string]struct{}, 4)
+	out := make([]document.FlowEdge, 0, 4)
+	for _, e := range graph.Edges {
+		if e.FromPage != pageID {
+			continue
+		}
+		if _, dup := seen[e.ToPage]; dup {
+			continue
+		}
+		seen[e.ToPage] = struct{}{}
+		out = append(out, e)
+	}
+	return out
 }
 
 // flowBorder 给卡片挑边框色：断链 = 危险色，孤儿 = 警告色，其余常规。
@@ -289,6 +345,7 @@ func (a *App) flowOpenPage(pageID string) {
 // copyFlowMermaid 把当前文档的流程图复制到剪贴板（不可用时退化为提示）。
 func (a *App) copyFlowMermaid() {
 	text := document.BuildFlow(a.ctl.Document()).Mermaid()
+	// 1) 测试优先钩子；2) 真实窗口的剪贴板；3) 都没有才降级提示。
 	if a.clipboard != nil {
 		if err := a.clipboard(text); err != nil {
 			a.notifyErr("复制失败：%s", humanError(err))
@@ -297,7 +354,12 @@ func (a *App) copyFlowMermaid() {
 		a.notifyOK("已复制 Mermaid 流程图（%d 行）", strings.Count(text, "\n"))
 		return
 	}
-	// 没有剪贴板（无头测试、受限环境）：打印前几行当提示，并把全文放进状态栏。
+	if ctx := a.viewCtx.Load(); ctx != nil {
+		ctx.WriteClipboard(text)
+		a.notifyOK("已复制 Mermaid 流程图（%d 行）", strings.Count(text, "\n"))
+		return
+	}
+	// 视图还没建好（纯逻辑测试）：说明去哪儿拿全文。
 	a.notify("剪贴板不可用；用 wf flow --mermaid 导出，或查看前几行：%s",
 		firstLine(text))
 }

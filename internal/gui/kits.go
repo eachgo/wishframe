@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -224,4 +226,60 @@ func (c *Controller) KitDir() string { return c.kitStore().Dir() }
 func kitFileExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir()
+}
+
+// ── 系统双击 / 拖拽打开 ────────────────────────────────────────────────────
+
+// OpenExternalFile 是"从桌面打开一个文件"的统一入口（系统双击、拖到 Dock、
+// 命令行带文件、以及应用内最近列表之外的所有来路）。
+//
+// 有未保存改动时**绝不静默覆盖**：走与菜单「打开」完全相同的未保存确认，
+// 用户确认/保存之后才加载；干净时直接打开。失败只留状态栏，不崩。
+func (a *App) OpenExternalFile(path string) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return
+	}
+	// 同一份文件被再次"打开"（macOS 的 Dock 拖放常见）时不做任何事，
+	// 否则会平白丢掉当前的视图位置与未保存改动标记。
+	if sameDocumentPath(path, a.ctl.Path()) {
+		a.notify("这份文件已经打开了：%s", filepath.Base(path))
+		return
+	}
+	open := func() {
+		if err := a.openFile(path); err != nil {
+			// 打不开不是崩溃：把原因留在状态栏，文档保持原样。
+			a.notifyErr("打开失败：%s", humanError(err))
+			return
+		}
+		a.notifyOK("已打开 %s", filepath.Base(path))
+	}
+	a.guardUnsaved(confirmOpen, open)
+}
+
+// SameDocumentPath 是 sameDocumentPath 的导出形式：入口（cmd/wishframe）判断
+// "系统发来的文件是不是已经打开的那份"要用同一套口径。
+func SameDocumentPath(a, b string) bool { return sameDocumentPath(a, b) }
+
+// sameDocumentPath 比较两份路径是否指向同一个文件（大小写与分隔符各不相同）。
+//
+// 与 bridge.samePath 同一口径：绝对化 + Clean +（Windows/macOS）大小写归一化，
+// 不解析符号链接。
+func sameDocumentPath(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	absA, errA := filepath.Abs(a)
+	absB, errB := filepath.Abs(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	absA, absB = filepath.Clean(absA), filepath.Clean(absB)
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		return strings.EqualFold(absA, absB)
+	}
+	return absA == absB
 }

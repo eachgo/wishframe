@@ -4,7 +4,29 @@
   "identifier": "com.eachgo.wishframe",
   "version": "0.5.0",
   "copyright": "© 2026 Wishframe contributors",
+  "publisher": "Wishframe contributors",
+  "license": "MIT",
   "out": "build",
   "main": "./cmd/wishframe",
-  "icon": "resources/icon.png"
+  "icon": "resources/icon.png",
+  "fileAssociations": [
+    {
+      "ext": ["wfp"],
+      "name": "Wishframe 原型文档",
+      "mimeType": "application/x-wishframe-prototype",
+      "role": "Editor"
+    },
+    {
+      "ext": ["wishframe"],
+      "name": "Wishframe 原型文档（旧后缀）",
+      "mimeType": "application/x-wishframe-prototype",
+      "role": "Editor"
+    }
+  ],
+  "linux": {
+    "webview": false,
+    "formats": ["deb", "rpm"],
+    "comment": "面向人类与 AI 智能体的本地线框原型工具",
+    "categories": ["Development", "Graphics"]
+  }
 }

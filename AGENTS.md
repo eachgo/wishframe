@@ -65,6 +65,10 @@ README 主图 `docs/screenshot.png` 由
 `WISHFRAME_DOCS_SHOT=1 go test ./internal/gui -run TestDocsScreenshot` 重生成
 （走真实渲染路径，样例取 `testdata/release-console.wfp`）。
 
+文件关联与原生安装包由 `mygo.json` 驱动（`fileAssociations`、`linux.webview/formats`），
+`TestMygoManifestForDesktopDistribution` 盯着这几项，改清单要同步该测试。桌面入口
+注册了 `mygo.App.OnOpenFile`：冷启动可能在 `WhenReady` 之前到达，先暂存再打开。
+
 发版走 `.github/workflows/release.yml`：`v*` tag 触发三平台零 cgo 构建 + `SHA256SUMS.txt` +
 GitHub Release；`workflow_dispatch` 只产 workflow artifacts（正式打 tag 前的干跑）。
 版本号注入用 `-X main.buildVersion=…`（CLI）或 `MYGO_LDFLAGS`（GUI，`mygo build` 不接受

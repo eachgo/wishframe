@@ -223,6 +223,9 @@ func TestGuardDialogsAreNamed(t *testing.T) {
 		a.recentOpen.Set(false)
 		a.confirmOpen.Set(false)
 		a.pinOpen.Set(false)
+		// 控件集的两个弹窗也在这一轮里开过：不清掉会遮住下一个。
+		a.kitSaveOpen.Set(false)
+		a.kitPathOpen.Set(false)
 		tt.Frame()
 	}
 }
