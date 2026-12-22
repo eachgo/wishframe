@@ -121,6 +121,13 @@ GitHub Release；`workflow_dispatch` 只产 workflow artifacts（正式打 tag �
   `bridge.LiveRasterizer` 能力接口注入，实现在 `internal/gui/snapshot.go`
   （`ui.NewTester` 离屏窗口 + 同一份 Scene IR）。不要把这个能力挪进 `render`/`cli`/`mcp`，
   也不要高频调用（mygo 的 Tester 会装进程级诊断钩子，公开 API 无法卸载）。
+- **保存前先提交草稿**：`App.save()` 先调 `flushInspectorDrafts()`，再写盘。新增检查器字段时
+  要保证它的草稿能被这个函数提交（与文档一致时走 `ErrNoChange` 短路），否则会出现
+  "已保存" 但盘上没有刚输入的内容。
+- **切页只有一条路径**：新增任何"跳页"入口都要调 `afterPageChanged(name)`（适应窗口、
+  大纲回顶、页面列表滚入视野、播报），不要在入口里各写一份。
+- **体检计数与行数必须一致**：`CheckReport`/`CheckSet` 的 `Errors+Warnings+Infos == 行数`，
+  新增严重级别要同时改 `Total()` 与 GUI 的 `checkSummary`/`checkCount`。
 - **跨协程只能经 `ui.Context.Post` 更新 UI**：Bridge 的 HTTP 协程会触发重绘，
   `App.requestRefresh()` 已经把这件事收口；不要从任意协程直接写 mygo 信号。
 

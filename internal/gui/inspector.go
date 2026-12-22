@@ -257,11 +257,13 @@ func containsField(fields []string, want string) bool {
 func (a *App) propField(n *document.Node, field string) {
 	switch field {
 	case propDisabled:
-		ui.Checkbox(a.propDisabled, "disabled").
+		// 勾选框的可见文字就是它的名字：只写英文 "disabled" 的话，中文界面里
+		// 像一句没翻译的开发注释（U-304）。
+		ui.Checkbox(a.propDisabled, "禁用 disabled").
 			OnChange(func() { a.commitPropBool(propDisabled, a.propDisabled.Peek()) })
 		return
 	case propChecked:
-		ui.Checkbox(a.propChecked, "checked").
+		ui.Checkbox(a.propChecked, "默认勾选 checked").
 			OnChange(func() { a.commitPropBool(propChecked, a.propChecked.Peek()) })
 		return
 	case propRatio, propMin, propMax, propValue, propActiveIndex, propSelectedRow:
@@ -271,17 +273,19 @@ func (a *App) propField(n *document.Node, field string) {
 		a.linkPageField(n)
 		return
 	case propFontSize:
+		// 「（默认）」由 selectPropField 统一加一次，这里只给档位与像素值，
+		// 否则会出现 "md（默认 13px）（默认）（默认）"（P-208）。
 		a.selectPropField(field, document.AllFontSizes, func(v string) string {
 			if v == "" {
-				return document.FontSizeMD + "（默认 13px）"
+				v = document.FontSizeMD
 			}
-			return fmt.Sprintf("%s（%gpx）", v, document.FontSizePx(v))
+			return fmt.Sprintf("%s · %gpx", v, document.FontSizePx(v))
 		})
 		return
 	case propFontWeight:
 		a.selectPropField(field, document.AllFontWeights, func(v string) string {
 			if v == "" {
-				return document.FontWeightNormal + "（默认）"
+				return document.FontWeightNormal
 			}
 			return v
 		})
@@ -469,6 +473,16 @@ func fieldLabel(field string) string {
 		return "列对齐 column_align"
 	case propSelectedRow:
 		return "选中行 selected_row（-1 = 无）"
+	case propChecked:
+		return "默认勾选 checked"
+	case propDisabled:
+		return "禁用 disabled"
+	case propActiveTab:
+		return "当前标签 active_tab"
+	case propRatio:
+		return "分栏比例 ratio（0–1）"
+	case propLinkPage:
+		return "跳转页面 link_page"
 	}
 	return field
 }
@@ -734,8 +748,11 @@ func (a *App) stateSection(snap *WorkspaceSnapshot, n *document.Node) {
 		a.stateRow(snap, n, st, st.Name == active)
 	}
 
-	a.field("状态名 name", func() ui.Element {
-		return ui.TextInput(a.stateName).OnSubmit(a.commitState).Label("状态名称").Style(s.Of(s.Width(s.Fill)))
+	// 状态名走 fieldKeyHint：错误贴在字段下面（P-202），而不是甩到窗口底部
+	// 的状态栏——那里离用户正在输入的框有半屏远。
+	a.fieldKeyHint("状态名 name", errState, "", func() ui.Element {
+		return ui.TextInput(a.stateName).OnSubmit(a.commitState).Label("状态名称").
+			Style(s.Of(s.Width(s.Fill)))
 	})
 	a.field("覆盖文案 text（留空则沿用默认）", func() ui.Element {
 		return ui.TextInput(a.stateText).Label("状态文案").Style(s.Of(s.Width(s.Fill)))
@@ -787,9 +804,10 @@ func (a *App) commitState() {
 	}
 	name := strings.TrimSpace(a.stateName.Peek())
 	if name == "" {
-		a.notify("请填写状态名")
+		a.setFieldError(errState, "请填写状态名")
 		return
 	}
+	a.clearFieldError(errState)
 	state := document.NodeState{
 		Name:    name,
 		Text:    strings.TrimSpace(a.stateText.Peek()),

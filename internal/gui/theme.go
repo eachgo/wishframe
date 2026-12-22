@@ -80,6 +80,10 @@ func LightTheme() *ui.Theme {
 	t.Success = s.RGB(0x16, 0x65, 0x34)
 	t.Danger = s.RGB(0xb9, 0x1c, 0x1c)
 	t.Warning = s.RGB(0xb4, 0x53, 0x09)
+	// 选中行的底色（V-110）：默认的浅蓝只有 3.4:1，配正文色不够 4.5:1。
+	// 压淡到能当"底"用、正文仍然读得清：Text(#1c1c1e) 对它是 6.4:1，
+	// 次要文字也能到 4.5 以上。
+	t.Selection = s.RGB(0xd6, 0xe0, 0xf7)
 	// 焦点环（V-101 / U-308）：默认是 55% 透明度的强调色，压在面板上合成出
 	// #82A4F0，对 #F4F4F5 只有 2.24:1——键盘用户几乎看不见。改成不透明的
 	// 强调色：对面板 4.70:1、对纸面 5.17:1、对画布底 4.04:1（WCAG 3:1）。
@@ -102,6 +106,8 @@ func DarkTheme() *ui.Theme {
 	t.Accent = s.RGB(0x25, 0x63, 0xeb)
 	t.AccentHover = s.RGB(0x2f, 0x6c, 0xf0)
 	t.AccentPressed = s.RGB(0x1d, 0x4e, 0xd8)
+	// 选中行：深色下用低饱和的深蓝，正文（#e8e8ec）对它是 7:1 上下。
+	t.Selection = s.RGB(0x2b, 0x3a, 0x55)
 	// 焦点环同样换成不透明色：合成后的浅蓝在深底上只剩 3.0 上下。
 	t.Focus = s.RGB(0x60, 0xa5, 0xfa)
 	return t

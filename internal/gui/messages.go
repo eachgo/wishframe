@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -33,15 +34,18 @@ func humanError(err error) string {
 
 	var pathErr *fs.PathError
 	if errors.As(err, &pathErr) {
+		// 原子写盘会先写一份 ".x.wfp.zip-1234" 再改名：给用户的路径必须是
+		// 他真正指定的那个文件，否则会出现"去修一个根本不存在的临时文件"（U-102）。
+		shown := tempSegment.ReplaceAllString(pathErr.Path, "")
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			return fmt.Sprintf("找不到文件：%s（请检查路径是否写对）", pathErr.Path)
+			return fmt.Sprintf("找不到文件：%s（请检查路径是否写对）", shown)
 		case errors.Is(err, fs.ErrPermission):
-			return fmt.Sprintf("没有权限读写：%s", pathErr.Path)
+			return fmt.Sprintf("没有权限读写：%s", shown)
 		case errors.Is(err, fs.ErrExist):
-			return fmt.Sprintf("目标已存在：%s", pathErr.Path)
+			return fmt.Sprintf("目标已存在：%s", shown)
 		}
-		return fmt.Sprintf("无法读写 %s：%v", pathErr.Path, pathErr.Err)
+		return fmt.Sprintf("无法读写 %s：%v", shown, pathErr.Err)
 	}
 
 	// 解码失败：Reason 是中文原因，别把 encoding/json 的英文原文贴给用户。
@@ -128,6 +132,28 @@ func humanError(err error) string {
 		return "文件内容不是有效的 JSON：" + jsonReason + "。可以用备份恢复，或修好后重新打开"
 	}
 	return clean
+}
+
+// humanSaveError 是"保存"上下文的错误文案（P-103）。
+//
+// 保存比打开多一种最常见的失败：目标目录还不存在（新机器、刚删掉的文件夹）。
+// 那不是说"文件找不到"，而是"这个文件夹还没有"——照着"文件不存在"去排查
+// 只会绕圈子。临时文件名同样要抹掉（U-102）。
+func humanSaveError(err error) string {
+	if err == nil {
+		return ""
+	}
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) && errors.Is(err, fs.ErrNotExist) {
+		shown := tempSegment.ReplaceAllString(pathErr.Path, "")
+		dir := filepath.Dir(shown)
+		if info, statErr := os.Stat(dir); statErr != nil || !info.IsDir() {
+			return fmt.Sprintf("保存失败：上级目录不存在：%s（请先创建这个文件夹，或另选保存位置）", dir)
+		}
+		// 目录在、文件不在：说明是别的路径问题（比如刚好被删的父级软链）。
+		return fmt.Sprintf("保存失败：目标路径不可写：%s", shown)
+	}
+	return humanError(err)
 }
 
 // openNextStep 给"文件读不出来"配一句明确的下一步，而不是只说失败。

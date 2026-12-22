@@ -48,6 +48,9 @@ const (
 	captionBarModal = 28.0
 	// captionMinBar 是绘制标题带的最小高度：比它更矮就不画，也就不会有碰撞。
 	captionMinBar = 8.0
+	// captionTextBar 是**装得下一行标题**的最小带高：标题字 13px，上下各留
+	// 2px 余量。低于它就不能画分隔线——那会把标题字拦腰切断（V-205）。
+	captionTextBar = 18.0
 )
 
 // CaptionHeight 返回容器内部标题带的高度（0 表示没有标题带）。
@@ -69,6 +72,16 @@ func CaptionHeight(n *Node) float64 {
 		bar := math.Min(captionBarCard, h*0.3)
 		if bar < captionMinBar {
 			return 0
+		}
+		// 0.3*h 常常只有 8–17px：画出来是"一条分隔线穿在标题字中间"。
+		// 这种情况宁可不画标题带（返回 0，渲染层改成无分隔线的内嵌标题），
+		// 也不要切字——渲染与体检读的是同一个值，两边因此一致。
+		if bar < captionTextBar {
+			return 0
+		}
+		// 极矮但已经够 18px 的卡片：带高最多占 60%，正文还得留得下。
+		if limit := h * 0.6; bar > limit {
+			bar = limit
 		}
 		return bar
 	case KindModal:
@@ -135,10 +148,15 @@ type CheckReport struct {
 	Issues   []Issue  `json:"issues"`
 	// Counts 按类别汇总，方便一眼看出哪类最多。
 	Counts map[string]int `json:"counts"`
-	// Errors / Warnings 是总数，方便脚本判断"有没有要修的"。
+	// Errors / Warnings / Infos 是分级别总数；三者相加等于 Issues 的行数，
+	// 因此"几个问题"与"列几行"永远一致。
 	Errors   int `json:"errors"`
 	Warnings int `json:"warnings"`
+	Infos    int `json:"infos,omitempty"`
 }
+
+// Total 返回这份报告的问题行数（各严重级别之和）。
+func (r CheckReport) Total() int { return r.Errors + r.Warnings + r.Infos }
 
 // IsClean 报告体检没有发现问题。
 func (r CheckReport) IsClean() bool { return len(r.Issues) == 0 }
@@ -196,6 +214,10 @@ func checkPage(page *Page, knownPages map[string]struct{}) CheckReport {
 			report.Errors++
 		case SeverityWarning:
 			report.Warnings++
+		case SeverityInfo:
+			// info 也是"一行结果"，只是不严重：计数必须和列表行数对得上，
+			// 否则会出现"2 个问题却列 3 行"（V-302）。
+			report.Infos++
 		}
 	}
 
@@ -403,6 +425,19 @@ func RuneEmWidth(r rune) float64 {
 	case r == '\t':
 		return 1.12
 	case r < 0x1100:
+		// 拉丁字符按三档估宽（V-206）：一律 0.55em 会让 "WWWWWWWWWW"
+		// 在窄框里被静默切断而 text_overflow 报 0，也会让 "iiiiii" 撑爆框。
+		switch {
+		case r == 'W' || r == 'M' || r == '@' || r == '%' || r == 'w' || r == 'm':
+			return 0.90
+		case r == 'i' || r == 'l' || r == 'I' || r == '1' || r == 't' || r == 'f' ||
+			r == 'j' || r == '.' || r == ',' || r == '\'' || r == '|' || r == '!':
+			return 0.32
+		case r >= 'A' && r <= 'Z':
+			return 0.68
+		case r >= '0' && r <= '9':
+			return 0.56
+		}
 		return 0.55
 	case r < 0x2e80:
 		return 0.75
@@ -750,10 +785,15 @@ type CheckSet struct {
 	Pages    []CheckReport `json:"pages"`
 	Errors   int           `json:"errors"`
 	Warnings int           `json:"warnings"`
+	Infos    int           `json:"infos,omitempty"`
 }
 
-// IsClean 报告所有页面都没有问题。
-func (s CheckSet) IsClean() bool { return s.Errors == 0 && s.Warnings == 0 }
+// Total 返回整个集合的问题行数（各严重级别之和）。
+func (s CheckSet) Total() int { return s.Errors + s.Warnings + s.Infos }
+
+// IsClean 报告所有页面都没有问题（info 也算"有结果"，否则面板会出现
+// "没有发现问题"下面却列着一行）。
+func (s CheckSet) IsClean() bool { return s.Total() == 0 }
 
 // UnmarshalJSON 同时接受两种返回形态：按页分组的 CheckSet（{"pages":[…]}"）
 // 与单页 CheckReport（顶层就是 issues/counts 的那一版）。
@@ -829,6 +869,7 @@ func CheckPages(doc *Document, ids []string) (CheckSet, error) {
 		out.Pages = append(out.Pages, report)
 		out.Errors += report.Errors
 		out.Warnings += report.Warnings
+		out.Infos += report.Infos
 	}
 	return out, nil
 }
@@ -869,6 +910,7 @@ func CheckPagesUnknown(doc *Document, ids []string) CheckSet {
 		out.Pages = append(out.Pages, report)
 		out.Errors += report.Errors
 		out.Warnings += report.Warnings
+		out.Infos += report.Infos
 	}
 	return out
 }

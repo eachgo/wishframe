@@ -26,6 +26,8 @@ func (a *App) pageBar(snap *WorkspaceSnapshot, renaming string) {
 		})
 		ui.ScrollView().
 			Style(s.Of(s.Width(s.Fill), s.Height(96), s.MinHeight(64))).
+			Label("页面列表滚动区").
+			Ref(&a.pageScroll).
 			Children(func() {
 				if len(pages) == 0 {
 					// N-209：零页文档要说清楚"这里什么都没有"，而不是留一行旧页名。
@@ -103,6 +105,7 @@ func (a *App) pageRow(p PageInfo, renaming string) {
 		Style(style).
 		Role(ui.RoleOption).
 		Label(p.Name).
+		Tooltip(p.Name).
 		AccessSelected(p.Current).
 		Focusable().
 		OnClick(func() {
@@ -110,11 +113,31 @@ func (a *App) pageRow(p PageInfo, renaming string) {
 				a.notifyErr("%s", humanError(err))
 				return
 			}
-			a.fitNow()
+			a.afterPageChanged(p.Name)
 		})
+	row.OnFocus(func(focused bool) {
+		// 方向键漫游时把当前行滚进视野（N-104），否则键盘走出可见区就"看不见
+		// 自己在哪一页"。重绘一次，下一帧的 pageRow 会替它滚。
+		if focused {
+			a.pageReveal = p.ID
+			a.requestRefresh()
+		}
+	})
+	if a.pageReveal == p.ID {
+		a.pageReveal = ""
+		row.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Center})
+	}
 	row.OnKey(func(ev ui.KeyEvent) bool {
 		switch ev.Key {
-		case ui.KeyF2, ui.KeyEnter:
+		case ui.KeyEnter:
+			// 漫游到哪一页就切到哪一页：Enter 是"确认进入"。
+			if err := a.ctl.SetPage(p.ID); err != nil {
+				a.notifyErr("%s", humanError(err))
+				return true
+			}
+			a.afterPageChanged(p.Name)
+			return true
+		case ui.KeyF2:
 			a.startPageRename(p.ID)
 			return true
 		case ui.KeyDelete, ui.KeyBackspace:
@@ -135,7 +158,13 @@ func (a *App) pageRow(p PageInfo, renaming string) {
 			ui.Text("状态").Style(s.Of(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted)))
 		}
 		ui.Spacer()
-		ui.Text(fmt.Sprintf("%g×%g", p.Width, p.Height)).Style(s.Of(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted)))
+		// 选中行铺了 Selection 底色：次要文字必须换成正文色，否则对比度掉到
+		// 3:1 以下（V-110）。未选中的行仍用 muted。
+		metaTint := s.Palette.TextMuted
+		if p.Current {
+			metaTint = s.Palette.Text
+		}
+		ui.Text(fmt.Sprintf("%g×%g", p.Width, p.Height)).Style(s.Of(s.FontSize(fontMicro), s.TextColor(metaTint)))
 	})
 }
 
@@ -237,8 +266,11 @@ func (a *App) commitPageRename(pageID string) {
 // 而不是一个永远禁用的控件。
 func (a *App) pageStateButton() {
 	// 宽度写死成和下拉框一样（pageStateWidth = 140），两种形态占位一致（C-105）。
+	// 高度与工具栏其它控件对齐（28）：它和下拉框是同一条横线上的两个形态，
+	// 一个 26 一个 28 就会看出来（V-117）。
 	ui.Button("＋ 页面状态").
-		Style(s.Of(compactButtonSty, s.Width(s.Fill), s.MinWidth(0), s.Overflow(s.Clip))).
+		Style(s.Of(compactButtonSty, s.Width(s.Fill), s.MinWidth(0), s.Height(28),
+			s.MinHeight(28), s.MaxHeight(28), s.Overflow(s.Clip))).
 		Tooltip("为当前页新建一个动态状态（之后可在下拉框里切换预览）").
 		Disabled(func() bool {
 			snap := a.snap.Get()

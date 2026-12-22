@@ -177,7 +177,7 @@ func (a *App) agentChangesSection() {
 	changes := a.ctl.AgentChanges()
 	ui.Text("最近变更").Style(descEyebrow)
 	if len(changes) == 0 {
-		ui.Text("还没有智能体的改动。接入后这里会列出它每次提交的摘要与位置。").
+		ui.Text("本次会话还没有智能体的改动。接入后这里会列出它每次提交的摘要与位置。").
 			Style(descHintProse)
 		return
 	}

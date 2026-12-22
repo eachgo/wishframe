@@ -917,16 +917,39 @@ func applyDeletePage(doc *document.Document, op Op) error {
 	}
 	doc.Pages = kept
 
-	// 一并清掉指向这一页的批注，避免悬空目标。
+	// 一并清掉指向这一页的批注，避免悬空目标：页级批注（PageID 匹配、没有
+	// NodeID）与钉在页内任何节点上的批注都要清。只清页级的那种会留下
+	// "指向已不存在节点"的批注，Validate 因此整批回滚——带节点批注的页面
+	// 就永远删不掉了。
+	gone := make(map[string]struct{}, 8)
+	gone[page.ID] = struct{}{}
+	if page.Root != nil {
+		collectNodeIDs(page.Root, gone)
+	}
 	anns := make([]document.Annotation, 0, len(doc.Annotations))
 	for _, a := range doc.Annotations {
-		if a.Target.PageID == page.ID && a.Target.NodeID == "" {
+		if a.Target.NodeID != "" {
+			if _, onNode := gone[a.Target.NodeID]; onNode {
+				continue
+			}
+		} else if _, onPage := gone[a.Target.PageID]; onPage {
 			continue
 		}
 		anns = append(anns, a)
 	}
 	doc.Annotations = anns
 	return nil
+}
+
+// collectNodeIDs 把一棵子树里的全部节点 ID 收进 set。
+func collectNodeIDs(n *document.Node, set map[string]struct{}) {
+	if n == nil {
+		return
+	}
+	set[n.ID] = struct{}{}
+	for _, c := range n.Children {
+		collectNodeIDs(c, set)
+	}
 }
 
 // applySetViewport 修改页面视口尺寸（不改动根容器已声明的 rect）。

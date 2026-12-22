@@ -3,6 +3,7 @@ package gui
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -85,6 +86,8 @@ type WorkspaceSnapshot struct {
 
 	Dirty bool
 	Path  string
+	// SaveFailed 标记最近一次写盘失败（C-202）：状态栏显示"保存失败 · 未落盘"。
+	SaveFailed bool
 
 	// CanUndo / CanRedo 让工具栏的按钮能跟着撤销栈响应式变化
 	// （直接调 Controller.CanUndo 的话，绑定无法被刷新）。
@@ -150,13 +153,22 @@ func buildSnapshot(c *Controller) *WorkspaceSnapshot {
 		OpenCounts:  make(map[string]int),
 		Dirty:       c.Dirty(),
 		Path:        c.Path(),
+		SaveFailed:  c.SaveFailed(),
 		CanUndo:     c.CanUndo(),
 		CanRedo:     c.CanRedo(),
 	}
 	if real, ok := doc.FindPage(snap.PageID); ok {
 		// 预览状态（U-201）叠在一份克隆页面上：画布、大纲、命中检测与布局
 		// 读到的都是"正在看的那个分支"，而文档本身没被改动。
-		page := previewPage(real, c.previewOf(snap.PageID))
+		//
+		// 没有预览时，文档自己的 Page.ActiveState 同样要生效（U-201）：智能体
+		// 经 CLI/MCP 写进去的 active_state 是文档状态，画布必须照着它求值，
+		// 否则"智能体切了状态、人却看不出变化"。
+		pv := c.previewOf(snap.PageID)
+		if pv.Page == "" && len(pv.Nodes) == 0 && real.ActiveState != "" {
+			pv.Page = real.ActiveState
+		}
+		page := previewPage(real, pv)
 		snap.Page = page
 		snap.PageName = page.Name
 		snap.ComputedRects = document.ComputePageLayout(page)
@@ -225,6 +237,8 @@ type App struct {
 
 	// revealNode 是"下一帧把这一行滚进大纲视野"的目标（N-101）。
 	revealNode string
+	// pageReveal 是"下一帧把这一页滚进页面列表视野"的目标（N-104）。
+	pageReveal string
 
 	// 指针在画布里的位置（标尺的指示线用）；hoverHandle 驱动悬停光标。
 	pointerX, pointerY float64
@@ -243,6 +257,9 @@ type App struct {
 	annotBody *ui.Signal[string]
 
 	// 顶部与底部状态
+	// msgEl 是状态栏那条实时区域（U-302）：角色随级别在 refresh() 里改写，
+	// 节点本身不重建，读屏因此把"报错 → 成功"当成同一条区域的内容变化。
+	msgEl           ui.Element
 	pageChoice      *ui.Signal[string]
 	pageStateChoice *ui.Signal[string]
 	msg             *ui.Signal[string]
@@ -292,6 +309,8 @@ type App struct {
 	pathCommitted bool
 	// pathWatchCtx 记住已为哪个视图上下文注册过路径对话框的观察者（P-107）。
 	pathWatchCtx *ui.Context
+	// confirmWatchCtx 同理，用于"未保存改动"确认框的关闭清算（P-303）。
+	confirmWatchCtx *ui.Context
 	// draftBase 记住上次写进检查器草稿区的文档取值（键见 draftKey*）。
 	// refresh() 只在草稿仍等于基线时才覆写，人类正在敲的字因此不会被
 	// 智能体提交的事务冲掉（P-303）。node 切换时整体清空。
@@ -315,6 +334,9 @@ type App struct {
 	recentFiles    []string
 	recentOpen     *ui.Signal[bool]
 	recentsVersion *ui.Signal[int] // 列表变动计数器，驱动界面重建
+	// recentErr 是"最近打开"弹层里就地显示的错误（U-101）：弹层外的状态栏
+	// 会被遮罩压暗，用户根本看不见失败原因。
+	recentErr *ui.Signal[string]
 
 	// relocateDiscovery 由入口注入：Bridge 的发现文件迁移交给 bridge.Server
 	// 自己处理（它知道 token 与退出时要清理的路径），GUI 不直接写文件。
@@ -352,6 +374,7 @@ type App struct {
 
 	canvas          ui.Element
 	outlineScroll   ui.Element
+	pageScroll      ui.Element
 	inspectorScroll ui.Element
 	titleHook       func(string)
 
@@ -487,6 +510,7 @@ func NewAppWithController(c *Controller) *App {
 		agentOpen:         ui.NewSignal(false),
 		recentOpen:        ui.NewSignal(false),
 		recentsVersion:    ui.NewSignal(0),
+		recentErr:         ui.NewSignal(""),
 		pathOpen:          ui.NewSignal(false),
 		pathMode:          ui.NewSignal(pathModeOpen),
 		pathDraft:         ui.NewSignal(""),
@@ -509,6 +533,7 @@ func NewAppWithController(c *Controller) *App {
 	a.fieldErrs = make(map[string]*ui.Signal[string])
 	for _, key := range []string{
 		errName, errX, errY, errW, errH, errGap, errPadding, errLayout, errRename, errPage,
+		errState,
 	} {
 		a.fieldErrs[key] = ui.NewSignal("")
 	}
@@ -627,7 +652,13 @@ func (a *App) Title() string {
 // 因此可以安全地写信号。
 func (a *App) refresh() {
 	snap := buildSnapshot(a.ctl)
+	// 标尺的指针指示线读的是快照里的这三个字段（V-301）：它们属于视图状态，
+	// 由 App 维护，必须在发布快照之前填好，否则指示线在真实 app 里永不出现。
+	snap.PointerCanvasX, snap.PointerCanvasY = a.pointerX, a.pointerY
+	snap.PointerInCanvas = a.pointerIn
 	a.snap.Set(snap)
+	// 状态栏实时区域的角色跟着级别走（U-302）：同一条 Text，不重建节点。
+	a.applyMsgRole()
 
 	if snap.Dirty && strings.HasPrefix(a.msg.Peek(), savedPrefix) {
 		// C-116：文档又脏了，"已保存到 …" 立即作废，免得和工具栏的"未保存"自相矛盾。
@@ -767,6 +798,23 @@ func (a *App) notifyErr(format string, args ...any) { a.say(msgError, format, ar
 func (a *App) say(level, format string, args ...any) {
 	a.msgLevel.Set(level)
 	a.msg.Set(fmt.Sprintf(format, args...))
+	// 角色跟着级别改写（U-302）：同一条实时区域，不重建节点。
+	a.post(a.applyMsgRole)
+}
+
+// applyMsgRole 把状态栏实时区域的角色对齐到当前级别。
+//
+// 它只改角色、不动文本：读屏于是把"报错 → 下一条成功"当成同一条区域的
+// 内容变化（RoleAlert 打断、RoleStatus 排队），而不是一个陌生区域的出现。
+func (a *App) applyMsgRole() {
+	if a.msgEl == (ui.Element{}) {
+		return
+	}
+	if a.msgLevel.Peek() == msgError {
+		a.msgEl.Role(ui.RoleAlert)
+		return
+	}
+	a.msgEl.Role(ui.RoleStatus)
 }
 
 // ── 视图 ────────────────────────────────────────────────────────────────────
@@ -1017,9 +1065,12 @@ func (a *App) bridgeCommand() string {
 }
 
 // 图标按钮的尺寸与状态外观：正方形点击区、圆角、悬停/按下各有一层底色。
+//
+// 高度统一 28：同一行里"主按钮"与"次按钮"混用 31/33 那种 2px 高差会让整条
+// 工具栏看着像没对齐（V-117）。
 var (
 	iconButtonStyle = s.Of(
-		s.Width(32), s.Height(28), s.Radius(6),
+		s.Width(32), s.Height(28), s.MinHeight(28), s.MaxHeight(28), s.Radius(6),
 		s.Background(s.Palette.Surface),
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
 		s.Pressed(s.Background(s.Palette.SurfacePressed)),
@@ -1282,19 +1333,16 @@ func (a *App) statusline() {
 
 			// 只有反馈消息本身是实时区域：普通/成功走 RoleStatus（aria-live
 			// polite），失败走 RoleAlert（assertive，读屏会打断当前朗读）。
-			// 两条分支互斥显示，切换级别时元素重建，正好触发一次播报。
-			ui.Show(func() bool { return a.msgLevel.Get() == msgError }, func() {
-				ui.Text(a.message).
-					Label(a.message).
-					Role(ui.RoleAlert).
-					Style(a.statusMessageStyle())
-			})
-			ui.Show(func() bool { return a.msgLevel.Get() != msgError }, func() {
-				ui.Text(a.message).
-					Label(a.message).
-					Role(ui.RoleStatus).
-					Style(a.statusMessageStyle())
-			})
+			//
+			// **一个** Text 节点承担两种级别（U-302）：早先用两条 ui.Show 分支
+			// 互斥显示，切级别时节点被拆掉重建，读屏软件把新节点当作"新出现的
+			// 区域"，于是报错之后的下一条成功消息不会被念出来——它在那个位置
+			// 上是"已经存在、只是内容变了"。角色在 refresh() 里按级别改写，
+			// 不重建节点。
+			a.msgEl = ui.Text(a.message).
+				Label(a.message).
+				Role(ui.RoleStatus).
+				Style(a.statusMessageStyle())
 		})
 }
 
@@ -1324,6 +1372,10 @@ func (a *App) savedLabel() string {
 	snap := a.snap.Get()
 	if snap == nil {
 		return ""
+	}
+	if snap.SaveFailed {
+		// 写盘失败：不给"已保存"的错觉，也不给灰色的"未保存改动"——明确说没落盘。
+		return "保存失败 · 未落盘"
 	}
 	if snap.Path == "" {
 		return "未命名"
@@ -1462,15 +1514,29 @@ func (a *App) switchPage() {
 				a.notifyErr("%s", humanError(err))
 				return
 			}
-			// 新页的视口/尺寸完全不同：适应窗口，避免内容落在视口外（N-101）；
-			// 大纲也回到顶部，别停在上一页的滚动位置（N-106）。
-			a.fitNow()
-			if a.outlineScroll.Valid() {
-				a.outlineScroll.ScrollTo(0, 0)
-			}
+			a.afterPageChanged(snap.Doc.Pages[i].Name)
 			return
 		}
 	}
+}
+
+// afterPageChanged 是切页之后的三件事，**只有一个实现**（N-101 / N-104 /
+// N-106 / N-107 / N-301）。
+//
+// 页列表点击、工具栏下拉与画布上的 Ctrl+点击都走它：新页的视口多半不同，
+// 先适应窗口；大纲回到顶部（别停在上一页的滚动位置）；页面列表把当前行滚进
+// 视野；最后用一句话播报"切到哪一页了"，免得只有画面变化没有交代。
+func (a *App) afterPageChanged(name string) {
+	a.fitNow()
+	if a.outlineScroll.Valid() {
+		a.outlineScroll.ScrollTo(0, 0)
+	}
+	a.revealNode = ""
+	a.pageReveal = a.ctl.PageID()
+	if strings.TrimSpace(name) != "" {
+		a.notify("已切到页面「%s」", name)
+	}
+	a.requestRefresh()
 }
 
 func (a *App) undo() {
@@ -1499,16 +1565,68 @@ func (a *App) redo() {
 }
 
 func (a *App) save() {
+	// 检查器里可能还挂着一格没失焦的输入（改了名字/尺寸/属性但没按回车）。
+	// 先把它提交掉，否则"已保存"说的是一份不含当前输入的内容（P-102）。
+	if !a.flushInspectorDrafts() {
+		a.notifyErr("检查器里有未通过校验的输入，已暂不保存")
+		return
+	}
 	if err := a.ctl.Save(); err != nil {
 		if err == ErrNoPath {
 			// 还没有路径：走系统"另存为"（没注入 picker 时自动回退手动弹窗）。
 			a.chooseSaveAs()
 			return
 		}
-		a.notifyErr("保存失败：%s", humanError(err))
+		a.notifyErr("%s", humanSaveError(err))
 		return
 	}
 	a.notifyOK("已保存到 %s", a.ctl.Path())
+}
+
+// flushInspectorDrafts 提交检查器里挂起的编辑草稿。
+//
+// 返回 false 表示草稿没通过校验（此时错误已经贴在对应字段下面），保存应当
+// 中止——把一份"用户以为改了、其实没提交"的文档写进磁盘是最坏的组合。
+// 草稿与文档一致时各提交函数都会走 ErrNoChange 短路，因此这里不做额外判断。
+func (a *App) flushInspectorDrafts() bool {
+	n, ok := a.ctl.SelectedNode()
+	if !ok {
+		return true
+	}
+	if strings.TrimSpace(a.nameDraft.Peek()) != n.Name {
+		a.commitName()
+	}
+	for i := range a.geoDrafts {
+		want := FormatNumber([4]float64{n.Rect.X, n.Rect.Y, n.Rect.W, n.Rect.H}[i])
+		if strings.TrimSpace(a.geoDrafts[i].Peek()) != want {
+			a.commitGeometry()
+			break
+		}
+	}
+	for field, sig := range a.propDrafts {
+		if strings.TrimSpace(sig.Peek()) != PropTextValue(n, field) {
+			a.commitProp(field)
+		}
+	}
+	return !a.hasFieldError(errName) && !a.hasBlockingError()
+}
+
+// hasBlockingError 报告检查器里是否有任何一格仍带着内联错误。
+func (a *App) hasBlockingError() bool {
+	for _, sig := range a.fieldErrs {
+		if sig.Peek() != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// hasFieldError 报告某个字段是否带着内联错误。
+func (a *App) hasFieldError(key string) bool {
+	if sig, ok := a.fieldErrs[key]; ok {
+		return sig.Peek() != ""
+	}
+	return false
 }
 
 // openPathDialog 打开发/存路径对话框（纯 UI 状态，不动挂起动作）。
@@ -1556,7 +1674,7 @@ func (a *App) commitPathDialog() {
 		return
 	}
 	if err := a.ctl.SaveAs(path); err != nil {
-		a.pathErr.Set(humanError(err))
+		a.pathErr.Set(humanSaveError(err))
 		return
 	}
 	a.pathErr.Set("")
@@ -1794,6 +1912,16 @@ func (a *App) dialogs() {
 			}
 		})
 	}
+	// 确认框同样要观察关闭：Esc 与"点遮罩"不经过任何按钮，挂起动作必须丢
+	// 掉，否则下一次普通打开/新建会替用户执行它（P-303）。
+	if a.confirmWatchCtx != ui.Current() {
+		a.confirmWatchCtx = ui.Current()
+		ui.Watch(a.confirmOpen.Get, func(open, prev bool) {
+			if prev && !open {
+				a.onConfirmClosed()
+			}
+		})
+	}
 
 	ui.Dialog(a.pathOpen, func(panel ui.Element) {
 		panel.Label("选择文件位置").
@@ -1810,10 +1938,22 @@ func (a *App) dialogs() {
 			}).
 			OnSubmit(a.commitPathDialog).
 			Label("文件路径")
-		// 失败原因直接贴在输入框下面（U-103）：对话框不关，用户改一下就能重试。
-		ui.Show(func() bool { return a.pathErr.Get() != "" }, func() {
-			ui.Text(func() string { return a.pathErr.Get() }).Style(inlineErrorStyle)
-		})
+		// 失败原因贴在输入框下面，并且**与输入框绑定**（U-104）：读屏念的是
+		// "文件路径，无效，<原因>"，而不是让用户自己去下面找一行小字。
+		// 文案允许多行：一行只能放下半句"保存失败：上级目录不存在：..."。
+		// 一行图标 + 文本常驻挂载、只切可见性，错误出现时对话框不会跳动。
+		var pathErrText ui.Element
+		ui.Row().
+			Style(s.Of(rowSty, s.Align(s.Start), s.Width(s.Fill))).
+			Hidden(func() bool { return a.pathErr.Get() == "" }).
+			Children(func() {
+				ui.Icon(iconError).Style(inlineIconStyle)
+				pathErrText = ui.Text(func() string { return a.pathErr.Get() }).
+					Style(s.Of(inlineErrorStyle, s.MaxLines(3)))
+			})
+		pathInput.
+			Invalid(func() bool { return a.pathErr.Get() != "" }).
+			ErrorMessage(pathErrText)
 		ui.Show(func() bool { return a.overwriteOK.Get() }, func() {
 			ui.Text("目标文件已存在，继续会覆盖它。").Style(s.Of(descHint, s.TextColor(s.Palette.Warning)))
 		})
@@ -1894,6 +2034,11 @@ func (a *App) dialogs() {
 			Style(s.Of(s.Padding(gapSection), s.Gap(gapField), s.Direction(s.Vertical), s.Width(600)))
 		ui.Text("最近打开").Style(dialogTitleSty)
 		ui.Text("最多保留 8 个文件，点一项直接打开；不存在的项可以清理掉。").Style(descHint)
+		// 弹层内的就地错误（U-101）：失败不关窗，原因就在列表上方。
+		ui.Show(func() bool { return a.recentErr.Get() != "" }, func() {
+			ui.Text(func() string { return a.recentErr.Get() }).
+				Style(s.Of(inlineErrorStyle, s.MaxLines(2)))
+		})
 		ui.Column().Style(s.Of(s.Direction(s.Vertical), s.Gap(gapTight), s.Width(s.Fill))).Children(func() {
 			ui.Dynamic(func() {
 				a.recentsVersion.Get()
@@ -1906,7 +2051,10 @@ func (a *App) dialogs() {
 				a.recentOpen.Set(false)
 				a.chooseOpen()
 			})
-			ui.Button("关闭").OnClick(func() { a.recentOpen.Set(false) })
+			ui.Button("关闭").OnClick(func() {
+				a.recentErr.Set("")
+				a.recentOpen.Set(false)
+			})
 		})
 	})
 
@@ -2016,21 +2164,30 @@ func (a *App) confirmQuestion() string {
 
 // confirmSaveAndContinue 是"保存并继续"。
 func (a *App) confirmSaveAndContinue() {
+	// 先取走挂起动作再关框：关闭会触发观察者清算（P-303），顺序反了就会把
+	// 用户刚确认的那一步丢掉。
+	pending := a.takePending()
 	a.confirmOpen.Set(false)
+	if !a.flushInspectorDrafts() {
+		a.notifyErr("检查器里有未通过校验的输入，已暂不保存")
+		return
+	}
 	if err := a.ctl.Save(); err != nil {
 		if err == ErrNoPath {
 			// 还没有落地路径：先让用户选路径，保存成功后再执行挂起的动作。
 			// 注意这里走 saveAsDialog 而不是 chooseSaveAs——后者会当作
 			// "用户主动另存为"把挂起动作清掉。
-			a.pendingAfterSave = a.takePending()
+			a.pendingAfterSave = pending
 			a.saveAsDialog()
 			return
 		}
-		a.notifyErr("保存失败：%s", humanError(err))
+		a.notifyErr("%s", humanSaveError(err))
 		return
 	}
 	a.notifyOK("%s %s", savedPrefix, a.ctl.Path())
-	a.runPending()
+	if pending != nil {
+		pending()
+	}
 }
 
 // confirmDiscard 是"放弃改动"。
@@ -2038,6 +2195,18 @@ func (a *App) confirmDiscard() {
 	a.pendingAfterSave = nil
 	a.confirmOpen.Set(false)
 	a.runPending()
+}
+
+// onConfirmClosed 是确认框关闭后的统一清算（任何关闭方式都会经过它）。
+//
+// "放弃改动"与"取消"自己会清 pending，这里只处理它们没覆盖到的路径（Esc、
+// 点遮罩）：挂起动作必须丢弃，confirmKind 也要归位，否则下一次打开确认框时
+// 文案会先说成上一次的动作。
+// 它**不**碰 pendingAfterSave：那个字段属于路径对话框的生命周期（"保存并
+// 继续"会把挂起动作交给它），由 onPathDialogClosed 负责清算。
+func (a *App) onConfirmClosed() {
+	a.pending = nil
+	a.confirmKind.Set("")
 }
 
 // confirmCancel 是"取消"：什么都不做。
@@ -2069,7 +2238,9 @@ func (a *App) runPendingAfterSave() {
 // RequestClose 是窗口关闭前的把关口（供入口调用）：返回 true 表示可以立即关闭，
 // 返回 false 表示已经拦下并弹出了未保存确认，用户确认后回调 allow。
 func (a *App) RequestClose(allow func()) bool {
-	if a.closeAllowed || !a.ctl.Dirty() {
+	// 上次保存失败也算"没落盘"：哪怕文档在写盘之后没再改过（Dirty 可能是
+	// false），盘上也没有这个版本，关窗同样要先问一句（C-202）。
+	if a.closeAllowed || (!a.ctl.Dirty() && !a.ctl.SaveFailed()) {
 		return true
 	}
 	a.guardUnsaved(confirmClose, func() {
@@ -2110,6 +2281,8 @@ const (
 	errLayout  = "layout"
 	errRename  = "rename"
 	errPage    = "page"
+	// errState 是"状态名"一栏的内联错误键（P-202）。
+	errState = "state"
 )
 
 // propErrorKey 是某个 props 字段的内联错误键。
@@ -2239,8 +2412,21 @@ func (a *App) errorLooksFixed(key, draft string) bool {
 	case errGap, errPadding:
 		v, err := ParseNumber(text)
 		return err == nil && v >= 0
+	case errLayout:
+		// 列数只能是 0（自动）或正整数：以前"能解析成数字"就当成修好了，
+		// 于是 -1 也会把红字擦掉，可下一次提交照样失败。
+		v, err := ParseNumber(text)
+		return err == nil && v >= 0 && v == math.Trunc(v)
+	case propErrorKey(propRatio):
+		v, err := ParseNumber(text)
+		return err == nil && v >= 0 && v <= 1
 	}
-	// 其余（x/y、定位数值、数值属性）：能解析成有限数就算改对了。
+	// 百分比字段（w_pct / h_pct / x_pct / y_pct）不能为负；其余（x/y、定位
+	// 数值、数值属性）能解析成有限数就算改对了。
+	if strings.HasSuffix(key, "_pct") {
+		v, err := ParseNumber(text)
+		return err == nil && v >= 0
+	}
 	_, err := ParseNumber(text)
 	return err == nil
 }
@@ -2428,7 +2614,7 @@ func (a *App) saveAsPicked(path string) {
 		// 写盘失败：这次"保存并继续"到此为止，挂起动作必须丢掉，
 		// 否则下一次正常保存会替用户关窗/新建（U-102 / U-205）。
 		a.pendingAfterSave = nil
-		a.notifyErr("保存失败：%s", humanError(err))
+		a.notifyErr("%s", humanSaveError(err))
 		return
 	}
 	a.rememberRecent(path)
@@ -2471,11 +2657,17 @@ func (a *App) forgetRecent(path string) {
 func (a *App) openRecent(path string) {
 	if !fileExists(path) {
 		a.forgetRecent(path)
-		a.notifyErr("文件已不存在，已从最近打开里移除：%s", shortenPath(path, 46))
+		// 就地报错（U-101）：状态栏在弹层后面，被遮罩压暗后基本看不见。
+		// 状态栏仍然说一句——读屏靠它播报，弹层里的文本不会被主动念出来。
+		msg := fmt.Sprintf("文件已不存在，已从最近打开里移除：%s", shortenPath(path, 46))
+		a.recentErr.Set(fmt.Sprintf("文件已不存在，已从列表移除：%s", shortenPath(path, 40)))
+		a.notifyErr("%s", msg)
 		return
 	}
+	a.recentErr.Set("")
 	a.guardUnsaved(confirmOpen, func() {
 		if err := a.openFile(path); err != nil {
+			a.recentErr.Set(fmt.Sprintf("打开失败：%s", humanError(err)))
 			a.notifyErr("打开失败：%s", humanError(err))
 			return
 		}

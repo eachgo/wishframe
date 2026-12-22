@@ -158,8 +158,11 @@ func (a *App) outlineRow(n *document.Node, depth int, snap *WorkspaceSnapshot, r
 	row.Children(func() {
 		ui.Icon(KindIcon(n.Kind)).
 			Style(s.Of(s.Width(14), s.Height(14), s.TextColor(iconTint)))
-		ui.Text(n.Name).Style(s.Of(descBody, s.LineHeight(lineBody),
-			s.FontWeight(weightOf(n.Kind == document.KindContainer))))
+		// 名字单行 + 省略号：长名折成两三行会把行高撑爆，整棵树对不齐（N-206）。
+		ui.Text(n.Name).
+			Style(s.Of(descBody, s.SingleLine(true), s.LineHeight(lineBody),
+				s.FontWeight(weightOf(n.Kind == document.KindContainer)))).
+			Tooltip(n.Name)
 		if count := snap.OpenCounts[n.ID]; count > 0 {
 			ui.Badge(strconv.Itoa(count))
 		}
@@ -209,6 +212,13 @@ func (a *App) trayButton(kind document.NodeKind) {
 }
 
 func (a *App) addWidget(kind document.NodeKind) {
+	// 预览分支里插入会造出"看不见的节点"：正在看的那个状态可能把新节点
+	// 排除在外。先退回默认视图，再插（U-202）。
+	if name := a.ctl.PreviewPageState(a.ctl.PageID()); name != "" {
+		if err := a.ctl.SetPreviewPageState(a.ctl.PageID(), ""); err == nil {
+			a.notify("已退出「%s」预览，新部件插在默认视图里", name)
+		}
+	}
 	if _, err := a.ctl.AddWidget(kind); err != nil {
 		a.notifyErr("插入失败：%s", humanError(err))
 		return

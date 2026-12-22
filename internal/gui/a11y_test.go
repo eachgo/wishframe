@@ -59,6 +59,11 @@ func TestGuardThemeContrast(t *testing.T) {
 		if r := contrastRatio(th.Border, th.Surface); r < 3 {
 			t.Errorf("%s: Border on Surface = %.2f:1, want ≥ 3", tc.name, r)
 		}
+		// 选中行的文字压在同一块 Selection 底色上（V-110）：正文与次要信息
+		// 都必须 ≥ 4.5:1，否则选中的那一页看上去比没选中的更糊。
+		if r := contrastRatio(th.Text, th.Selection); r < 4.5 {
+			t.Errorf("%s: Text on Selection = %.2f:1, want ≥ 4.5", tc.name, r)
+		}
 		// 主按钮（V-100 / U-308）：强调色上的文字是**正文**，必须 4.5:1。
 		// 深色主题默认的 #3B82F6 只有 3.68:1，这里锁住我们调深后的值，
 		// 顺带管住悬停/按下两档（它们同样是白字）。

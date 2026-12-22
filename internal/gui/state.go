@@ -137,6 +137,9 @@ type Controller struct {
 
 	// savedAt 是最近一次成功写盘的时刻（状态栏的"已保存"指示用，C-112）。
 	savedAt time.Time
+	// saveFailed 标记最近一次写盘失败：状态栏要显示"保存失败 · 未落盘"
+	// 而不是"已保存"，关窗也要拦一下（C-202）。下一次成功写盘会清掉它。
+	saveFailed bool
 
 	busSubs  map[int]func(command.Event)
 	busUnsub map[int]func()
@@ -255,6 +258,13 @@ func (c *Controller) Path() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.path
+}
+
+// SaveFailed 报告最近一次写盘是否失败（C-202）。
+func (c *Controller) SaveFailed() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.saveFailed
 }
 
 // SavedAt 返回最近一次成功写盘的时刻（零值表示本次会话还没保存过）。
@@ -1478,6 +1488,12 @@ func (c *Controller) replaceDocument(bus *command.Bus, path string) {
 	c.highlighted = nil
 	c.pageSelection = nil
 	c.preview = nil
+	// 换文档就是换会话：上一次文档的智能体变更记录不再属于这里（C-204），
+	// 写盘失败的状态也一并归零。
+	c.agentLog = nil
+	c.lastAgentAt = time.Time{}
+	c.lastAgentSummary = ""
+	c.saveFailed = false
 	subs := make(map[int]func(command.Event), len(c.busSubs))
 	for id, fn := range c.busSubs {
 		subs[id] = fn
@@ -1519,11 +1535,18 @@ func (c *Controller) writeTo(path string) error {
 	// 写盘前先取修订号：Revision 内部取读锁，必须在拿写锁之前调用（否则自锁）。
 	revBefore := c.Revision()
 	if err := c.storeFor(path).Save(path, c.Document()); err != nil {
+		// 写失败要留痕：状态栏据此显示"保存失败 · 未落盘"，关窗也要拦一下
+		// （C-202）。成功的写盘会把它清掉。
+		c.mu.Lock()
+		c.saveFailed = true
+		c.mu.Unlock()
+		c.notify()
 		return err
 	}
 	revAfter := c.Revision()
 
 	c.mu.Lock()
+	c.saveFailed = false
 	c.path = path
 	// 写盘期间若又落了一条事务，盘上的已经不是当前文档，dirty 必须保留，否则
 	// 用户会以为改动已经保存（P-304）。

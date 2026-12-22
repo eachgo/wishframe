@@ -813,7 +813,22 @@ func cardOps(sb *sceneBuilder, n *document.Node, r document.Rect, title string) 
 	radius := math.Min(6, math.Min(r.W, r.H)/2)
 	sb.rect(r, ColorPaper, ColorInkStrong, 1, radius, false)
 	barH := document.CaptionHeight(n)
-	if barH <= 0 || title == "" {
+	if title == "" {
+		return
+	}
+	if barH <= 0 {
+		// 卡片矮到画不下标题带：不画分隔线，标题内嵌在卡片顶部（V-205）。
+		// 与体检同一口径——CaptionHeight 为 0 时它也不检查标题带碰撞。
+		inline := math.Min(r.H, 20)
+		if inline < 12 {
+			return
+		}
+		weight := 600
+		if n.Props != nil && n.Props.FontWeight != "" {
+			weight = document.FontWeightValue(n.Props.FontWeight)
+		}
+		sb.text(title, document.Rect{X: r.X + 8, Y: r.Y + 2, W: math.Max(0, r.W-16), H: inline},
+			document.ResolvedFontSize(n.Kind, n.Props), weight, ColorText, AlignLeft)
 		return
 	}
 	bar := document.Rect{X: r.X, Y: r.Y, W: r.W, H: barH}

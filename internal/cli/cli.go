@@ -638,8 +638,8 @@ func (a *app) runCheck(sess *session) error {
 	return nil
 }
 
-// checkIssueCount 取按页分组报告的诊断总数。
-func checkIssueCount(set document.CheckSet) int { return set.Errors + set.Warnings }
+// checkIssueCount 取按页分组报告的诊断总数（含 info，与列出的行数一致）。
+func checkIssueCount(set document.CheckSet) int { return set.Total() }
 
 // runSnapshot 渲染快照。
 //

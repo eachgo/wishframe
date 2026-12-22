@@ -53,6 +53,9 @@ func (a *App) canvasPane() {
 	// 外层通到底层，因此卡片之外的地方照旧可以拖动、框选、平移。
 	box.Children(func() {
 		ui.Show(a.isBlankDocument, a.emptyGuide)
+		// 预览中的提示条（U-202）：预览不写文档，画布上必须有一句"你在看
+		// 的是预览"，否则改了属性看不到变化会以为工具坏了。
+		ui.Show(a.previewing, a.previewBanner)
 	})
 	box.OnPointer(a.onCanvasPointer)
 	// 不按键的移动只走 hover 通道（mygo 的 OnPointer 只在按键期间收到 Move），
@@ -143,7 +146,8 @@ func (a *App) followLink(n *document.Node) {
 		a.notifyErr("跳转失败：%s", humanError(err))
 		return
 	}
-	a.notify("已跳到「%s」", target.Name)
+	// 与页列表、工具栏下拉共用同一套"切页之后"（N-301）。
+	a.afterPageChanged(target.Name)
 }
 
 func (a *App) onCanvasPointer(ev ui.PointerEvent) {
@@ -396,6 +400,41 @@ func (a *App) isBlankDocument() bool {
 	snap := a.snap.Get()
 	return snap != nil && snap.Page != nil && snap.Page.Root != nil &&
 		len(snap.Page.Root.Children) == 0
+}
+
+// previewing 报告画布当前是否在预览某个动态状态。
+func (a *App) previewing() bool {
+	snap := a.snap.Get()
+	if snap == nil || snap.Page == nil {
+		return false
+	}
+	return a.ctl.PreviewPageState(snap.PageID) != ""
+}
+
+// previewBanner 是画布顶部的"预览中"提示条。
+//
+// 它只占一条窄带、贴顶部居中，不遮挡页面内容；退出按钮让人不必回头去
+// 工具栏下拉里找"默认"。
+func (a *App) previewBanner() {
+	ui.Column().
+		Style(s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Start), s.Padding(gapField))).
+		PassThrough(true).
+		Children(func() {
+			ui.Row().
+				Style(s.Of(s.Direction(s.Horizontal), s.Gap(gapField), s.Align(s.Center),
+					s.Padding(gapTight, gapField), s.Radius(6),
+					s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border))).
+				Children(func() {
+					ui.Text(func() string {
+						return "预览中：" + a.ctl.PreviewPageState(a.ctl.PageID()) + "（不影响文档）"
+					}).Style(descHintProse)
+					ui.Button("退出预览").OnClick(func() {
+						if err := a.ctl.SetPreviewPageState(a.ctl.PageID(), ""); err == nil {
+							a.notify("已退出预览")
+						}
+					})
+				})
+		})
 }
 
 // emptyGuide 是新建空白文档时的首屏引导：说清两条上手路径，并给示例入口。
