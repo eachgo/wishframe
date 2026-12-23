@@ -343,6 +343,31 @@ MCP 是 `wishframe_kit_list` / `wishframe_kit_stamp` / `wishframe_kit_save`（�
   `zip`/`tar.gz`（含 GUI + `wf` + README + LICENSE）。全部汇总到 `dist/` 并写
   `SHA256SUMS.txt`、`sha256sum -c` 自检。**不做自动更新**（推迟到后续里程碑）。
 
+### 4.3 数据韧性与恢复（M6.1）
+
+**3 代滚动备份**：每次保存前把当前文件轮转进 `<path>.bak1`（最新）…`.bak3`（最旧），
+被挤掉的旧代删除。轮转用"复制 + 同目录临时文件 + 原子改名"——原文件在保存成功之前
+始终在位，绝不会出现"原文件被改名成 .bak1、新文件没写成"的两头空。
+
+- 同目录写不进去（只读挂载、权限、SMB 句柄占用、移动盘拔出）时，备份**降级**到
+  `<UserConfigDir>/wishframe/backups/<短哈希>/bak1..bak3` + `meta.json`（记
+  `original_path` / `updated_at`），`BackupResult.UsedFallback` 与中文 `Warning`
+  让 GUl 状态栏提示一次。
+- 重命名最多 2 次短退避重试（30ms / 80ms）；**备份失败绝不阻断主保存**。
+
+**自动草稿**（防崩溃）：文档变脏后 30 秒防抖，主线程取一份深拷贝，**后台协程**异步写盘
+（同一时刻只有一次写，慢速网络盘不卡 UI）。
+
+- 未命名文档：`<recovery>/untitled-<时间>-<随机>.wfp` + `.meta.json`，一个会话一份，
+  保存/放弃时删除；崩溃后自然留在盘上。
+- 已保存文档：优先写原目录的 `.<base>.wf-autosave`（不覆盖原文件、不改脏标记）；
+  原目录不可写时降级到 `<recovery>/fallback-<hash>.wfp`。
+- 恢复：`FindRecoveryFor` 只返回"比原文件更新"的草稿（原文件离线时无条件返回降级草稿），
+  `ListRecoveries` 列出所有残留草稿。GUI 的「恢复」弹窗分「历史备份」与「自动草稿」两组，
+  恢复时走未保存保护，**保留原路径但把文档标为未保存**——要覆盖磁盘上的旧内容得由人按 `Ctrl+S`。
+- 目录：`WISHFRAME_RECOVERY_DIR`（默认 `<UserConfigDir>/wishframe/recovery`）、
+  `WISHFRAME_BACKUP_DIR`（兜底备份目录），测试靠它们隔离。
+
 ## 5. 人类交互平面（`mygo` GUI 规格）
 
 ### 5.1 视觉基调
@@ -767,6 +792,7 @@ wf --file app.wfp --headless snapshot --out preview.svg       # 5 出图肉眼�
 | M5.5 自定义控件与控件集 | `.wfkit.json` 全局库（`WISHFRAME_KIT_DIR`）、`kit.list/get/save/stamp/delete`、`wf kit` 子命令组、3 个 MCP 工具（17 个）、GUI 控件集面板与「存为控件」 | `internal/kit` 提取/放置/存储单测全绿；放置整组可一次撤销 | ✅ |
 | M5.6 页面流与预览返回栈 | `doc.flow`（JSON / Mermaid）、`wf flow`、`wishframe_flow`、GUI 流程视图（分层卡片 + 断链告警）与 `Alt+←` 返回栈 | `internal/document/flow_test.go` 覆盖空文档/环路/断链/重复目标/Mermaid 稳定性 | ✅ |
 | M5.7 原生桌面分发 | `.wfp` / `.wishframe` 文件关联（双击打开、冷启动竞态、脏文档先确认）、`App.OnOpenFile`、NSIS / DMG / DEB+RPM 原生安装包、`linux.webview: false` | `release.yml` 三平台产出安装包并 `sha256sum -c` 校验；`TestMygoManifestForDesktopDistribution` 盯住清单 | ✅ |
+| M6.1 数据韧性与恢复 | 3 代 `.bak` 滚动备份（同目录优先 + 网络/移动盘本地兜底）、防崩溃自动草稿（30 秒防抖、后台异步写盘）、「恢复备份与草稿」弹窗 | `backup_test` / `recovery_test` / GUI 恢复测试全绿（含 `-race`） | ✅ |
 | M5.8 后续扩展 | 应用内自动更新（明确推迟）、更强的跳转表达（Axure 式连线编辑器，当前以只读 Flow 视图与 `link_page` 为准） | 待定 | — |
 
 ### 8.1 验证矩阵

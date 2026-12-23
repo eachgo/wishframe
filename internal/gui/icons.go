@@ -37,6 +37,8 @@ var (
 	iconRecent = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><circle cx="8" cy="8" r="5.75"/><path d="M8 4.75 L8 8 L10.75 9.5"/></g></svg>`)
 	// 内联报错（与本套同风格：16×16、圆头）：圆圈感叹号，报错除颜色外还有形状线索。
 	// 体检（与本套同风格）：方框里一个对勾，检查通过的意思。
+	// 恢复（iconmcp: rotate-ccw / history）：一个回转箭头，示意"回到上一份备份"。
+	iconRecover = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><path d="M3.25 8a4.75 4.75 0 1 0 1.6-3.56"/><path d="M3.1 2.6 L3.1 5.4 L5.9 5.4"/><path d="M8 5.9 L8 8.2 L9.7 9.2"/></g></svg>`)
 	// 流程（iconmcp: git-branch-ish 节点连线）：三个圆点 + 两条折线，示意页面跳转。
 	iconFlow  = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><rect x="2.25" y="2.75" width="4.5" height="3.5" rx="1"/><rect x="9.25" y="9.75" width="4.5" height="3.5" rx="1"/><path d="M6.75 4.5 L11.5 4.5 C11.914 4.5 12.25 4.836 12.25 5.25 L12.25 9.75"/></g></svg>`)
 	iconCheck = mustSVG(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="0.833" stroke-linecap="round" stroke-linejoin="round"><g><rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2"/><path d="M5.1 8.2 7.1 10.1 10.9 5.9"/></g></svg>`)

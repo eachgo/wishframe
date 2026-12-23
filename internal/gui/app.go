@@ -226,6 +226,16 @@ type App struct {
 	pageStateText *ui.Signal[string]
 	pageStateVis  *ui.Signal[string]
 
+	// 自动草稿与恢复（M6.1）。
+	draft           draftState
+	recoveryDir     string
+	recoveryHinted  bool
+	recoveryOpen    *ui.Signal[bool]
+	recoveryVersion *ui.Signal[int]
+	recoveryErr     *ui.Signal[string]
+	recoveryBackups []storage.BackupEntry
+	recoveryDrafts  []storage.RecoveryEntry
+
 	// 页面流视图与返回栈（M5.5 Wave 2）。
 	flowMode *ui.Signal[bool]
 	// navBack 是预览跳转的返回栈（Ctrl/⌘+点击走过页时压入）。
@@ -476,6 +486,7 @@ func NewApp(file string) (*App, error) {
 		}
 		a.rememberRecent(file)
 	}
+	a.checkRecoveryHint()
 	return a, nil
 }
 
@@ -493,6 +504,7 @@ func NewAppWithLoad(file string) *App {
 	}
 	// 与 NewApp 一致：命令行带路径启动也算"最近打开"。
 	a.rememberRecent(file)
+	a.checkRecoveryHint()
 	return a
 }
 
@@ -525,6 +537,9 @@ func NewAppWithController(c *Controller) *App {
 		kitQuery:          ui.NewSignal(""),
 		kitVersion:        ui.NewSignal(0),
 		flowMode:          ui.NewSignal(false),
+		recoveryOpen:      ui.NewSignal(false),
+		recoveryVersion:   ui.NewSignal(0),
+		recoveryErr:       ui.NewSignal(""),
 		navDepth:          ui.NewSignal(0),
 		kitErr:            ui.NewSignal(""),
 		kitConfirm:        ui.NewSignal(""),
@@ -714,6 +729,8 @@ func (a *App) refresh() {
 	a.snap.Set(snap)
 	// 状态栏实时区域的角色跟着级别走（U-302）：同一条 Text，不重建节点。
 	a.applyMsgRole()
+	// 文档脏了就（重新）启动自动草稿的防抖计时器（M6.1）。
+	a.scheduleDraft()
 
 	if snap.Dirty && strings.HasPrefix(a.msg.Peek(), savedPrefix) {
 		// C-116：文档又脏了，"已保存到 …" 立即作废，免得和工具栏的"未保存"自相矛盾。
@@ -946,6 +963,7 @@ func (a *App) toolbar() {
 				a.iconButton("保存", "保存当前文档 (Ctrl+S)", iconSave, a.save)
 				a.iconButton("另存为…", "另存为新的路径 (Ctrl+Shift+S)", iconSaveAs, a.chooseSaveAs)
 				a.iconButton("最近打开", "最近打开的原型文件", iconRecent, a.showRecents)
+				a.iconButton("恢复", "恢复自动草稿或历史备份（.bak1–.bak3）", iconRecover, a.openRecovery)
 			})
 
 			ui.Divider()
@@ -1502,6 +1520,7 @@ func (a *App) newDocument() {
 	// 新建会丢掉当前文档：有未保存改动时必须先确认。
 	a.guardUnsaved(confirmNew, func() {
 		a.ctl.Reset(NewDefaultDocument())
+		a.discardDraft()
 		a.clearNavBack()
 		a.flowMode.Set(false)
 		a.renaming.Set("")
@@ -1652,6 +1671,11 @@ func (a *App) save() {
 		a.notifyErr("%s", humanSaveError(err))
 		return
 	}
+	if warn := a.ctl.TakeBackupWarning(); warn != "" {
+		a.notify("%s", warn)
+	}
+	// 已经落盘：本次会话的自动草稿没有存在意义了（M6.1）。
+	a.discardDraft()
 	a.notifyOK("已保存到 %s", a.ctl.Path())
 }
 
@@ -1756,6 +1780,7 @@ func (a *App) commitPathDialog() {
 	a.pathOpen.Set(false)
 	a.overwriteOK.Set(false)
 	a.rememberRecent(path)
+	a.discardDraft()
 	a.notifyOK("%s %s", savedPrefix, path)
 	a.migrateDiscovery(path)
 }
@@ -2144,6 +2169,7 @@ func (a *App) dialogs() {
 
 	a.kitSaveDialog()
 	a.kitPathDialog()
+	a.recoveryDialog()
 
 	ui.Dialog(a.pinOpen, func(panel ui.Element) {
 		panel.Label("钉一条批注").
@@ -2259,6 +2285,7 @@ func (a *App) confirmSaveAndContinue() {
 		a.notifyErr("%s", humanSaveError(err))
 		return
 	}
+	a.discardDraft()
 	a.notifyOK("%s %s", savedPrefix, a.ctl.Path())
 	if pending != nil {
 		pending()
@@ -2267,6 +2294,8 @@ func (a *App) confirmSaveAndContinue() {
 
 // confirmDiscard 是"放弃改动"。
 func (a *App) confirmDiscard() {
+	// 用户明确选择"不保存"：本次会话的草稿也不必留着了。
+	a.discardDraft()
 	a.pendingAfterSave = nil
 	a.confirmOpen.Set(false)
 	a.runPending()
@@ -2313,6 +2342,8 @@ func (a *App) runPendingAfterSave() {
 // RequestClose 是窗口关闭前的把关口（供入口调用）：返回 true 表示可以立即关闭，
 // 返回 false 表示已经拦下并弹出了未保存确认，用户确认后回调 allow。
 func (a *App) RequestClose(allow func()) bool {
+	// 窗口真的要关了：停掉自动草稿的计时器，别留下悬空的 goroutine。
+	defer a.stopDrafts()
 	// 上次保存失败也算"没落盘"：哪怕文档在写盘之后没再改过（Dirty 可能是
 	// false），盘上也没有这个版本，关窗同样要先问一句（C-202）。
 	if a.closeAllowed || (!a.ctl.Dirty() && !a.ctl.SaveFailed()) {
@@ -2696,6 +2727,7 @@ func (a *App) saveAsPicked(path string) {
 		return
 	}
 	a.rememberRecent(path)
+	a.discardDraft()
 	a.notifyOK("%s %s", savedPrefix, path)
 	a.migrateDiscovery(path)
 	a.runPendingAfterSave()

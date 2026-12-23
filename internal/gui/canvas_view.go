@@ -505,6 +505,7 @@ func (a *App) openLoadedDocument(doc *document.Document, label string) {
 	// 与 openFile 一致：换文档要丢掉上一份的返回栈，并退出只读的 Flow 视图。
 	a.clearNavBack()
 	a.flowMode.Set(false)
+	a.discardDraft()
 	a.fitNow()
 	a.notifyOK("已打开%s", label)
 }
@@ -517,9 +518,11 @@ func (a *App) openFile(path string) error {
 	if err := a.ctl.Open(path); err != nil {
 		return err
 	}
-	// 换文档就是换上下文：返回栈、Flow 视图都回到初始状态。
+	// 换文档就是换上下文：返回栈、Flow 视图都回到初始状态，
+	// 上一份文档的自动草稿也该收了（M6.1）。
 	a.clearNavBack()
 	a.flowMode.Set(false)
+	a.discardDraft()
 	a.fitNow()
 	a.rememberRecent(path)
 	return nil

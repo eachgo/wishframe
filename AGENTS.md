@@ -203,6 +203,11 @@ GitHub Release；`workflow_dispatch` 只产 workflow artifacts（正式打 tag �
   提取时清空 `link_page` / `states` / `active_state`，放置时整组只提交**一笔**事务。
 - **测试必须隔离控件集目录**：`internal/gui` 的 `TestMain` 已把 `WISHFRAME_KIT_DIR` 指到临时目录，
   新增涉及 kit 的测试也要 `t.Setenv("WISHFRAME_KIT_DIR", t.TempDir())`，绝不碰用户真实配置。
+- **写盘必须带备份**：所有落盘入口（GUI `Ctrl+S` / 另存为、Live `doc.save`、Headless 写回）
+  都经 `storage.SaveWithBackup`，不要在别处直接 `store.Save`——3 代 `.bak` 与降级提示靠它。
+- **自动草稿在后台写**：`gui/recovery.go` 的调度器只用一个 `time.Timer`（脏了重置），
+  写盘在 goroutine 里串行化；`RequestClose` 会 `stopDrafts()`，新增关闭路径要一并停。
+  测试用 `InitRecovery(短间隔, t.TempDir())` 注入，别碰用户真实恢复目录。
 - **响应体上限**：请求 8 MiB、响应 32 MiB（`maxRequestBytes` / `maxResponseBytes`），
   客户端超限报 `ErrResponseTooLarge`，不要用 `io.LimitReader` 静默截断。
 - **页面 ID 校验只有一处**：`document.ValidatePageID`，文档校验、`add_page` 与 ZIP

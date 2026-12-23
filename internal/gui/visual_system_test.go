@@ -71,7 +71,7 @@ func TestGuardSpacingGrid(t *testing.T) {
 	bad := regexp.MustCompile(`s\.(Padding|Gap)\(\s*(1|2|3|5|6|7|9|10|11|13|14)\b`)
 	for _, name := range []string{
 		"app.go", "inspector.go", "outline.go", "canvas_view.go",
-		"pagebar.go", "checkpanel.go", "kitpanel.go", "flow_view.go",
+		"pagebar.go", "checkpanel.go", "kitpanel.go", "flow_view.go", "recovery.go",
 	} {
 		src, err := os.ReadFile(filepath.Clean(name))
 		if err != nil {
@@ -199,6 +199,7 @@ func TestGuardDialogsAreNamed(t *testing.T) {
 		{"pin", func() { a.openPinDialog(a.ctl.SelectedNodeID()) }, "钉一条批注"},
 		{"kit-save", func() { a.openKitSave() }, "存为自定义控件"},
 		{"kit-path", func() { a.openKitPathDialog(kitPathModeImport) }, "导入控件集"},
+		{"recovery", func() { a.openRecovery() }, "恢复备份与草稿"},
 	}
 	for _, d := range open {
 		d.open()
@@ -226,6 +227,7 @@ func TestGuardDialogsAreNamed(t *testing.T) {
 		// 控件集的两个弹窗也在这一轮里开过：不清掉会遮住下一个。
 		a.kitSaveOpen.Set(false)
 		a.kitPathOpen.Set(false)
+		a.recoveryOpen.Set(false)
 		tt.Frame()
 	}
 }

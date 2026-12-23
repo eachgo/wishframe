@@ -94,6 +94,22 @@ wf unpack proto.wfp back.wishframe.json
 - Linux 包只依赖 GTK（`linux.webview: false`）：愿型是纯原生 GPU UI，不拉 WebKitGTK。
 - 所有产物都在 `SHA256SUMS.txt` 里，发布页可校验。
 
+## 数据安全
+
+- **3 代滚动备份**：每次保存前把上一版存成 `app.wfp.bak1`（再往前是 `.bak2`、`.bak3`）。
+  网络盘 / 移动盘写不进去时自动改存到用户配置目录的 `wishframe/backups`，并在状态栏说一句。
+- **防崩溃自动草稿**：文档改动后每 30 秒落一份草稿（未保存文档放用户配置目录，
+  已保存文档放原目录的 `.<name>.wf-autosave`）。下次启动会提示有可恢复内容，
+  点工具栏「恢复」查看历史备份与草稿。恢复出来的内容**不会自动覆盖**原文件，确认后按 `Ctrl+S`。
+- 在 Git 项目里建议忽略这些本地恢复文件：
+
+```gitignore
+*.bak1
+*.bak2
+*.bak3
+*.wf-autosave
+```
+
 ## 从源码构建
 
 Go 1.27+；生产构建零 cgo（`-race` 测试本身需要 C 工具链）。

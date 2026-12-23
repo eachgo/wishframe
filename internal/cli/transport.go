@@ -103,7 +103,8 @@ func (b *headlessBackend) Save(path string) error {
 	if path == "" {
 		path = b.path
 	}
-	if err := storage.OpenStore(path).Save(path, b.bus.Document()); err != nil {
+	// 与 GUI 一致：写回已有文件前先滚动 3 代 .bak（M6.1）。备份失败不影响保存。
+	if _, err := storage.SaveWithBackup(storage.OpenStore(path), path, b.bus.Document(), ""); err != nil {
 		return err
 	}
 	b.path = path

@@ -137,6 +137,10 @@ type Controller struct {
 
 	// savedAt 是最近一次成功写盘的时刻（状态栏的"已保存"指示用，C-112）。
 	savedAt time.Time
+	// lastBackupWarning 是上一次保存时备份降级的提示（一次即清，避免刷屏）。
+	lastBackupWarning string
+	// backupFallbackDir 允许测试把"备份兜底目录"指到临时目录。
+	backupFallbackDir string
 	// saveFailed 标记最近一次写盘失败：状态栏要显示"保存失败 · 未落盘"
 	// 而不是"已保存"，关窗也要拦一下（C-202）。下一次成功写盘会清掉它。
 	saveFailed bool
@@ -258,6 +262,32 @@ func (c *Controller) Path() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.path
+}
+
+// TakeBackupWarning 取走并清空"上次保存的备份降级提示"。
+func (c *Controller) TakeBackupWarning() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	w := c.lastBackupWarning
+	c.lastBackupWarning = ""
+	return w
+}
+
+// SetBackupFallbackDir 覆盖备份兜底目录（测试注入；空串表示用默认）。
+func (c *Controller) SetBackupFallbackDir(dir string) {
+	c.mu.Lock()
+	c.backupFallbackDir = dir
+	c.mu.Unlock()
+}
+
+// backupFallbackDirLocked 返回兜底目录（调用方已持锁时用）。
+func (c *Controller) backupFallbackDirPath() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.backupFallbackDir != "" {
+		return c.backupFallbackDir
+	}
+	return storage.DefaultBackupDir()
 }
 
 // SaveFailed 报告最近一次写盘是否失败（C-202）。
@@ -1534,7 +1564,10 @@ func (c *Controller) SaveAs(path string) error {
 func (c *Controller) writeTo(path string) error {
 	// 写盘前先取修订号：Revision 内部取读锁，必须在拿写锁之前调用（否则自锁）。
 	revBefore := c.Revision()
-	if err := c.storeFor(path).Save(path, c.Document()); err != nil {
+	// 先滚动 3 代 .bak 再写主文件（M6.1）：备份失败绝不阻断保存，
+	// 但要把它作为提示交回给界面。
+	backups, err := storage.SaveWithBackup(c.storeFor(path), path, c.Document(), c.backupFallbackDirPath())
+	if err != nil {
 		// 写失败要留痕：状态栏据此显示"保存失败 · 未落盘"，关窗也要拦一下
 		// （C-202）。成功的写盘会把它清掉。
 		c.mu.Lock()
@@ -1547,6 +1580,7 @@ func (c *Controller) writeTo(path string) error {
 
 	c.mu.Lock()
 	c.saveFailed = false
+	c.lastBackupWarning = backups.Warning
 	c.path = path
 	// 写盘期间若又落了一条事务，盘上的已经不是当前文档，dirty 必须保留，否则
 	// 用户会以为改动已经保存（P-304）。

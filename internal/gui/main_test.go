@@ -23,7 +23,30 @@ func TestMain(m *testing.M) {
 	kitDir := filepath.Join(dir, "kits")
 	previousKits, hadKits := os.LookupEnv("WISHFRAME_KIT_DIR")
 	_ = os.Setenv("WISHFRAME_KIT_DIR", kitDir)
+	// 备份兜底目录与恢复目录同样隔离：测试绝不能往用户真实的
+	// ~/.../wishframe/{backups,recovery} 里写东西（M6.1）。
+	var restoreEnv []func()
+	for _, env := range []struct{ key, sub string }{
+		{"WISHFRAME_BACKUP_DIR", "backups"},
+		{"WISHFRAME_RECOVERY_DIR", "recovery"},
+	} {
+		key := env.key
+		prev, had := os.LookupEnv(key)
+		if err := os.Setenv(key, filepath.Join(dir, env.sub)); err != nil {
+			continue
+		}
+		restoreEnv = append(restoreEnv, func() {
+			if had {
+				_ = os.Setenv(key, prev)
+				return
+			}
+			_ = os.Unsetenv(key)
+		})
+	}
 	code := m.Run()
+	for _, restore := range restoreEnv {
+		restore()
+	}
 	if hadKits {
 		_ = os.Setenv("WISHFRAME_KIT_DIR", previousKits)
 	} else {
