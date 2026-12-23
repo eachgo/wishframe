@@ -105,7 +105,7 @@ func (a *App) writeDraftNow() {
 		res, err := handle.Write(doc)
 		if err != nil {
 			// 草稿失败只提示一次，不打断编辑。
-			a.post(func() { a.notifyErr("自动草稿写入失败：%s", humanError(err)) })
+			a.postFromBackground(func() { a.notifyErr("自动草稿写入失败：%s", humanError(err)) })
 			return
 		}
 		if res.Warning != "" {
@@ -114,10 +114,21 @@ func (a *App) writeDraftNow() {
 			a.draft.warned = true
 			a.draft.mu.Unlock()
 			if !already {
-				a.post(func() { a.notify("%s", res.Warning) })
+				a.postFromBackground(func() { a.notify("%s", res.Warning) })
 			}
 		}
 	}()
+}
+
+// postFromBackground 把后台协程里的"通知 UI"排到主线程。
+//
+// 与 post 的区别：**没有视图上下文时直接丢弃**。mygo 的信号只能在主线程写；
+// 纯逻辑测试（没有 Tester）里若像 post 那样"没有 ctx 就同步执行"，后台协程
+// 会直接改信号，与测试协程里的绘制竞争。
+func (a *App) postFromBackground(fn func()) {
+	if ctx := a.viewCtx.Load(); ctx != nil {
+		ctx.Post(fn)
+	}
 }
 
 // discardDraft 丢弃本次会话的草稿（保存成功、打开新文档、明确放弃时）。

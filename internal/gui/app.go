@@ -226,6 +226,12 @@ type App struct {
 	pageStateText *ui.Signal[string]
 	pageStateVis  *ui.Signal[string]
 
+	// 离线 HTML 导出弹窗（M6.2，回退路径）。
+	htmlExportOpen    *ui.Signal[bool]
+	htmlExportDraft   *ui.Signal[string]
+	htmlExportErr     *ui.Signal[string]
+	htmlExportConfirm *ui.Signal[string]
+
 	// 自动草稿与恢复（M6.1）。
 	draft           draftState
 	recoveryDir     string
@@ -538,6 +544,10 @@ func NewAppWithController(c *Controller) *App {
 		kitVersion:        ui.NewSignal(0),
 		flowMode:          ui.NewSignal(false),
 		recoveryOpen:      ui.NewSignal(false),
+		htmlExportOpen:    ui.NewSignal(false),
+		htmlExportDraft:   ui.NewSignal(""),
+		htmlExportErr:     ui.NewSignal(""),
+		htmlExportConfirm: ui.NewSignal(""),
 		recoveryVersion:   ui.NewSignal(0),
 		recoveryErr:       ui.NewSignal(""),
 		navDepth:          ui.NewSignal(0),
@@ -964,6 +974,7 @@ func (a *App) toolbar() {
 				a.iconButton("另存为…", "另存为新的路径 (Ctrl+Shift+S)", iconSaveAs, a.chooseSaveAs)
 				a.iconButton("最近打开", "最近打开的原型文件", iconRecent, a.showRecents)
 				a.iconButton("恢复", "恢复自动草稿或历史备份（.bak1–.bak3）", iconRecover, a.openRecovery)
+				a.iconButton("导出 HTML", "导出单文件离线 HTML 演示（双击即可点着走）", iconExport, a.exportHTML)
 			})
 
 			ui.Divider()
@@ -2170,6 +2181,7 @@ func (a *App) dialogs() {
 	a.kitSaveDialog()
 	a.kitPathDialog()
 	a.recoveryDialog()
+	a.htmlExportDialog()
 
 	ui.Dialog(a.pinOpen, func(panel ui.Element) {
 		panel.Label("钉一条批注").

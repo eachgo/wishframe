@@ -71,7 +71,7 @@ func TestGuardSpacingGrid(t *testing.T) {
 	bad := regexp.MustCompile(`s\.(Padding|Gap)\(\s*(1|2|3|5|6|7|9|10|11|13|14)\b`)
 	for _, name := range []string{
 		"app.go", "inspector.go", "outline.go", "canvas_view.go",
-		"pagebar.go", "checkpanel.go", "kitpanel.go", "flow_view.go", "recovery.go",
+		"pagebar.go", "checkpanel.go", "kitpanel.go", "flow_view.go", "recovery.go", "export_html.go",
 	} {
 		src, err := os.ReadFile(filepath.Clean(name))
 		if err != nil {
@@ -200,6 +200,7 @@ func TestGuardDialogsAreNamed(t *testing.T) {
 		{"kit-save", func() { a.openKitSave() }, "存为自定义控件"},
 		{"kit-path", func() { a.openKitPathDialog(kitPathModeImport) }, "导入控件集"},
 		{"recovery", func() { a.openRecovery() }, "恢复备份与草稿"},
+		{"html-export", func() { a.exportHTML() }, "导出离线 HTML 演示"},
 	}
 	for _, d := range open {
 		d.open()
@@ -228,6 +229,7 @@ func TestGuardDialogsAreNamed(t *testing.T) {
 		a.kitSaveOpen.Set(false)
 		a.kitPathOpen.Set(false)
 		a.recoveryOpen.Set(false)
+		a.htmlExportOpen.Set(false)
 		tt.Frame()
 	}
 }

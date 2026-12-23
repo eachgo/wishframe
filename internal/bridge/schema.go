@@ -72,6 +72,9 @@ type Schema struct {
 	// SearchRule 说明 page.tree / wishframe_tree 的 query 搜索语义。
 	SearchRule string `json:"search_rule,omitempty"`
 
+	// ExportRule 说明离线 HTML 演示导出（M6.2）。
+	ExportRule string `json:"export_rule,omitempty"`
+
 	// Flow 说明页面流转图（M5.5 Wave 2）：从 link_page 纯推导。
 	FlowRule string `json:"flow_rule,omitempty"`
 
@@ -220,6 +223,9 @@ func BuildSchema() Schema {
 			`"w_mode":"percent","w_pct":60,"offset_y":-16}}`,
 		Ops:  command.OpShapes(),
 		Kits: schemaKitsSpec(),
+		ExportRule: "doc.export_html（wf export html）把整份文档导出成单文件离线 HTML 演示：" +
+			"每页内联同一份 Scene IR 的 SVG，link_page 节点叠成可点击热区，带返回栈、页面切换、" +
+			"热区高亮、缩放与批注抽屉；不引任何外部资源，同一文档输出字节级确定。只读方法，不写盘。",
 		FlowRule: "doc.flow（wf flow / wishframe_flow）从每个节点的 props.link_page 推导页面流转图，" +
 			"不写任何持久化字段：pages 带 in_degree/out_degree 与 is_first，" +
 			"edges 带 from_page/from_node/to_page/trigger（trigger 取节点文案，没有就是 click），" +
@@ -280,6 +286,7 @@ func BuildSchemaSection(section string) (Schema, error) {
 		out.Icons = full.Icons
 		out.Kits = full.Kits
 		out.FlowRule = full.FlowRule
+		out.ExportRule = full.ExportRule
 	case SchemaSectionKinds:
 		out.Kinds = full.Kinds
 	case SchemaSectionOps:

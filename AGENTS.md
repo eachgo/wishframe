@@ -151,6 +151,9 @@ GitHub Release；`workflow_dispatch` 只产 workflow artifacts（正式打 tag �
 - **安全边界不许放宽**：只监听 `127.0.0.1` 的随机端口，每次启动新随机 token，
   `X-Wishframe-Token` 必须常量时间比较；`.wf-bridge.json` 固定 `0600` 且不进版本库；
   GUI 退出必须删除发现文件，并对残骸做探活清理。
+- **HTML 导出只读**：`render.DocumentHTML` 是纯函数（零 GUI 依赖、无外部资源、字节级
+  确定）；`doc.export_html` 只返回字符串、不写盘，写盘归 CLI/GUI；**不要**把它包成 MCP 工具
+  （工具集固定 18 个，不向 MCP 暴露写盘或大段 HTML）。
 - **CLI 输出契约**：stdout 只有一行紧凑 JSON，诊断走 stderr，退出码 `0/1/2`。
   改动输出结构等于改 API，必须同步 `doc/spec.md` §6.4 的 `wf` 子命令速查。
 

@@ -53,6 +53,9 @@ const (
 
 	// MethodFlow 返回页面流转图（M5.5 Wave 2）：纯推导，不改文档。
 	MethodFlow = "doc.flow"
+
+	// MethodExportHTML 导出单文件离线 HTML 演示（M6.2）：只读，不写盘。
+	MethodExportHTML = "doc.export_html"
 )
 
 // AllMethods 按文档顺序列出全部方法，供网关自检、CLI 帮助与测试遍历。
@@ -62,6 +65,7 @@ var AllMethods = []string{
 	MethodSearch, MethodUndo, MethodRedo,
 	MethodKitList, MethodKitGet, MethodKitSave, MethodKitStamp, MethodKitDelete,
 	MethodFlow,
+	MethodExportHTML,
 }
 
 // JSON-RPC 2.0 标准错误码。
@@ -378,6 +382,19 @@ type FlowResult struct {
 	Page   string              `json:"page,omitempty"`
 	Graph  *document.FlowGraph `json:"graph,omitempty"`
 	Text   string              `json:"text,omitempty"`
+}
+
+// ExportHTMLParams 是 doc.export_html 的参数：Annotations 缺省为 true。
+type ExportHTMLParams struct {
+	Annotations *bool `json:"annotations,omitempty"`
+}
+
+// ExportHTMLResult 是 doc.export_html 的返回。
+type ExportHTMLResult struct {
+	HTML         string `json:"html"`
+	Title        string `json:"title"`
+	PageCount    int    `json:"page_count"`
+	HotspotCount int    `json:"hotspot_count"`
 }
 
 // KitListResult 是 kit.list 的返回：控件集摘要列表。

@@ -19,6 +19,8 @@ func recoveryApp(t *testing.T) (*App, string) {
 	t.Setenv("WISHFRAME_RECOVERY_DIR", dir)
 	a := newTestApp(t)
 	a.InitRecovery(15*time.Millisecond, dir)
+	// 用例结束时停掉计时器：否则 15ms 的草稿计时器可能在下一个用例里触发。
+	t.Cleanup(a.stopDrafts)
 	return a, dir
 }
 

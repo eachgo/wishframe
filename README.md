@@ -94,6 +94,21 @@ wf unpack proto.wfp back.wishframe.json
 - Linux 包只依赖 GTK（`linux.webview: false`）：愿型是纯原生 GPU UI，不拉 WebKitGTK。
 - 所有产物都在 `SHA256SUMS.txt` 里，发布页可校验。
 
+## 离线演示导出
+
+把整份原型导出成**一个** `.html` 文件，双击即可在浏览器里点着走（不依赖网络，也不装任何东西）：
+
+```bash
+wf export html --out demo.html                 # 连在线 GUI，导出当前文档
+wf --file app.wfp --headless export html --out demo.html   # 离线导出
+```
+
+- 每页画面与画布 / SVG 快照同源；`link_page` 的节点变成可点击热区（键盘 `Enter` 也能点）；
+- 顶部有页面切换、`← 返回`（`Alt+←`）、`高亮热区 (H)`、`适应窗口 / 100%`、`批注` 抽屉；
+- 断链热区点击只在顶部提示「目标页不存在」，不会跳转；
+- 导出文件不引用任何 CDN / 字体 / 脚本，可以邮件、U 盘、内网随便传；
+- GUI 里点工具栏「导出 HTML」走同一个导出器。
+
 ## 数据安全
 
 - **3 代滚动备份**：每次保存前把上一版存成 `app.wfp.bak1`（再往前是 `.bak2`、`.bak3`）。
@@ -131,6 +146,7 @@ go test ./...
 - [`doc/releases/`](doc/releases) — 各版本发行说明
 - `wf kit` — 自定义控件集（`wf kit list` 看一眼，`wf kit export` 分享）
 - `wf flow` — 页面流转图（`wf flow --mermaid` 直接得到可粘贴的 Mermaid）
+- `wf export html` — 导出单文件离线 HTML 演示（`wf export html --out demo.html`）
 
 ## 许可证
 

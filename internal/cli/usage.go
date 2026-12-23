@@ -6,6 +6,30 @@ import "fmt"
 // 就打印它并退出 0——离线也该能查用法。
 
 var commandUsage = map[string]string{
+	"export": `wf export — 导出演示（当前支持 html）
+
+用法: wf export html --out <file.html> [--no-annotations] [--force|-f] [--json]
+
+把整份原型导出成**单个离线 HTML 文件**：双击即可在浏览器里点着走。
+  - 每页画面与画布 / SVG 快照同源（同一份 Scene IR）；
+  - props.link_page 的节点叠成可点击热区（悬停提示、键盘 Enter 可点）；
+  - 顶部有页面切换、← 返回（Alt+←）、高亮热区 (H)、适应窗口 / 100% 缩放、
+    批注抽屉（--no-annotations 可关）；
+  - 断链热区点击只在顶部提示"目标页不存在"，不跳转；
+  - 不引用任何外部资源（无 CDN / 字体 / 脚本），file:// 直接可开；
+  - 同一份文档两次导出字节完全相同。
+
+  --out              输出 .html 路径（必填）
+  --no-annotations   不画批注角标、不显示批注抽屉
+  --force, -f        覆盖已存在的输出文件（默认拒绝）
+  --json             输出结构化 JSON 摘要（默认是一行中文摘要）
+
+Live 模式走 doc.export_html RPC；--file --headless 本地渲染，语义相同。
+
+推荐闭环：
+  wf --file app.wfp --headless export html --out demo.html
+  wf export html --out demo.html --force        # 连在线 GUI，导出当前文档
+`,
 	"flow": `wf flow — 页面流转图（Flow）
 
 用法: wf flow [--page <id|name>] [--mermaid]

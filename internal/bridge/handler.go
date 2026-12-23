@@ -163,6 +163,8 @@ func (h *Handler) dispatch(req Request) (any, *RPCError) {
 		return h.kitDelete(req.Params)
 	case MethodFlow:
 		return h.flow(req.Params)
+	case MethodExportHTML:
+		return h.exportHTML(req.Params)
 	default:
 		return nil, newError(CodeMethodNotFound, &ErrorData{Method: req.Method},
 			"unknown method %q", req.Method)
@@ -681,6 +683,30 @@ func (h *Handler) snapshotPNG(pageID string, scale float64) (any, *RPCError) {
 		HeightPx:  hh,
 		Scale:     scale,
 		PNGBase64: base64.StdEncoding.EncodeToString(png),
+	}, nil
+}
+
+// ── 离线 HTML 演示导出（M6.2） ──────────────────────────────────────────────
+
+// exportHTML 只读：把当前文档导出成自包含的离线 HTML（不写盘，写盘归调用方）。
+func (h *Handler) exportHTML(raw json.RawMessage) (any, *RPCError) {
+	var p ExportHTMLParams
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	annotations := true
+	if p.Annotations != nil {
+		annotations = *p.Annotations
+	}
+	doc := h.backend.Bus().Document()
+	res := render.DocumentHTML(doc, render.HTMLOptions{IncludeAnnotations: annotations})
+	title := doc.Meta.Title
+	if title == "" {
+		title = "Wishframe 原型演示"
+	}
+	return ExportHTMLResult{
+		HTML: res.HTML, Title: title,
+		PageCount: res.PageCount, HotspotCount: res.HotspotCount,
 	}, nil
 }
 

@@ -554,6 +554,7 @@ MCP 是 `wishframe_kit_list` / `wishframe_kit_stamp` / `wishframe_kit_save`（�
 | `doc.save` | 落盘 | 省略 `path` 写回当前文件（`SaveResult.revision` 是写盘前锁定的快照版本）；Live 模式下**任何**不是当前文件的 `path` 都被拒，包括"还没有打开文件"的空白文档会话——首次落盘与换路径只能由桌面端"另存为"发起 |
 | `doc.search` | 跨节点文本搜索 | `{query, count, hits[]}`：在 name / label / text / placeholder / items 里做子串匹配。每条命中带 `page_id` / `node_id` / `path` / `field` / `match` / `spatial_hint`；`query` 为空是参数错误（`wf search`、`wishframe_search`） |
 | `doc.undo` / `doc.redo` | 共享撤销栈 | 与人类 `Ctrl+Z` / `Ctrl+Y` 同一条栈，事件作者记为 `agent`（GUI 会照常高亮）；受暂停门控；栈空返回 `CodeUnavailable`（`wf undo` / `wf redo`、`wishframe_undo` / `wishframe_redo`） |
+| `doc.export_html` | 导出离线 HTML 演示 | 把整份文档导出成**单文件自包含 HTML**（不写盘、只读）：每页内联同一份 Scene IR 的 SVG，`link_page` 节点叠成可点击热区（`<a class="wf-hotspot" role="button" tabindex="0" aria-label>`），带返回栈（`Alt+←`）、页面切换、高亮热区 `H`、适应窗口/100% 缩放与批注抽屉（`annotations=false` 可关）。不引用任何外部资源，同一文档两次导出字节级确定（`wf export html`） |
 | `tx.preview` | 预检事务 | 在文档副本上跑完整校验：不写盘、不推送 GUI、不进历史栈。返回 `{dry_run, valid, error?, event?, revision, check?, layout_notes?}`；`dry_run:true` 就是它的标志。`layout_notes` 点名"placement 覆盖了声明坐标"的节点（anchor / x_pct / y_pct），提醒对齐子节点读 `abs_rect` |
 
 `doc.check` 的**返回形态只有一个**：按页分组的 `CheckSet`
@@ -739,6 +740,31 @@ Cursor 等客户端（stdio 传输，stdout 只有协议帧，日志走 stderr�
 - `wishframe_snapshot`：`format="png"` 返回原生 `type:"image"` 内容块（需在线 GUI），其余情况返回 SVG 文本。
 - 事务被回滚时工具返回 `isError: true` 与原因，会话不中断；只有 JSON-RPC 层面的错误才用 error 帧。
 
+### 6.7 单文件离线 HTML 演示（`doc.export_html` / `wf export html`）
+
+`render.DocumentHTML` 把整份文档打成一个可以直接双击打开的 HTML 文件，用来把原型
+发给不装 Wishframe 的人评审。
+
+- **视觉一致**：每页画面直接内联 `PageSVG` 的输出（同一份 Scene IR），热区按
+  `document.ComputePageLayout` 的最终坐标叠在 SVG 上面——画布、SVG 快照与 HTML 三处
+  不会长出第二种排版。
+- **热区**：每个 `props.link_page` 非空的节点是一个 `<a class="wf-hotspot" data-target
+  data-broken role="button" tabindex="0" aria-label>`；点击切页并把当前页压入返回栈、
+  同步 `location.hash = "#page=<id>"`（`#page=` 也可直达）。目标页不存在的热区标
+  `data-broken="true"`，点击只在顶部提示「目标页不存在（id）」，不跳转。
+- **外壳**（全内联 CSS + 原生 JS，零外部资源）：标题、页面下拉、`← 返回`（栈空禁用、
+  `Alt+←`）、`高亮热区 (H)`、`适应窗口 / 100%`、`批注` 抽屉（按当前页过滤，
+  `--no-annotations` 可整块关掉）。
+- **安全与确定性**：所有文本与属性经 `html.EscapeString`；内嵌 JSON 放在
+  `<script type="application/json">` 并把 `</` 转成 `<\/`（节点文本里的 `</script>`
+  无法提前结束脚本块）；输出不掺时间戳或随机 ID，同一文档两次导出逐字节相同。
+- Bridge 只读方法 `doc.export_html`（`annotations` 可选，缺省 true），**不写盘**——
+  写盘归调用方；MCP 工具集保持 18 个不变（不向 MCP 暴露写盘或大段 HTML）。
+- CLI：`wf export html --out <file.html> [--no-annotations] [--force|-f] [--json]`，
+  Live 走 RPC、`--file --headless` 走同一 handler 的本地渲染；目标已存在默认拒绝。
+- GUI：工具栏「导出 HTML」，优先系统保存对话框（建议文件名 `<当前文档名>.html`），
+  回退路径弹窗在目标存在时二次确认。
+
 ## 7. 典型人机协作工作流
 
 ### 7.1 人类搭骨架 → 智能体落地实现
@@ -792,6 +818,7 @@ wf --file app.wfp --headless snapshot --out preview.svg       # 5 出图肉眼�
 | M5.5 自定义控件与控件集 | `.wfkit.json` 全局库（`WISHFRAME_KIT_DIR`）、`kit.list/get/save/stamp/delete`、`wf kit` 子命令组、3 个 MCP 工具（17 个）、GUI 控件集面板与「存为控件」 | `internal/kit` 提取/放置/存储单测全绿；放置整组可一次撤销 | ✅ |
 | M5.6 页面流与预览返回栈 | `doc.flow`（JSON / Mermaid）、`wf flow`、`wishframe_flow`、GUI 流程视图（分层卡片 + 断链告警）与 `Alt+←` 返回栈 | `internal/document/flow_test.go` 覆盖空文档/环路/断链/重复目标/Mermaid 稳定性 | ✅ |
 | M5.7 原生桌面分发 | `.wfp` / `.wishframe` 文件关联（双击打开、冷启动竞态、脏文档先确认）、`App.OnOpenFile`、NSIS / DMG / DEB+RPM 原生安装包、`linux.webview: false` | `release.yml` 三平台产出安装包并 `sha256sum -c` 校验；`TestMygoManifestForDesktopDistribution` 盯住清单 | ✅ |
+| M6.2 单文件离线 HTML 演示 | `render.DocumentHTML`（内联 SVG + 可点击热区 + 返回栈/高亮/缩放/批注抽屉）、`doc.export_html`（RPC 21 个）、`wf export html`、GUI「导出 HTML」 | `html_test` / `export_test` / GUI 导出测试全绿；输出无外部资源、字节级确定 | ✅ |
 | M6.1 数据韧性与恢复 | 3 代 `.bak` 滚动备份（同目录优先 + 网络/移动盘本地兜底）、防崩溃自动草稿（30 秒防抖、后台异步写盘）、「恢复备份与草稿」弹窗 | `backup_test` / `recovery_test` / GUI 恢复测试全绿（含 `-race`） | ✅ |
 | M5.8 后续扩展 | 应用内自动更新（明确推迟）、更强的跳转表达（Axure 式连线编辑器，当前以只读 Flow 视图与 `link_page` 为准） | 待定 | — |
 

@@ -75,6 +75,8 @@ const usage = `wf — 愿型（Wishframe）命令行工具
   kit list|show|export|import|delete   自定义控件集（离线可用）
   kit save|stamp                       存为控件 / 放置控件（走 Live 或 --headless）
   flow [--page <p>] [--mermaid]        页面流转图（JSON 或 Mermaid 文本）
+  export html --out <file.html> [--no-annotations] [--force] [--json]
+                                       导出单文件离线 HTML 演示
   new <path> [--title|--page|--viewport|--layout]
                                        离线创建一份干净原型
   mcp                                  以 stdio MCP 服务器运行（供 Claude Desktop 等客户端接入）
@@ -306,7 +308,7 @@ type app struct {
 var knownCommands = map[string]bool{
 	"ping": true, "summary": true, "tree": true,
 	"inspect": true, "diff": true, "patch": true, "save": true, "mcp": true,
-	"pack": true, "unpack": true, "new": true, "schema": true,
+	"pack": true, "unpack": true, "new": true, "schema": true, "export": true,
 	"annotations": true, "check": true, "snapshot": true,
 	"search": true, "undo": true, "redo": true,
 	"version": true, "kit": true, "flow": true,
@@ -314,7 +316,7 @@ var knownCommands = map[string]bool{
 
 // commandList 是"可用子命令"提示的唯一来源（拼错时按它提示）。
 const commandList = "version ping summary tree search inspect diff patch save undo redo " +
-	"annotations check snapshot schema new kit flow mcp pack unpack"
+	"annotations check snapshot schema new kit flow export mcp pack unpack"
 
 func (a *app) run() error {
 	if !knownCommands[a.opts.cmd] {
@@ -334,6 +336,12 @@ func (a *app) run() error {
 		return a.runNew()
 	case "pack", "unpack":
 		return a.runPack()
+	case "export":
+		// export 的必需参数在连 Bridge 之前就查：缺 --out 是用法错误，
+		// 不该报成"没有在线 GUI"。
+		if err := a.validateExportArgs(); err != nil {
+			return err
+		}
 	case "kit":
 		// kit 的离线子命令（list/show/export/import/delete）不需要 GUI 或
 		// --file；save/stamp 要文档，走下面的会话。
@@ -386,6 +394,8 @@ func (a *app) run() error {
 		return a.runKitSession(sess)
 	case "flow":
 		return a.runFlow(sess)
+	case "export":
+		return a.runExport(sess)
 	case "mcp":
 		return a.runMCP(sess)
 	default:
