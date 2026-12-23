@@ -767,7 +767,7 @@ wf --file app.wfp --headless snapshot --out preview.svg       # 5 出图肉眼�
 | M5.5 自定义控件与控件集 | `.wfkit.json` 全局库（`WISHFRAME_KIT_DIR`）、`kit.list/get/save/stamp/delete`、`wf kit` 子命令组、3 个 MCP 工具（17 个）、GUI 控件集面板与「存为控件」 | `internal/kit` 提取/放置/存储单测全绿；放置整组可一次撤销 | ✅ |
 | M5.6 页面流与预览返回栈 | `doc.flow`（JSON / Mermaid）、`wf flow`、`wishframe_flow`、GUI 流程视图（分层卡片 + 断链告警）与 `Alt+←` 返回栈 | `internal/document/flow_test.go` 覆盖空文档/环路/断链/重复目标/Mermaid 稳定性 | ✅ |
 | M5.7 原生桌面分发 | `.wfp` / `.wishframe` 文件关联（双击打开、冷启动竞态、脏文档先确认）、`App.OnOpenFile`、NSIS / DMG / DEB+RPM 原生安装包、`linux.webview: false` | `release.yml` 三平台产出安装包并 `sha256sum -c` 校验；`TestMygoManifestForDesktopDistribution` 盯住清单 | ✅ |
-| M5.8 更强的跳转表达 | 页面跳转连线（Flow，Axure 式箭头）、安装器与自动更新 | 待定 | — |
+| M5.8 后续扩展 | 应用内自动更新（明确推迟）、更强的跳转表达（Axure 式连线编辑器，当前以只读 Flow 视图与 `link_page` 为准） | 待定 | — |
 
 ### 8.1 验证矩阵
 
@@ -788,7 +788,7 @@ wf --file app.wfp --headless snapshot --out preview.svg       # 5 出图肉眼�
 | 入口 | 注入方式 | 理由 |
 | :--- | :--- | :--- |
 | `wf` | `go build -ldflags "-X main.buildVersion=0.5.0" ./cmd/wf` | 纯 CLI，直接注入 |
-| `wishframe` | `MYGO_LDFLAGS="-X main.buildVersion=0.5.0" go tool mygo build -skip-installer` | `mygo build` 不接受 `-ldflags`；`MYGO_LDFLAGS` 追加在它自己的 `-ldflags` 之后，因此 `-X` 生效 |
+| `wishframe` | `MYGO_LDFLAGS="-X main.buildVersion=0.5.0" go tool mygo build -skip-build-command -platform <os/arch>` | `mygo build` 不接受 `-ldflags`；`MYGO_LDFLAGS` 追加在它自己的 `-ldflags` 之后，因此 `-X` 生效 |
 
 `.github/workflows/release.yml` 是这条流程的自动化版本：
 
@@ -796,11 +796,22 @@ wf --file app.wfp --headless snapshot --out preview.svg       # 5 出图肉眼�
 - 门禁（`verify` job，ubuntu）：`gofmt` 检查、`go vet`、`go tool mygo vet`、
   `go test -race -count=1 ./...`、依赖隔离（`cmd/wf` 不含 mygo 等，`cmd/wishframe`
   不含打包器的重依赖）、`TestVersion*`（确认 `mygo.json` 与代码一致）。
-- 构建矩阵（全部 `CGO_ENABLED=0`）：`windows-latest` → `windows/amd64`（`mygo build`，
-  带 `-H=windowsgui`）、`macos-latest` → `darwin/arm64`、`ubuntu-latest` → `linux/amd64`；
-  产物为 `wishframe-<version>-<os>-<arch>.zip|tar.gz`，内含 GUI + `wf` + `README.md`。
-- 汇总 `SHA256SUMS.txt` 并 `sha256sum -c` 自检，tag 触发时用 `gh release create` 发版
-  （发行说明取 `doc/releases/<version>.md`，缺省退回 `--generate-notes`）。
+- 构建矩阵（全部 `CGO_ENABLED=0`）：`windows-latest` → `windows/amd64`、
+  `macos-latest` → `darwin/arm64`、`ubuntu-latest` → `linux/amd64`。
+- **每个平台双轨产物**：
+  - 原生安装包（`go tool mygo build -skip-build-command -platform <os/arch>`）：
+    Windows NSIS 安装程序 `wishframe-setup-<ver>-amd64.exe`、macOS
+    `wishframe-<ver>-darwin-arm64.dmg`、Linux `wishframe_<ver>_amd64.deb` +
+    `wishframe-<ver>-1.x86_64.rpm`。因 `linux.webview: false`，DEB 的 `Depends`
+    只有 GTK（流程里有断言，出现 webkit 直接失败）。
+  - 便携归档：`wishframe-<ver>-<os>-<arch>.zip|tar.gz`，内含 `wishframe` + `wf` +
+    `README.md` + `LICENSE`（有 `doc/releases/<ver>.md` 时一并放入）。
+- 产物统一落到 `out/` 再上传（`upload-artifact path: out/*`），避免依赖文件名拼接的
+  glob 漏文件；校验和按平台写成 `checksums-<os>-<arch>.sha256`（带后缀，合并到
+  `dist/` 时不会互相覆盖），由 `release` job 汇总成 `SHA256SUMS.txt` 并
+  `sha256sum -c` 自检。
+- tag 触发时用 `gh release create` 发版（发行说明取 `doc/releases/<version>.md`，
+  缺省退回 `--generate-notes`）；`workflow_dispatch` 只上传 artifacts，不建 Release。
 - **tag 与 push 由人决定**：编码代理只做本地提交，不推送、不打 tag。
 
 ## 9. 待决事项（Open Questions）

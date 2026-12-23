@@ -1,14 +1,18 @@
 name: Release
 
-# 发版流程（M5.4）：
+# 发版流程：
 #   - push 一个 v* tag（例如 v0.5.0）→ 三个平台全量构建，附 SHA256SUMS.txt 创建 GitHub Release；
 #   - workflow_dispatch → 同样构建，只上传 workflow artifacts，**不**创建 Release，
 #     用来在真正打 tag 之前先干跑一遍（这正是发版前该做的那次确认）。
 #
 # 产物全部 CGO_ENABLED=0（纯 Go、零 cgo），因此任何一个 runner 都能编出全部平台。
-# Windows 用 `go tool mygo build`：它会带上 -H=windowsgui（GUI 程序不该弹控制台）
-# 并嵌入资源；macOS / Linux 用普通 go build，产物是单文件可执行程序，版本号靠
-# -ldflags 直接注入。
+# 每个平台是**双轨**产物：
+#   1. 原生安装包（`go tool mygo build`）：Windows NSIS 安装程序 / macOS DMG /
+#      Linux DEB + RPM（`linux.webview: false`，只依赖 GTK，不拉 WebKitGTK）；
+#   2. 便携归档（`go build` 出的 `wishframe` + `wf` + README + LICENSE）：
+#      解压即用，给开发者与 CLI 用户。
+# 版本号统一由 -ldflags `-X main.buildVersion` 注入（GUI 走 MYGO_LDFLAGS，因为
+# mygo build 不接受 -ldflags，而 MYGO_LDFLAGS 追加在它自己的之后）。
 
 on:
   push:
@@ -245,7 +249,11 @@ jobs:
           set -euo pipefail
           case "${{ matrix.platform }}" in
             windows/*)
-              ls out/*setup*.exe >/dev/null 2>&1 || { echo "::error::no NSIS installer (*setup*.exe) was produced"; ls -l build out; exit 1; } ;;
+              # 与 Collect 步骤同一套匹配：打包器的文件名可能含 setup 或 installer，
+              # 大小写也不保证一致。
+              find out -maxdepth 1 -type f \
+                \( -iname '*setup*.exe' -o -iname '*installer*.exe' \) | grep -q . \
+                || { echo "::error::no NSIS installer (*setup*.exe / *installer*.exe) was produced"; ls -l build out; exit 1; } ;;
             darwin/*)
               ls out/*.dmg >/dev/null 2>&1 || { echo "::error::no .dmg was produced"; ls -l build out; exit 1; } ;;
             *)
@@ -272,13 +280,19 @@ jobs:
         run: |
           set -euo pipefail
           cd out
-          # 每个产物一行；release job 会把各平台的 .sha256 汇总成 SHA256SUMS.txt。
+          # 先写到父目录再移进来：
+          #   - 文件名带平台后缀，否则三平台的 checksums.sha256 会在
+          #     download-artifact(merge-multiple) 合并到 dist/ 时互相覆盖；
+          #   - 在 out/ 内直接重定向会让 `sha256sum *` 把正在写的这份空文件
+          #     也算进去（自哈希风险）。
+          out_file="../checksums-${{ matrix.suffix }}.sha256"
           if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum * > checksums.sha256
+            sha256sum * > "$out_file"
           else
-            shasum -a 256 * > checksums.sha256
+            shasum -a 256 * > "$out_file"
           fi
-          cat checksums.sha256
+          mv "$out_file" .
+          cat "checksums-${{ matrix.suffix }}.sha256"
 
       - name: Upload platform artifacts
         uses: actions/upload-artifact@v4
@@ -310,9 +324,10 @@ jobs:
           set -euo pipefail
           cd dist
           ls -l
-          # 逐行汇总各平台算好的校验和，顺序稳定（按文件名排序）。
-          cat *.sha256 | sort -k2 > SHA256SUMS.txt
-          rm -f *.sha256
+          # 逐行汇总各平台的 checksums-<平台>.sha256（每平台一份，带后缀，
+          # 因此合并到 dist/ 时不会互相覆盖），顺序稳定（按文件名排序）。
+          cat checksums-*.sha256 | sort -k2 > SHA256SUMS.txt
+          rm -f checksums-*.sha256
           cat SHA256SUMS.txt
           # 再自己算一遍，确认归档没有被下载过程改动。
           sha256sum -c SHA256SUMS.txt
