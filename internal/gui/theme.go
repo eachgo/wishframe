@@ -21,23 +21,25 @@ import (
 
 // 字号阶梯（V-201 / V-202 / P-204）。
 //
-// 一屏里只允许这五档字号，全部从这里取；internal/gui 里不再出现零散的
+// 一屏里只允许这**四档**字号，全部从这里取；internal/gui 里不再出现零散的
 // FontSize(11/12) 字面量。层级是"越大越粗越靠上"：
 //
-//	fontPane     14px 半粗  面板标题、弹窗标题（同位级，同一号）
-//	fontSection  13px 半粗  小节标题
-//	fontBody     12px 常规  正文、输入、列表项名称
-//	fontCaption  11px 常规  辅助提示、小按钮文字
-//	fontMicro    10.5px 常规 内联报错/说明槽、角标
+//	fontHeading  16px 粗体  弹窗标题、主视图标题
+//	fontSection  14px 半粗  侧栏与面板的区段标题
+//	fontBody     13px 常规  正文、输入、列表项名称
+//	fontCaption  11px 常规  辅助元信息、小按钮文字、内联报错
 //
-// 面板标题原本是 12px、小节标题 13px——层级是反的，这里一并纠正。
+// 早先五档挤在 10.5–14px 之间，弹窗标题与面板标题同号、正文只差 1px，
+// 视觉上几乎分不出层级；收敛成四档并拉开标题与正文的级差（≥3px）。
 const (
-	fontPane    float32 = 14
-	fontSection float32 = 13
-	fontBody    float32 = 12
+	fontHeading float32 = 16
+	fontSection float32 = 14
+	fontBody    float32 = 13
 	fontCaption float32 = 11
-	fontMicro   float32 = 10.5
 )
+
+// FontTiers 按从大到小列出四档字号（Guard 与测试用）。
+var FontTiers = []float32{fontHeading, fontSection, fontBody, fontCaption}
 
 // 正文行高：1.5 倍。默认行高约 1.08em，中文多行文本会挤成一坨（N-201）。
 const lineBody float32 = 1.5
@@ -45,8 +47,8 @@ const lineBody float32 = 1.5
 var (
 	// 面板标题与弹窗标题同一号（V-202 / N-206）：两者都是"这一块的标题"，
 	// 没有理由一大一小。
-	paneHeadSty    = s.Of(s.FontSize(fontPane), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
-	dialogTitleSty = paneHeadSty
+	paneHeadSty    = s.Of(s.FontSize(fontSection), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+	dialogTitleSty = s.Of(s.FontSize(fontHeading), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
 	descTitle      = s.Of(s.FontSize(fontSection), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
 	descBody       = s.Of(s.FontSize(fontBody), s.TextColor(s.Palette.Text))
 	descProse      = s.Of(descBody, s.LineHeight(lineBody))

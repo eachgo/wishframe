@@ -226,7 +226,7 @@ func TestLiveBridgeUpdatesToolbarStatus(t *testing.T) {
 	a.SetBridge(srv.Addr())
 	tt.Frame()
 	// 刚启动还没请求：待命（C-203）。
-	if !tt.HasText("agent: standby") {
+	if !tt.HasText("Bridge 待命") {
 		t.Fatalf("toolbar did not show standby: %v", tt.Texts())
 	}
 
@@ -243,10 +243,10 @@ func TestLiveBridgeUpdatesToolbarStatus(t *testing.T) {
 	if info.LastActivity.IsZero() || time.Since(info.LastActivity) > time.Minute {
 		t.Fatalf("last activity = %v", info.LastActivity)
 	}
-	if !tt.HasText("次调用") {
+	if !tt.HasText("Bridge 活跃 · 1") {
 		t.Fatalf("status bar did not show the counter: %v", tt.Texts())
 	}
-	if !tt.HasText("agent: live") {
+	if !tt.HasText("Bridge 活跃") {
 		t.Fatalf("after a request the toolbar should be live: %v", tt.Texts())
 	}
 }

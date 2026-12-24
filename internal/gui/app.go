@@ -36,9 +36,12 @@ const (
 // 面板与控件样式。线框工具自己也要保持克制：只用主题的层级与边框，
 // 让注意力留在画布上。
 var (
-	rootStyle  = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Direction(s.Vertical), s.Background(s.Palette.Background))
-	toolbarSty = s.Of(s.Width(s.Fill), s.Padding(gapField), s.Gap(gapField), s.Align(s.Center), s.Background(s.Palette.Surface))
-	bodySty    = s.Of(s.Grow(1), s.Width(s.Fill), s.Direction(s.Horizontal), s.MinHeight(0))
+	rootStyle = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Direction(s.Vertical), s.Background(s.Palette.Background))
+	// 工具栏：底部 1px 边框把"工具栏"与下方三栏分开（明暗主题都有清晰层级）。
+	toolbarSty = s.Of(s.Width(s.Fill), s.Padding(gapTight, gapField), s.Gap(gapTight),
+		s.Align(s.Center), s.Background(s.Palette.Surface),
+		s.BorderWidth(1), s.BorderColor(s.Palette.Border))
+	bodySty = s.Of(s.Grow(1), s.Width(s.Fill), s.Direction(s.Horizontal), s.MinHeight(0))
 
 	paneSty      = s.Of(s.Height(s.Fill), s.Direction(s.Vertical), s.Padding(gapSection), s.Gap(gapField), s.Background(s.Palette.Surface))
 	paneMutedSty = s.Of(s.FontSize(fontCaption), s.TextColor(s.Palette.TextMuted))
@@ -250,6 +253,9 @@ type App struct {
 	// pinErr / pageStateErr 是模态弹窗里的就地错误（P-100 / P-101 / P-200）。
 	pinErr       *ui.Signal[string]
 	pageStateErr *ui.Signal[string]
+
+	// 更多操作弹窗（Wave 3：低频动作收进「更多」，给 1080px 工具栏留余量）。
+	moreOpen *ui.Signal[bool]
 
 	// 离线 HTML 导出弹窗（M6.2，回退路径）。
 	htmlExportOpen    *ui.Signal[bool]
@@ -581,6 +587,7 @@ func NewAppWithController(c *Controller) *App {
 		pinErr:              ui.NewSignal(""),
 		pageStateErr:        ui.NewSignal(""),
 		htmlExportOpen:      ui.NewSignal(false),
+		moreOpen:            ui.NewSignal(false),
 		htmlExportDraft:     ui.NewSignal(""),
 		htmlExportErr:       ui.NewSignal(""),
 		htmlExportConfirm:   ui.NewSignal(""),
@@ -1013,27 +1020,30 @@ func (a *App) toolbar() {
 		Role(ui.RoleToolbar).
 		Label(a11yToolbar).
 		Children(func() {
-			// 工具栏按钮按"文件 / 编辑与视图"分成两个 FocusGroup（U-303）：
-			// Tab 进组一次，组内用左右方向键漫游、回车触发；Tab 再按一次直接
-			// 离开整组。两个下拉框留给 Tab——它们自己要用方向键改值。
+			// 工具栏按"文件 / 编辑与视图 / 缩放与切换"分组（Wave 3）：
+			//   - 高频核心动作（保存、导出、恢复、流程）用「图标 + 短中文标签」；
+			//   - 低频动作（另存为、最近打开、适应窗口、100%、体检、网格延伸、
+			//     定位变更、清除高亮）收进「更多」弹窗；
+			//   - 整条栏在 1080px 窗口宽度下零溢出（TestAuditV301ToolbarFits1080）。
 			a.toolbarGroup(func() {
 				a.iconButton("新建", "新建空白 main_window 文档", iconNew, a.newDocument)
 				a.iconButton("打开…", "打开原型文件 (Ctrl+O)", iconOpen, a.chooseOpen)
-				a.iconButton("保存", "保存当前文档 (Ctrl+S)", iconSave, a.save)
-				a.iconButton("另存为…", "另存为新的路径 (Ctrl+Shift+S)", iconSaveAs, a.chooseSaveAs)
-				a.iconButton("最近打开", "最近打开的原型文件", iconRecent, a.showRecents)
+				a.toolbarAction("保存", "保存当前文档 (Ctrl+S)", "保存", iconSave, a.save)
+				a.toolbarAction("导出 HTML", "导出单文件离线 HTML 演示", "导出", iconExport, a.exportHTML)
 				a.recoveryButton()
-				a.iconButton("导出 HTML", "导出单文件离线 HTML 演示（双击即可点着走）", iconExport, a.exportHTML)
+				a.iconButton("更多", "更多操作：另存为、最近打开、体检、网格延伸、缩放…", iconMore, func() {
+					a.moreOpen.Set(true)
+				})
 			})
 
 			ui.Divider()
 
 			ui.Text("页面").Style(descHint)
 			// 长页名不能把右侧按钮挤出视口（U-106）：限制宽度 + 截断显示，
-			// 完整名字留给悬浮提示与无障碍名。
+			// 完整名字留给悬浮提示与无障碍名。1080 宽度下 140 够放 8 个字。
 			ui.SelectNamed(a.pageChoice, a.pageNames, shortPageName).
 				Label("页面").
-				Style(s.Of(s.MaxWidth(180))).
+				Style(s.Of(s.MaxWidth(140))).
 				OnChange(a.switchPage)
 
 			// 页面级动态状态：没有自定义状态时不再挂一个永远禁用的下拉
@@ -1075,40 +1085,9 @@ func (a *App) toolbar() {
 					snap := a.snap.Get()
 					return snap == nil || !snap.CanRedo
 				})
-
-				ui.Divider()
-
 				a.flowButton()
 				a.gridButton()
-				a.gridExtendButton()
 				a.rulersButton()
-				a.checkButton()
-				// 智能体改了东西时给一个"定位变更"入口（C-207）：点一下跳到
-				// 第一个被改的部件，比在一堆高亮框里自己找快得多。
-				ui.Show(func() bool {
-					snap := a.snap.Get()
-					return snap != nil && len(snap.Highlighted) > 0
-				}, func() {
-					a.iconButton("定位变更", "跳到智能体刚改过的部件", iconLocate, a.locateAgentChanges)
-				})
-				a.iconButton("适应窗口", "把整页缩放居中放进窗口 (Ctrl+0)", iconFit, func() {
-					a.fitNow()
-					a.notifyOK("%s", a.fitMessage())
-				})
-				a.iconButton("100%", "缩放复位为 100%", iconZoom, func() {
-					a.setZoom(1)
-				})
-			})
-
-			// 只在画布上确实有智能体变更高亮时才出现，点一下确认已知悉。
-			ui.Show(func() bool {
-				snap := a.snap.Get()
-				return snap != nil && len(snap.Highlighted) > 0
-			}, func() {
-				a.iconButton("清除高亮", "确认智能体改动，清除画布高亮", iconSparkle, func() {
-					a.ctl.ClearHighlighted()
-					a.notifyOK("已清除智能体变更高亮")
-				})
 			})
 
 			ui.Spacer()
@@ -1122,6 +1101,79 @@ func (a *App) toolbar() {
 					a.agentPauseButton()
 				})
 		})
+}
+
+// toolbarAction 是"图标 + 短中文标签"的高频动作按钮（Wave 3）：
+// 只画图标时第一次用要猜，加两个字的标签就认得出来；宽度仍受控。
+func (a *App) toolbarAction(label, hint, text string, icon *ui.SVG, onClick func()) ui.Element {
+	el := ui.ButtonBase().
+		Label(label).
+		Tooltip(hint).
+		Style(s.Of(
+			s.Padding(gapTight, gapField), s.MinHeight(28), s.Radius(6), s.Gap(gapTight),
+			s.Background(s.Palette.Surface),
+			s.Hover(s.Background(s.Palette.SurfaceHover)),
+			s.Pressed(s.Background(s.Palette.SurfacePressed)),
+			s.Cursor(s.CursorPointer),
+		)).
+		OnClick(onClick)
+	el.Children(func() {
+		ui.Icon(icon).Style(s.Of(s.Width(15), s.Height(15), s.TextColor(s.Palette.Text)))
+		ui.Text(text).Style(s.Of(s.FontSize(fontCaption), s.TextColor(s.Palette.Text), s.SingleLine(true)))
+	})
+	return el
+}
+
+// moreDialog 是「更多操作」弹窗：收纳低频动作，让 1080px 工具栏不溢出。
+func (a *App) moreDialog() {
+	ui.Dialog(a.moreOpen, func(panel ui.Element) {
+		panel.Label("更多操作").
+			Style(s.Of(s.Padding(gapSection), s.Gap(gapField), s.Direction(s.Vertical), s.Width(360)))
+		ui.Text("更多操作").Style(dialogTitleSty)
+		ui.Text("低频动作收在这里：另存为、最近打开、缩放、体检与视图开关。").
+			Style(descHintProse)
+		item := func(label, hint string, disabled func() bool, action func()) {
+			el := ui.Button(label).
+				Style(s.Of(s.Width(s.Fill), s.MinHeight(28), s.FontSize(fontBody))).
+				Tooltip(hint).
+				OnClick(func() {
+					a.moreOpen.Set(false)
+					action()
+				})
+			if disabled != nil {
+				el.Disabled(disabled)
+			}
+		}
+		item("另存为…", "另存为新的路径 (Ctrl+Shift+S)", nil, a.chooseSaveAs)
+		item("最近打开", "最近打开的原型文件", nil, a.showRecents)
+		item("适应窗口", "把整页缩放居中放进窗口 (Ctrl+0)", nil, func() {
+			a.fitNow()
+			a.notifyOK("%s", a.fitMessage())
+		})
+		item("缩放 100%", "缩放复位为 100%", nil, func() { a.setZoom(1) })
+		item("体检", "运行几何与文本体检（wf check 同一套规则）", nil, a.runCheck)
+		item("网格延伸", "网格铺满整个画布（含页面外的粘贴板区）", nil, func() {
+			on := a.ctl.ToggleGridExtend()
+			if on {
+				a.notifyOK("网格已延伸到画布外")
+				return
+			}
+			a.notify("网格只在页面内显示")
+		})
+		ui.Show(func() bool {
+			snap := a.snap.Get()
+			return snap != nil && len(snap.Highlighted) > 0
+		}, func() {
+			item("定位变更", "跳到智能体刚改过的部件", nil, a.locateAgentChanges)
+			item("清除高亮", "确认智能体改动，清除画布高亮", nil, func() {
+				a.ctl.ClearHighlighted()
+				a.notifyOK("已清除智能体变更高亮")
+			})
+		})
+		ui.Row().Style(rowSty).Children(func() {
+			ui.Button("关闭").Style(compactButtonSty).OnClick(func() { a.moreOpen.Set(false) })
+		})
+	})
 }
 
 // SetDiscoveryRelocator 注入"迁移发现文件"的实现（由入口包着 bridge.Server）。
@@ -1189,7 +1241,16 @@ func (a *App) agentActivityText() string {
 func (a *App) agentButton() {
 	el := ui.ButtonBase().
 		Label("智能体状态").
-		Tooltip("查看 Bridge 状态与 wf 连接命令").
+		Tooltip(func() string {
+			info := a.bridgeInfo.Get()
+			if info.Addr == "" {
+				return "Bridge 离线：查看状态与 wf 连接命令"
+			}
+			if info.Requests == 0 {
+				return "Bridge 待命（" + info.Addr + "，尚未收到请求）· 点开查看详情"
+			}
+			return fmt.Sprintf("Bridge 活跃（%s，累计 %d 次调用）· 点开查看详情", info.Addr, info.Requests)
+		}).
 		Style(s.Of(
 			s.Padding(gapTight, gapField), s.MinHeight(24), s.Radius(6), s.Gap(gapField),
 			s.Background(s.Palette.Surface),
@@ -1252,11 +1313,13 @@ func (a *App) agentPauseButton() {
 				return s.Background(s.Palette.Surface)
 			}))).
 		Children(func() {
+			// 短标签（Wave 3）：完整含义在 Tooltip 与无障碍名里；"暂停/恢复"
+			// 两个字的宽度给 1080px 工具栏留出余量。
 			ui.Text(func() string {
 				if a.bridgePaused.Get() {
-					return "恢复接收"
+					return "恢复"
 				}
-				return "暂停接收"
+				return "暂停"
 			}).Style(s.Of(s.FontSize(fontCaption), s.TextColor(s.Palette.Text)))
 		})
 }
@@ -1478,19 +1541,13 @@ func (a *App) zoomBy(factor float64) {
 	a.notifyOK("缩放 %d%%", int(vp.Normalized().Zoom*100+0.5))
 }
 
-// headline 组装右侧状态指示：修订号、脏标记与智能体连接占位。
-// 作为绑定使用，必须用 Get 订阅快照信号。
+// headline 是工具栏右侧智能体胶囊的短标签（Wave 3：1080px 宽度下要装得下）。
+//
+// 修订号与未保存标记挪到状态栏（statusText）与窗口标题里；胶囊只说
+// Bridge 的状态（离线 / 待命 / 活跃 / 已暂停），完整地址与最近活动放进 Tooltip。
 func (a *App) headline() string {
-	snap := a.snap.Get()
 	info := a.bridgeInfo.Get()
-	if snap == nil {
-		return "rev – · " + agentLabel(info, time.Time{})
-	}
-	dirty := ""
-	if snap.Dirty {
-		dirty = " · 未保存"
-	}
-	return fmt.Sprintf("rev %d%s · %s", snap.Revision, dirty, agentLabel(info, info.LastActivity))
+	return agentLabel(info, info.LastActivity)
 }
 
 // agentLabel 生成状态文案。
@@ -1500,16 +1557,15 @@ func (a *App) headline() string {
 // 时间以绝对时刻呈现，避免为了相对时间不断重绘。
 func agentLabel(info BridgeInfo, last time.Time) string {
 	if info.Addr == "" {
-		return "agent: offline"
+		return "Bridge 离线"
 	}
 	if info.Paused {
-		return "agent: paused " + info.Addr
+		return "Bridge 已暂停"
 	}
 	if info.Requests == 0 || last.IsZero() {
-		return "agent: standby " + info.Addr
+		return "Bridge 待命"
 	}
-	return fmt.Sprintf("agent: live · 最近活动 %s · %d 次调用",
-		last.Format("15:04:05"), info.Requests)
+	return fmt.Sprintf("Bridge 活跃 · %d", info.Requests)
 }
 
 func (a *App) pageNames() []string {
@@ -1627,7 +1683,8 @@ func (a *App) statusText() string {
 	}
 	// 长路径压成一行：保留开头与结尾，避免折行把底部栏撑高（N-211）。
 	path = shortenPath(path, 46)
-	return fmt.Sprintf("当前文件：%s · 缩放 %s%%", path, strconv.Itoa(int(snap.VP.Normalized().Zoom*100+0.5)))
+	return fmt.Sprintf("当前文件：%s · 缩放 %s%% · rev %d",
+		path, strconv.Itoa(int(snap.VP.Normalized().Zoom*100+0.5)), snap.Revision)
 }
 
 // shortenPath 把过长的路径截成"开头…结尾"，保证状态栏始终单行。
@@ -2399,6 +2456,7 @@ func (a *App) dialogs() {
 	a.kitPathDialog()
 	a.recoveryDialog()
 	a.recoveryConfirmDialog()
+	a.moreDialog()
 	a.htmlExportDialog()
 
 	ui.Dialog(a.pinOpen, func(panel ui.Element) {
@@ -2697,7 +2755,7 @@ var inlineErrorStyle = s.Of(
 
 // inlineHintStyle 是常驻说明：与报错共用同一个槽位，颜色更淡。
 var inlineHintStyle = s.Of(
-	s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.2), s.SingleLine(true),
+	s.FontSize(fontCaption), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.2), s.SingleLine(true),
 )
 
 // inlineIconStyle 是报错槽里的小图标（形状线索，不只有颜色）。

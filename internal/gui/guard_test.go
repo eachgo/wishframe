@@ -246,6 +246,9 @@ func TestGuardSaveAsOverwriteConfirm(t *testing.T) {
 	}
 
 	a, tt := dirtyApp(t)
+	if err := tt.Click("更多"); err != nil {
+		t.Fatalf("open more: %v", err)
+	}
 	if err := tt.Click("另存为…"); err != nil {
 		t.Fatalf("open save dialog: %v", err)
 	}
@@ -591,6 +594,9 @@ func TestGuardPathCancelClearsPendingSave(t *testing.T) {
 	}
 
 	// 手动另存为：文档照常保存，但绝不能被关闭。
+	if err := tt.Click("更多"); err != nil {
+		t.Fatalf("open more: %v", err)
+	}
 	if err := tt.Click("另存为…"); err != nil {
 		t.Fatalf("open save as: %v", err)
 	}
@@ -735,6 +741,9 @@ func TestGuardEscClosingPathDialogDropsPending(t *testing.T) {
 	}
 
 	// 之后手动另存为：保存成功，但绝不能替用户关窗。
+	if err := tt.Click("更多"); err != nil {
+		t.Fatalf("open more: %v", err)
+	}
 	if err := tt.Click("另存为…"); err != nil {
 		t.Fatalf("open save as: %v", err)
 	}

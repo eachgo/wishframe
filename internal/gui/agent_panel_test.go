@@ -54,6 +54,9 @@ func TestAgentChangesListAndLocate(t *testing.T) {
 	// 工具栏出现"定位变更"，点一下选中被改的部件。
 	a.ctl.Select(mustPage(t, a.ctl).Root.ID)
 	tt.Frame()
+	if err := tt.Click("更多"); err != nil {
+		t.Fatalf("open more: %v", err)
+	}
 	if err := tt.Click("定位变更"); err != nil {
 		t.Fatalf("locate button: %v", err)
 	}

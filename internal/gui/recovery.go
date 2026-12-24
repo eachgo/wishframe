@@ -297,7 +297,7 @@ func (a *App) recoveryButton() {
 				})
 			return
 		}
-		a.iconButton("恢复", "恢复自动草稿或历史备份（.bak1–.bak3）", iconRecover, a.openRecovery)
+		a.toolbarAction("恢复", "恢复自动草稿或历史备份（.bak1–.bak3）", "恢复", iconRecover, a.openRecovery)
 	})
 }
 
@@ -387,7 +387,7 @@ func (a *App) recoveryBackupRow(e storage.BackupEntry) {
 			ui.Text(source).Style(s.Of(descBody, s.SingleLine(true)))
 			ui.Spacer()
 			ui.Text(fmt.Sprintf("%s · %d KB", entry.ModTime.Format("01-02 15:04:05"), entry.Size>>10)).
-				Style(s.Of(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted)))
+				Style(s.Of(s.FontSize(fontCaption), s.TextColor(s.Palette.TextMuted)))
 		})
 }
 
@@ -410,7 +410,7 @@ func (a *App) recoveryDraftRow(e storage.RecoveryEntry) {
 			ui.Text(title).Style(s.Of(descBody, s.SingleLine(true)))
 			ui.Spacer()
 			ui.Text(fmt.Sprintf("%d 页 · %s", entry.PageCount, entry.ModTime.Format("01-02 15:04:05"))).
-				Style(s.Of(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted)))
+				Style(s.Of(s.FontSize(fontCaption), s.TextColor(s.Palette.TextMuted)))
 		})
 }
 

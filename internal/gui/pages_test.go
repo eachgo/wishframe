@@ -192,6 +192,9 @@ func TestCheckPanelRunsAndLocates(t *testing.T) {
 	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
 	tt.Frame()
 
+	if err := tt.Click("更多"); err != nil {
+		t.Fatalf("open more: %v", err)
+	}
 	if err := tt.Click("体检"); err != nil {
 		t.Fatalf("check button: %v", err)
 	}
@@ -246,6 +249,9 @@ func TestCheckPanelClean(t *testing.T) {
 	a := newTestApp(t)
 	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
 	tt.Frame()
+	if err := tt.Click("更多"); err != nil {
+		t.Fatalf("open more: %v", err)
+	}
 	if err := tt.Click("体检"); err != nil {
 		t.Fatalf("check button: %v", err)
 	}

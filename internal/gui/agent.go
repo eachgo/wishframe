@@ -214,7 +214,7 @@ func (a *App) agentChangeRow(i int, ch AgentChange) {
 		Children(func() {
 			ui.Column().Style(s.Of(s.Direction(s.Vertical), s.Grow(1), s.MinWidth(0))).Children(func() {
 				ui.Text(ch.Summary).Style(s.Of(descBody, s.SingleLine(true)))
-				ui.Text(detail).Style(s.Of(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted)))
+				ui.Text(detail).Style(s.Of(s.FontSize(fontCaption), s.TextColor(s.Palette.TextMuted)))
 			})
 			ui.Text("定位").Style(s.Of(s.FontSize(fontCaption), s.TextColor(AccentInk(s.Palette.Background))))
 		})

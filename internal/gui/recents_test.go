@@ -119,6 +119,9 @@ func TestGuardNativePickerSaveAppendsWFP(t *testing.T) {
 	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
 	tt.Frame()
 
+	if err := tt.Click("更多"); err != nil {
+		t.Fatalf("open more: %v", err)
+	}
 	if err := tt.Click("另存为…"); err != nil {
 		t.Fatal(err)
 	}

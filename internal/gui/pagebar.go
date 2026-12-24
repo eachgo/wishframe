@@ -24,36 +24,45 @@ func (a *App) pageBar(snap *WorkspaceSnapshot, renaming string) {
 			ui.Spacer()
 			ui.Text(fmt.Sprintf("%d 页", len(pages))).Style(paneMutedSty)
 		})
-		ui.ScrollView().
-			Style(s.Of(s.Width(s.Fill), s.Height(96), s.MinHeight(64))).
-			Label("页面列表滚动区").
-			Ref(&a.pageScroll).
+		// C-101：页面列表与「当前页状态」同属一个键盘漫游组（一个 Tab 站点），
+		// 方向键从页行自然走到状态项；页多时只占 1 站，不膨胀 Tab 预算。
+		ui.Column().
+			Style(s.Of(s.Direction(s.Vertical), s.Gap(gapTight), s.Width(s.Fill))).
+			FocusGroup(ui.Vertical).
 			Children(func() {
-				if len(pages) == 0 {
-					// N-209：零页文档要说清楚"这里什么都没有"，而不是留一行旧页名。
-					ui.Text("（当前没有页面）").Style(paneMutedSty)
-					return
-				}
-				// 页面行组成一个 Tab 站点，组内上下键漫游。
-				ui.Column().
-					Style(s.Of(s.Direction(s.Vertical), s.Gap(gapTight), s.Width(s.Fill), s.Padding(gapTight))).
-					Role(ui.RoleListBox).
-					Label("页面列表").
-					FocusGroup(ui.Vertical).
+				ui.ScrollView().
+					Style(s.Of(s.Width(s.Fill), s.Height(96), s.MinHeight(64))).
+					Label("页面列表滚动区").
+					Ref(&a.pageScroll).
 					Children(func() {
-						for i, p := range pages {
-							a.pageRow(p, renaming)
-							// N-101：页数超过可视高度时，当前页/被聚焦的页必须
-							// 滚进视口——否则 10 页文档里"选中了第 9 页"是隐形的。
-							if p.Current {
-								a.ensurePageVisible(i, len(pages))
-							}
-							if a.pageReveal == p.ID {
-								a.pageReveal = ""
-								a.scrollPageIntoView(i)
-							}
+						if len(pages) == 0 {
+							// N-209：零页文档要说清楚"这里什么都没有"，而不是留一行旧页名。
+							ui.Text("（当前没有页面）").Style(paneMutedSty)
+							return
 						}
+						ui.Column().
+							Style(s.Of(s.Direction(s.Vertical), s.Gap(gapTight), s.Width(s.Fill), s.Padding(gapTight))).
+							Role(ui.RoleListBox).
+							Label("页面列表").
+							Children(func() {
+								for i, p := range pages {
+									a.pageRow(p, renaming)
+									// N-101：页数超过可视高度时，当前页/被聚焦的页必须
+									// 滚进视口——否则 10 页文档里"选中了第 9 页"是隐形的。
+									if p.Current {
+										a.ensurePageVisible(i, len(pages))
+									}
+									if a.pageReveal == p.ID {
+										a.pageReveal = ""
+										a.scrollPageIntoView(i)
+									}
+								}
+							})
 					})
+				// C-101：「页面 → 当前页状态」的父子分组。状态属于**当前这一页**，
+				// 标题里写明页名，一眼看出归属；「默认」永远是第一个可点的基线，
+				// 当前激活的那个高亮；切页时这里随 pageBar 一起重建。
+				a.pageStateChips()
 			})
 		// 三个操作按钮一个 Tab 站点（组内左右键漫游），名字带"页面"前缀，
 		// 避免与工具栏的"新建"重名。
@@ -162,7 +171,7 @@ func (a *App) pageRow(p PageInfo, renaming string) {
 		ui.Icon(iconKindContainer).Style(s.Of(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted)))
 		ui.Text(shortPageName(p.Name)).Style(s.Of(descBody, s.SingleLine(true)))
 		if p.Stateful {
-			ui.Text("状态").Style(s.Of(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted)))
+			ui.Text("状态").Style(s.Of(s.FontSize(fontCaption), s.TextColor(s.Palette.TextMuted)))
 		}
 		ui.Spacer()
 		// 选中行铺了 Selection 底色：次要文字必须换成正文色，否则对比度掉到
@@ -171,8 +180,69 @@ func (a *App) pageRow(p PageInfo, renaming string) {
 		if p.Current {
 			metaTint = s.Palette.Text
 		}
-		ui.Text(fmt.Sprintf("%g×%g", p.Width, p.Height)).Style(s.Of(s.FontSize(fontMicro), s.TextColor(metaTint)))
+		ui.Text(fmt.Sprintf("%g×%g", p.Width, p.Height)).Style(s.Of(s.FontSize(fontCaption), s.TextColor(metaTint)))
 	})
+}
+
+// pageStateChips 是页面栏里的「当前页状态」区（C-101）。
+func (a *App) pageStateChips() {
+	page, ok := a.ctl.Page()
+	if !ok || page == nil {
+		return
+	}
+	active := a.ctl.PreviewPageState(page.ID)
+	if active == "" && page.ActiveState != "" {
+		active = page.ActiveState
+	}
+	ui.Column().
+		Style(s.Of(s.Direction(s.Vertical), s.Gap(gapTight), s.Width(s.Fill), s.Padding(gapTight, 0))).
+		Role(ui.RoleGroup).
+		Label("当前页状态").
+		Children(func() {
+			ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Width(s.Fill))).Children(func() {
+				ui.Text("当前页状态 · " + page.Name).Style(descEyebrow)
+				ui.Spacer()
+				ui.Text(fmt.Sprintf("%d 个", len(page.States))).Style(paneMutedSty)
+			})
+			ui.Row().
+				Style(s.Of(s.Direction(s.Horizontal), s.Gap(gapTight), s.Wrap(true), s.Width(s.Fill))).
+				Children(func() {
+					// 「默认」永远是第一项：点它就是清空预览、回到无状态基线。
+					a.stateChip("默认", active == "", func() {
+						if err := a.ctl.SetPreviewPageState(page.ID, ""); err != nil && err != ErrNoChange {
+							a.notifyErr("切换状态失败：%s", humanError(err))
+							return
+						}
+						a.notify("已回到默认状态（预览，不影响文档）")
+					})
+					for _, st := range page.States {
+						name := st.Name
+						a.stateChip(name, name == active, func() {
+							if err := a.ctl.SetPreviewPageState(page.ID, name); err != nil && err != ErrNoChange {
+								a.notifyErr("切换状态失败：%s", humanError(err))
+								return
+							}
+							a.notify("正在预览状态「%s」（不影响文档与撤销栈）", name)
+						})
+					}
+				})
+		})
+}
+
+// stateChip 是一枚状态切换按钮：当前激活的那枚铺选中底色并加粗。
+func (a *App) stateChip(label string, on bool, onClick func()) {
+	ui.Button(label).
+		Style(s.Of(
+			compactButtonSty,
+			s.Dynamic(func() s.Attr {
+				if on {
+					return s.Background(s.Palette.Selection)
+				}
+				return s.Background(s.Palette.Surface)
+			}),
+		)).
+		Tooltip("预览页面状态「" + label + "」（只换视图，不改文档）").
+		OnClick(onClick)
 }
 
 // pageRowH 是页面行的高度估算（padding 4×2 + 13px 文字 + 行距），
@@ -399,7 +469,7 @@ func (a *App) pageStateDialog() {
 		panel.Label("新建页面状态").
 			Style(s.Of(s.Padding(gapSection), s.Gap(gapField), s.Direction(s.Vertical), s.Width(480)))
 		ui.Text("新建页面状态").Style(dialogTitleSty)
-		ui.Text("页面状态描述同一块区域在不同分支下长什么样：可见子节点留空表示全部可见，覆盖文案留空表示沿用默认。").
+		ui.Text("状态仅覆盖当前页的控件显隐与文本，不复制页面：可见子节点留空表示全部可见，覆盖文案留空表示沿用默认。").
 			Style(descHintProse)
 		a.field("状态名 name", func() ui.Element {
 			in := ui.TextInput(a.pageStateName).

@@ -68,10 +68,10 @@ func (a *App) widgetPicker() {
 				ui.Row().
 					Style(s.Of(s.Direction(s.Horizontal), s.Width(s.Fill))).Children(func() {
 					ui.Text(fmt.Sprintf("共 %d 种控件", len(document.AllNodeKinds))).
-						Style(s.Of(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted)))
+						Style(s.Of(s.FontSize(fontCaption), s.TextColor(s.Palette.TextMuted)))
 					ui.Spacer()
 					ui.Text("⇅ 滚动查看全部").
-						Style(s.Of(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)))
+						Style(s.Of(s.FontSize(fontCaption), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)))
 				})
 				ui.ScrollView().
 					Style(s.Of(s.Width(s.Fill), s.Grow(1), s.MinHeight(96))).
@@ -209,7 +209,7 @@ func (a *App) kitRow(it kit.StencilSummary) {
 				Style(s.Of(s.Direction(s.Vertical), s.Grow(1), s.MinWidth(0))).Children(func() {
 				ui.Text(item.Name).Style(s.Of(descBody, s.SingleLine(true)))
 				ui.Text(fmt.Sprintf("%g×%g · %d 个节点", item.Width, item.Height, item.NodeCount)).
-					Style(s.Of(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)))
+					Style(s.Of(s.FontSize(fontCaption), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)))
 			})
 			ui.Button("删除").
 				Style(compactButtonSty).

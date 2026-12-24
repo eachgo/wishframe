@@ -84,7 +84,7 @@ func TestAppViewSmoke(t *testing.T) {
 	if _, ok := tt.Find("画布"); !ok {
 		t.Fatal("canvas element missing")
 	}
-	if !tt.HasText("agent: offline") {
+	if !tt.HasText("Bridge 离线") {
 		t.Fatalf("status line missing: %v", tt.Texts())
 	}
 

@@ -384,16 +384,16 @@ func TestAuditC203C207BridgeStandbyLiveAndPause(t *testing.T) {
 	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
 	a.SetBridge("127.0.0.1:54321")
 	tt.Frame()
-	if !tt.HasText("agent: standby 127.0.0.1:54321") {
+	if !tt.HasText("Bridge 待命") {
 		t.Fatalf("idle bridge is not shown as standby: %v", tt.Texts())
 	}
-	if tt.HasText("agent: live") || tt.HasText("已连接") {
+	if tt.HasText("Bridge 活跃") || tt.HasText("已连接") {
 		t.Fatalf("idle bridge claims to be live/connected: %v", tt.Texts())
 	}
 	// 有请求接入 → live。
 	a.NoteBridgeActivity(time.Now())
 	tt.Frame()
-	if !tt.HasText("agent: live") {
+	if !tt.HasText("Bridge 活跃") {
 		t.Fatalf("after a request the status should be live: %v", tt.Texts())
 	}
 	// 一键暂停（工具栏按钮，不必打开弹窗）。
@@ -407,7 +407,7 @@ func TestAuditC203C207BridgeStandbyLiveAndPause(t *testing.T) {
 	if !a.BridgeState().Paused {
 		t.Fatal("BridgeInfo.Paused was not updated")
 	}
-	if !tt.HasText("agent: paused") {
+	if !tt.HasText("Bridge 已暂停") {
 		t.Fatalf("paused state not reflected: %v", tt.Texts())
 	}
 	// 再点一下恢复。
@@ -418,7 +418,7 @@ func TestAuditC203C207BridgeStandbyLiveAndPause(t *testing.T) {
 	if a.ctl.AgentPaused() || a.BridgeState().Paused {
 		t.Fatal("the toggle did not resume agent writes")
 	}
-	if !tt.HasText("agent: live") {
+	if !tt.HasText("Bridge 活跃") {
 		t.Fatalf("resuming did not restore the live label: %v", tt.Texts())
 	}
 }

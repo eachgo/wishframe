@@ -223,13 +223,13 @@ func (a *App) checkIssueRow(report document.CheckReport, issue document.Issue) {
 		)).
 		OnClick(func() { a.locateIssue(issue) }).
 		Children(func() {
-			ui.Text("●").Style(s.Of(s.FontSize(fontMicro), s.TextColor(tint)))
+			ui.Text("●").Style(s.Of(s.FontSize(fontCaption), s.TextColor(tint)))
 			ui.Column().Style(s.Of(s.Direction(s.Vertical), s.Grow(1), s.MinWidth(0))).Children(func() {
 				// 最多两行：长节点名 + 像素差值经常超过一行，单行会把后半截
 				// （"差 12px"这类关键数字）截掉（V-113）。
 				ui.Text(issue.Message).Style(s.Of(descBody, s.MaxLines(2)))
 				ui.Text(fmt.Sprintf("%s · %s", issueKindLabel(issue.Kind), issue.NodeName)).
-					Style(s.Of(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)))
+					Style(s.Of(s.FontSize(fontCaption), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)))
 			})
 		})
 }

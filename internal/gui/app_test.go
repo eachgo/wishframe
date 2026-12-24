@@ -353,6 +353,9 @@ func TestSaveAndReopenThroughPathDialog(t *testing.T) {
 	}
 	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
 
+	if err := tt.Click("更多"); err != nil {
+		t.Fatalf("open more: %v", err)
+	}
 	if err := tt.Click("另存为…"); err != nil {
 		t.Fatalf("click save as: %v", err)
 	}
@@ -455,12 +458,21 @@ func TestAgentHighlightAppearsAndClears(t *testing.T) {
 	})
 	tt.Frame()
 
-	if !tt.HasText("清除高亮") {
-		t.Fatalf("clear-highlight button missing after an agent change: %v", tt.Texts())
-	}
 	if got := a.ctl.HighlightedNodeIDs(); len(got) != 1 || got[0] != id {
 		t.Fatalf("highlighted = %v, want [%s]", got, id)
 	}
+	// 「清除高亮」与「定位变更」收进了「更多」弹窗（Wave 3）：打开才看得到。
+	if err := tt.Click("更多"); err != nil {
+		t.Fatalf("open more: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("清除高亮") {
+		t.Fatalf("clear-highlight button missing after an agent change: %v", tt.Texts())
+	}
+	if err := tt.Click("清除高亮"); err != nil {
+		t.Fatalf("click clear highlight: %v", err)
+	}
+	tt.Frame()
 	// 底部状态栏显示最近一次智能体摘要。
 	if !tt.HasText("agent: agent widens the button") {
 		t.Errorf("agent summary missing from the status bar: %v", tt.Texts())
@@ -470,9 +482,6 @@ func TestAgentHighlightAppearsAndClears(t *testing.T) {
 		t.Errorf("inspector lost the node: %v", tt.Texts())
 	}
 
-	if err := tt.Click("清除高亮"); err != nil {
-		t.Fatalf("click clear highlight: %v", err)
-	}
 	if got := a.ctl.HighlightedNodeIDs(); len(got) != 0 {
 		t.Fatalf("highlighted = %v after clearing", got)
 	}
@@ -485,14 +494,14 @@ func TestAgentHighlightAppearsAndClears(t *testing.T) {
 func TestBridgeStatusGoesLive(t *testing.T) {
 	a := newTestApp(t)
 	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
-	if !tt.HasText("agent: offline") {
+	if !tt.HasText("Bridge 离线") {
 		t.Fatalf("initial status = %v, want offline", tt.Texts())
 	}
 
 	a.SetBridge("127.0.0.1:54321")
 	tt.Frame()
 	// 只监听、还没收到请求：是"待命"（standby），不是"已连接/live"（C-203）。
-	if !tt.HasText("agent: standby 127.0.0.1:54321") {
+	if !tt.HasText("Bridge 待命") {
 		t.Fatalf("status after bridge start = %v, want standby", tt.Texts())
 	}
 
@@ -506,10 +515,10 @@ func TestBridgeStatusGoesLive(t *testing.T) {
 	wg.Wait()
 	tt.Frame()
 
-	if !tt.HasText("次调用") {
+	if !tt.HasText("Bridge 活跃 · 1") {
 		t.Fatalf("activity counter missing: %v", tt.Texts())
 	}
-	if !tt.HasText("agent: live") {
+	if !tt.HasText("Bridge 活跃") {
 		t.Fatalf("after a request the status should be live: %v", tt.Texts())
 	}
 	if got := a.BridgeState(); got.Requests != 1 || got.Addr != "127.0.0.1:54321" {
@@ -907,7 +916,8 @@ func TestToolbarIsIconFirst(t *testing.T) {
 	a := newTestApp(t)
 	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
 
-	labels := []string{"新建", "打开…", "保存", "另存为…", "撤销", "重做", "网格", "适应窗口", "100%"}
+	// Wave 3 之后工具栏上常驻的按钮：高频动作带短标签，低频动作在「更多」里。
+	labels := []string{"新建", "打开…", "保存", "导出 HTML", "恢复", "更多", "撤销", "重做", "流程", "网格", "标尺"}
 	img := tt.Image()
 	seen := make(map[string]string, len(labels))
 	for _, label := range labels {
@@ -920,7 +930,7 @@ func TestToolbarIsIconFirst(t *testing.T) {
 		if ink := inkIn(img, r); ink < 8 {
 			t.Fatalf("icon for %q drew %d ink pixels, want at least 8", label, ink)
 		}
-		// 九枚图标互不相同：把按钮区域裁剪成签名比较。
+		// 图标互不相同：把按钮区域裁剪成签名比较。
 		sig := cropSignature(img, r)
 		if prev, dup := seen[sig]; dup {
 			t.Fatalf("icons %q and %q are identical", prev, label)

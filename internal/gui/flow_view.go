@@ -72,7 +72,7 @@ func (a *App) clearNavBack() {
 
 // flowButton 是工具栏的「流程」开关：切换只读的页面流视图。
 func (a *App) flowButton() {
-	el := a.iconButton("流程", "页面流视图（看跳转关系，单击卡片回到编辑并打开该页）", iconFlow, func() {
+	el := a.toolbarAction("流程", "页面流视图（看跳转关系，单击卡片回到编辑并打开该页）", "流程", iconFlow, func() {
 		next := !a.flowMode.Peek()
 		a.flowMode.Set(next)
 		if next {
@@ -83,12 +83,16 @@ func (a *App) flowButton() {
 	})
 	el.Role(ui.RoleToggleButton)
 	el.Checked(func() bool { return a.flowMode.Get() })
-	el.Style(s.Of(iconButtonStyle, s.Dynamic(func() s.Attr {
-		if a.flowMode.Get() {
-			return s.Background(s.Palette.Selection)
-		}
-		return s.Background(s.Palette.Surface)
-	})))
+	el.Style(s.Of(
+		s.Padding(gapTight, gapField), s.MinHeight(28), s.Radius(6), s.Gap(gapTight),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+		s.Cursor(s.CursorPointer),
+		s.Dynamic(func() s.Attr {
+			if a.flowMode.Get() {
+				return s.Background(s.Palette.Selection)
+			}
+			return s.Background(s.Palette.Surface)
+		})))
 }
 
 // navBackButton 是状态栏里的「返回」：返回栈非空时可用。
@@ -271,11 +275,11 @@ func (a *App) flowCard(graph document.FlowGraph, pageID string) {
 			ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(gapTight))).Children(func() {
 				ui.Text(page.Name).Style(s.Of(descBody, s.SingleLine(true)))
 				if page.IsFirst {
-					ui.Text("首屏").Style(s.Of(s.FontSize(fontMicro), s.TextColor(AccentInk(s.Palette.Background))))
+					ui.Text("首屏").Style(s.Of(s.FontSize(fontCaption), s.TextColor(AccentInk(s.Palette.Background))))
 				}
 			})
 			meta := fmt.Sprintf("%d 个部件 · 入 %d / 出 %d", page.WidgetCount, page.InDegree, page.OutDegree)
-			ui.Text(meta).Style(s.Of(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)))
+			ui.Text(meta).Style(s.Of(s.FontSize(fontCaption), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)))
 			// 具体出边：去重后最多显示 4 条，超出的折叠成一句话。每条都能点，
 			// 比"出 3"这种数字有用得多——看图的人想知道的是"能去哪儿"。
 			for i, edge := range distinctEdges(graph, page.ID) {
@@ -290,16 +294,16 @@ func (a *App) flowCard(graph document.FlowGraph, pageID string) {
 					OnClick(func() { a.flowOpenPage(target) })
 				row.Children(func() {
 					ui.Text(fmt.Sprintf("→ %s（%s）", edge.ToPageName, edge.Trigger)).
-						Style(s.Of(s.FontSize(fontMicro), s.TextColor(AccentInk(s.Palette.Background)), s.SingleLine(true)))
+						Style(s.Of(s.FontSize(fontCaption), s.TextColor(AccentInk(s.Palette.Background)), s.SingleLine(true)))
 				})
 			}
 			if more := len(distinctEdges(graph, page.ID)) - 4; more > 0 {
 				ui.Text(fmt.Sprintf("… 另有 %d 条", more)).
-					Style(s.Of(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)))
+					Style(s.Of(s.FontSize(fontCaption), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)))
 			}
 			if broken > 0 {
 				ui.Text(fmt.Sprintf("⚠ %d 条跳转失效", broken)).
-					Style(s.Of(s.FontSize(fontMicro), s.TextColor(s.Palette.Danger), s.SingleLine(true)))
+					Style(s.Of(s.FontSize(fontCaption), s.TextColor(s.Palette.Danger), s.SingleLine(true)))
 			}
 		})
 }

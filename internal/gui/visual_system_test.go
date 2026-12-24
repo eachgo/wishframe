@@ -14,26 +14,33 @@ import (
 
 // ── 字号阶梯与间距网格（V-201 / V-202 / V-203 / N-201 / P-204 / N-206） ────
 
-// TestGuardTypographyScale 字号阶梯有序且 GUI 里不再出现零散字号（V-102）。
+// TestGuardTypographyScale 字号阶梯收敛为四档且 GUI 里不再出现零散字号（V-201）。
 func TestGuardTypographyScale(t *testing.T) {
-	// 阶梯必须严格递减：面板/弹窗 > 小节 > 正文 > 辅助 > 微观。
-	if !(fontPane > fontSection && fontSection > fontBody &&
-		fontBody > fontCaption && fontCaption > fontMicro) {
-		t.Fatalf("font ladder out of order: pane=%g section=%g body=%g caption=%g micro=%g",
-			fontPane, fontSection, fontBody, fontCaption, fontMicro)
+	// 四档必须严格递减，且标题与正文/辅助之间有明确级差（≥ 3px）。
+	if !(fontHeading > fontSection && fontSection > fontBody && fontBody > fontCaption) {
+		t.Fatalf("font ladder out of order: heading=%g section=%g body=%g caption=%g",
+			fontHeading, fontSection, fontBody, fontCaption)
 	}
-	// 面板标题不能再小于小节标题（之前 12 < 13，层级是反的）。
-	if fontPane <= fontSection {
-		t.Fatalf("pane title %gpx is not larger than section title %gpx", fontPane, fontSection)
+	if fontHeading-fontBody < 3 {
+		t.Fatalf("heading %gpx is not at least 3px above body %gpx", fontHeading, fontBody)
+	}
+	if fontHeading-fontCaption < 4 {
+		t.Fatalf("heading %gpx is too close to caption %gpx", fontHeading, fontCaption)
+	}
+	if len(FontTiers) != 4 {
+		t.Fatalf("FontTiers = %v, want exactly four tiers", FontTiers)
 	}
 
-	// 除 theme.go 之外，internal/gui 里不许出现 FontSize(数字) 字面量：
-	// 字号只有一个来源，改阶梯时不会漏掉某个角落（V-102）。
+	// 除 theme.go 之外，internal/gui 里：
+	//   - 不许出现 FontSize(数字) 字面量；
+	//   - FontSize(...) 只允许取这四档常量（不出现别的标识符）。
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatal(err)
 	}
 	literal := regexp.MustCompile(`s\.FontSize\(\s*[0-9]`)
+	anyFontSize := regexp.MustCompile(`s\.FontSize\(\s*([A-Za-z_][A-Za-z0-9_]*)`)
+	allowed := map[string]bool{"fontHeading": true, "fontSection": true, "fontBody": true, "fontCaption": true}
 	for _, e := range entries {
 		name := e.Name()
 		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") ||
@@ -48,7 +55,28 @@ func TestGuardTypographyScale(t *testing.T) {
 			line := strings.Count(string(src[:loc[0]]), "\n") + 1
 			t.Errorf("%s:%d hardcodes a font size; use the theme tokens instead", name, line)
 		}
+		if name == "wireframe.go" {
+			// 画布文字的字号来自 Scene IR（随缩放变化），不是界面字阶。
+			continue
+		}
+		for _, m := range anyFontSize.FindAllSubmatch(src, -1) {
+			if !allowed[string(m[1])] {
+				line := strings.Count(string(src[:bytesIndex(src, m[0])]), "\n") + 1
+				t.Errorf("%s:%d uses font size token %q outside the four-tier scale",
+					name, line, string(m[1]))
+			}
+		}
 	}
+}
+
+// bytesIndex 返回 sub 在 b 中第一次出现的位置（找不到返回 0）。
+func bytesIndex(b, sub []byte) int {
+	for i := 0; i+len(sub) <= len(b); i++ {
+		if string(b[i:i+len(sub)]) == string(sub) {
+			return i
+		}
+	}
+	return 0
 }
 
 // TestGuardSpacingGrid 间距落在 4px 网格上（P-204）：3/6/9px 这类零散值
@@ -202,6 +230,7 @@ func TestGuardDialogsAreNamed(t *testing.T) {
 		{"recovery", func() { a.openRecovery() }, "恢复备份与草稿"},
 		{"recovery-confirm", func() { a.recoveryConfirmOpen.Set(true) }, "确认恢复草稿"},
 		{"html-export", func() { a.exportHTML() }, "导出离线 HTML 演示"},
+		{"more", func() { a.moreOpen.Set(true) }, "更多操作"},
 	}
 	for _, d := range open {
 		d.open()
@@ -232,6 +261,7 @@ func TestGuardDialogsAreNamed(t *testing.T) {
 		a.recoveryOpen.Set(false)
 		a.recoveryConfirmOpen.Set(false)
 		a.htmlExportOpen.Set(false)
+		a.moreOpen.Set(false)
 		tt.Frame()
 	}
 }
@@ -353,7 +383,7 @@ func TestGuardCanvasRegionLabel(t *testing.T) {
 		t.Fatalf("canvas region bounds = %+v", canvas.Bounds)
 	}
 	// 右侧按钮仍在视口内：长页名把下拉框撑宽也不会把它们推出去。
-	for _, label := range []string{"智能体状态", "100%"} {
+	for _, label := range []string{"智能体状态", "暂停/恢复智能体写入"} {
 		r, ok := tt.Find(label)
 		if !ok {
 			t.Fatalf("%q vanished from the toolbar", label)
