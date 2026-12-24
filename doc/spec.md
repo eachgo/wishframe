@@ -1,6 +1,6 @@
 # 愿型 (Wishframe) 产品与技术规格说明书 (`spec.md`)
 
-> 版本：0.5.0（M5.3 已完成）  
+> 版本：0.6.0（M6.2 已完成）  
 > 状态：已定案并实现；后续变更走"先改本文档、再改代码"
 
 ## 0. 文档职责（三份文件的分工）
@@ -385,7 +385,7 @@ MCP 是 `wishframe_kit_list` / `wishframe_kit_stamp` / `wishframe_kit_save`（�
 
 - 焦点环用**不透明**的强调色：默认主题里它是 55% 透明度的合成色，压在面板上只有 2.24:1。
 - 强调色作**填充**（主按钮底色、选中态）时对窗口底色 ≥3:1；写在这些底色上的文字 ≥4.5:1。
-- 字号只有五档，全部来自 `theme.go`：面板/弹窗标题 14px 半粗、小节标题 13px 半粗、正文 12px、辅助 11px、内联槽与角标 10.5px；正文行高 1.5。GUI 里出现裸的 `FontSize(数字)` 会被护栏测试拦下。
+- 字号只有四档，全部来自 `theme.go`：弹窗/主标题 16px 粗体（`fontHeading`）、面板与区段标题 14px 半粗（`fontSection`）、正文与控件 13px（`fontBody`）、辅助信息与内联报错 11px（`fontCaption`）；正文行高 1.5。GUI 里出现裸的 `FontSize(数字)` 或四档之外的标识符都会被护栏测试拦下。
 - 间距全部落在 4px 网格：小节之间 12px、字段之间 8px、标签与控件 4px。
 
 ### 5.2 工作区布局
@@ -456,6 +456,14 @@ MCP 是 `wishframe_kit_list` / `wishframe_kit_stamp` / `wishframe_kit_save`（�
   「退出预览」；下拉选「默认」同样会清掉预览。
 - 预览分支下插入部件会**先自动退回默认视图**并说明一句：正在看的那个状态可能把新节点
   排除在外，否则会插出看不见的"幽灵节点"。
+
+**工具栏分组（Wave 3）**：文件组（新建、打开、保存、导出、恢复、更多）、页面与状态选择器、
+编辑与视图组（撤销、重做、流程、网格、标尺）、右侧 Bridge 状态胶囊与一键暂停/恢复。高频动作带
+短中文标签，低频动作（另存为、最近打开、适应窗口、缩放 100%、体检、网格延伸、定位变更、
+清除高亮）收进「更多」弹窗，整条栏在 1080px 宽度下零溢出。
+
+**页面 → 当前页状态**：左栏页面列表下方是「当前页状态 · <页名>」分组，含「默认」基线 chip
+与每页各自的状态 chip（激活项高亮）；点 chip 只切预览、不写文档，切页时整组随新页重建。
 
 **切页只有一条路径**：页面列表点击、工具栏下拉与画布上的 `Ctrl+点击` 跳转都走同一个
 "切页之后"——适应窗口、大纲滚回顶部、页面列表把当前行滚进视野、状态栏播报
@@ -816,7 +824,7 @@ wf --file app.wfp --headless snapshot --out preview.svg       # 5 出图肉眼�
 | M5.1 单一渲染源 | `internal/render/scene.go` 的 Scene IR：21 种控件只排一次版，SVG 快照与画布共享 | 两个后端像素对照一致；`scene_test` 覆盖 21 种 kind 与坐标有限性 | ✅ |
 | M5.2 协议与查询面收口 | `doc.check` 单一封包、`doc.search`、`doc.undo/redo`、图标 20→28、`table.column_align`、`tx.preview` 的 `layout_notes` | Bridge 方法 / MCP 工具、28 图标、17 原语均有单测 | ✅ |
 | M5.3 轻量跳转与位图 | `props.link_page` + 检查器下拉 + `Ctrl+Click` 跳页；体检第 8 类 `broken_link`；`page.snapshot` 的 `format=png`（GUI 离屏栅格化，`scale` 0.5–3） | `link_test`（document / command / render / gui）全绿；位图有 PNG 头/尺寸/无副作用断言 | ✅ |
-| M5.4 版本收口与发布流 | 版本单一真源（`internal/bridge.defaultVersion` = `mygo.json` = `0.5.0`）、`-ldflags` 注入、`wf version`、`.github/workflows/release.yml`（三平台零 cgo + SHA256SUMS） | `TestVersion*` 全绿；本地实测 `-X main.buildVersion` 与 `MYGO_LDFLAGS` 注入均生效 | ✅ |
+| M5.4 版本收口与发布流 | 版本单一真源（`internal/bridge.defaultVersion` = `mygo.json`（随版本升级，当前 0.6.0））、`-ldflags` 注入、`wf version`、`.github/workflows/release.yml`（三平台零 cgo + SHA256SUMS） | `TestVersion*` 全绿；本地实测 `-X main.buildVersion` 与 `MYGO_LDFLAGS` 注入均生效 | ✅ |
 | M5.5 自定义控件与控件集 | `.wfkit.json` 全局库（`WISHFRAME_KIT_DIR`）、`kit.list/get/save/stamp/delete`、`wf kit` 子命令组、3 个 MCP 工具（17 个）、GUI 控件集面板与「存为控件」 | `internal/kit` 提取/放置/存储单测全绿；放置整组可一次撤销 | ✅ |
 | M5.6 页面流与预览返回栈 | `doc.flow`（JSON / Mermaid）、`wf flow`、`wishframe_flow`、GUI 流程视图（分层卡片 + 断链告警）与 `Alt+←` 返回栈 | `internal/document/flow_test.go` 覆盖空文档/环路/断链/重复目标/Mermaid 稳定性 | ✅ |
 | M5.7 原生桌面分发 | `.wfp` / `.wishframe` 文件关联（双击打开、冷启动竞态、脏文档先确认）、`App.OnOpenFile`、NSIS / DMG / DEB+RPM 原生安装包、`linux.webview: false` | `release.yml` 三平台产出安装包并 `sha256sum -c` 校验；`TestMygoManifestForDesktopDistribution` 盯住清单 | ✅ |
@@ -842,8 +850,8 @@ wf --file app.wfp --headless snapshot --out preview.svg       # 5 出图肉眼�
 
 | 入口 | 注入方式 | 理由 |
 | :--- | :--- | :--- |
-| `wf` | `go build -ldflags "-X main.buildVersion=0.5.0" ./cmd/wf` | 纯 CLI，直接注入 |
-| `wishframe` | `MYGO_LDFLAGS="-X main.buildVersion=0.5.0" go tool mygo build -skip-build-command -platform <os/arch>` | `mygo build` 不接受 `-ldflags`；`MYGO_LDFLAGS` 追加在它自己的 `-ldflags` 之后，因此 `-X` 生效 |
+| `wf` | `go build -ldflags "-X main.buildVersion=0.6.0" ./cmd/wf` | 纯 CLI，直接注入 |
+| `wishframe` | `MYGO_LDFLAGS="-X main.buildVersion=0.6.0" go tool mygo build -skip-build-command -platform <os/arch>` | `mygo build` 不接受 `-ldflags`；`MYGO_LDFLAGS` 追加在它自己的 `-ldflags` 之后，因此 `-X` 生效 |
 
 `.github/workflows/release.yml` 是这条流程的自动化版本：
 

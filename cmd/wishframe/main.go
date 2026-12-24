@@ -27,7 +27,7 @@ import (
 
 // buildVersion 由发布流水线注入（tag 去掉 v 前缀）：
 //
-//	go build -ldflags "-X main.buildVersion=0.5.0" ./cmd/wishframe
+//	go build -ldflags "-X main.buildVersion=0.6.0" ./cmd/wishframe
 //
 // 空值表示用 internal/bridge 里的默认版本号；bridge.ping 与发现文件都读它。
 var buildVersion string

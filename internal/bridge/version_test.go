@@ -10,8 +10,8 @@ import (
 
 // TestVersionDefault 默认版本号是发版真源，且非空。
 func TestVersionDefault(t *testing.T) {
-	if v := Version(); v != "0.5.0" {
-		t.Fatalf("bridge.Version() = %q, want 0.5.0", v)
+	if v := Version(); v != "0.6.0" {
+		t.Fatalf("bridge.Version() = %q, want 0.6.0", v)
 	}
 	// ping 结果里必须带上同一个版本号。
 	h := NewHandler(newTestBackend(t))

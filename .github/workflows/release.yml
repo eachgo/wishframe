@@ -1,7 +1,7 @@
 name: Release
 
 # 发版流程：
-#   - push 一个 v* tag（例如 v0.5.0）→ 三个平台全量构建，附 SHA256SUMS.txt 创建 GitHub Release；
+#   - push 一个 v* tag（例如 v0.6.0）→ 三个平台全量构建，附 SHA256SUMS.txt 创建 GitHub Release；
 #   - workflow_dispatch → 同样构建，只上传 workflow artifacts，**不**创建 Release，
 #     用来在真正打 tag 之前先干跑一遍（这正是发版前该做的那次确认）。
 #
@@ -100,7 +100,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$REF_TYPE" = "tag" ]; then
-            # tag 名去掉 v 前缀：v0.5.0 → 0.5.0
+            # tag 名去掉 v 前缀：v0.6.0 → 0.6.0
             version="${REF_NAME#v}"
           elif [ -n "${INPUT_VERSION:-}" ]; then
             version="$INPUT_VERSION"

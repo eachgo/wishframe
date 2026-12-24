@@ -140,7 +140,7 @@ func allNodes(n *document.Node) []*document.Node {
 func terminalPanel(w, h int) *image.RGBA {
 	lines := []termLine{
 		{kind: termPrompt, text: "$ wf version"},
-		{kind: termOut, text: "0.5.0"},
+		{kind: termOut, text: "0.6.0"},
 		{kind: termPrompt, text: "$ wf --file release.wfp check"},
 		{kind: termJSON, text: `{"errors":0,"warnings":0,`},
 		{kind: termJSON, text: ` "pages":[{"page_id":"p_0001"},`},

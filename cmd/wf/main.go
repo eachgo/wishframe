@@ -20,7 +20,7 @@ import (
 
 // buildVersion 由发布流水线注入（tag 去掉 v 前缀）：
 //
-//	go build -ldflags "-X main.buildVersion=0.5.0" ./cmd/wf
+//	go build -ldflags "-X main.buildVersion=0.6.0" ./cmd/wf
 //
 // 空值表示用 internal/bridge 里的默认版本号。
 var buildVersion string

@@ -81,7 +81,7 @@ Live 模式走 doc.export_html RPC；--file --headless 本地渲染，语义相�
 离线可用：不连 Bridge、也不看 --file，因此 CI 与打包脚本可以随时问一句。
 
 推荐闭环：
-  wf version                       # 0.5.0
+  wf version                       # 0.6.0
   wf --version                     # 同上
 `,
 	"ping": `wf ping — 探活在线 GUI
