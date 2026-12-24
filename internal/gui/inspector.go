@@ -409,8 +409,14 @@ func (a *App) linkPageField(n *document.Node) {
 			})
 			// 目标不存在时按钮直接禁用：可点却什么都不发生比点不动更让人困惑。
 			ui.Button("跳转").Style(s.Of(s.Shrink(0))).OnClick(func() {
+				// 与画布 Ctrl+点击、流程卡片一致：先压返回栈，Alt+← 才回得来（P-105）。
+				a.pushNavBack(a.ctl.PageID())
 				if err := a.ctl.SetPage(target); err != nil {
 					a.notifyErr("跳转失败：%s", humanError(err))
+					return
+				}
+				if pg, ok := a.ctl.Document().FindPage(target); ok {
+					a.afterPageChanged(pg.Name)
 				}
 			}).Disabled(!valid || target == "")
 		})

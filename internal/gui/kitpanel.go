@@ -331,10 +331,16 @@ func (a *App) kitSaveDialog() {
 		// 不会重建（输入框看着"点了没反应"）。
 		ui.Show(func() bool { return a.kitSaveKit.Get() == kitNewValue }, func() {
 			a.fieldKeyHint("新控件集名称", kitErrKit, "", func() ui.Element {
-				return ui.TextInput(a.kitSaveKitName).
+				in := ui.TextInput(a.kitSaveKitName).
 					Placeholder("团队组件库").
-					Label("新控件集名称").
+					Label("新控件集名称 输入").
 					Style(s.Of(s.Width(s.Fill)))
+				in.OnChange(func() {
+					if strings.TrimSpace(a.kitSaveKitName.Peek()) != "" {
+						a.clearFieldError(kitErrKit)
+					}
+				})
+				return in
 			})
 		})
 		ui.Column().Style(fieldSty).Children(func() {

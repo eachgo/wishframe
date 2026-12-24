@@ -130,10 +130,13 @@ func TestRestoreBackupMarksDirtyAndAsksFirst(t *testing.T) {
 		t.Fatalf("the dialog listed no backups: %+v", a.recoveryBackups)
 	}
 	a.restoreBackup(a.recoveryBackups[0])
-	if !a.confirmOpen.Peek() {
+	if a.confirmOpen.Peek() {
+		t.Fatal("restoring must not reuse the generic unsaved dialog")
+	}
+	if !a.recoveryConfirmOpen.Peek() {
 		t.Fatal("restoring over a dirty document did not ask for confirmation")
 	}
-	a.confirmDiscard()
+	a.confirmRecovery()
 
 	if !contains(a.msg.Peek(), "恢复") {
 		t.Fatalf("message = %q", a.msg.Peek())

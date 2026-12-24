@@ -358,6 +358,11 @@ const (
 //
 // 走 UpdateSelectedGeometry → 命令总线，因此每一次微调都是一个可撤销事务。
 func (a *App) onCanvasKey(ev ui.KeyEvent) bool {
+	// P-104：Alt+← 是页面返回、Ctrl/⌘ 组合留给全局快捷键——带修饰键的方向键
+	// 不该被当成"微调 1px"。Shift 例外：它是 10px 步进的既定写法。
+	if ev.Mods&(ui.Alt|ui.Ctrl|ui.Super) != 0 {
+		return false
+	}
 	var dx, dy float64
 	switch ev.Key {
 	case ui.KeyLeft:
@@ -506,6 +511,8 @@ func (a *App) openLoadedDocument(doc *document.Document, label string) {
 	a.clearNavBack()
 	a.flowMode.Set(false)
 	a.discardDraft()
+	a.saveError.Set("")
+	a.refreshRecoveryCount()
 	a.fitNow()
 	a.notifyOK("已打开%s", label)
 }
@@ -523,6 +530,8 @@ func (a *App) openFile(path string) error {
 	a.clearNavBack()
 	a.flowMode.Set(false)
 	a.discardDraft()
+	a.saveError.Set("")
+	a.refreshRecoveryCount()
 	a.fitNow()
 	a.rememberRecent(path)
 	return nil

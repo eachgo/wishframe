@@ -24,24 +24,42 @@ const defaultDraftInterval = 30 * time.Second
 
 // draftState 是自动草稿调度器的内部状态（只在 App 上，主线程写字段）。
 type draftState struct {
-	mu       sync.Mutex
-	timer    *time.Timer
-	running  bool
-	stopped  bool
-	handle   *storage.Draft
-	session  string
-	warned   bool
-	interval time.Duration
+	mu         sync.Mutex
+	timer      *time.Timer
+	running    bool
+	stopped    bool
+	handle     *storage.Draft
+	session    string
+	warned     bool
+	interval   time.Duration
+	maxWait    time.Duration
+	firstDirty time.Time
 }
+
+// defaultDraftMaxWait 是"自首次变脏起最长多久必须落一份草稿"。
+//
+// 只做防抖（每次编辑都把计时器往后推）时，连续高频编辑（间隔 < 30 秒）
+// 会让自动保存永远不触发——README 与恢复弹窗承诺的"每 30 秒落一份"就成了
+// 空话（C-201）。这里加一个硬上限：到期必须写。
+const defaultDraftMaxWait = 30 * time.Second
 
 // InitRecovery 配置自动草稿（测试注入短间隔与临时恢复目录）。
 //
 // 传 0 表示用默认值。入口不需要调用——App 构造时已经按默认值初始化。
 func (a *App) InitRecovery(interval time.Duration, recoveryDir string) {
+	a.InitRecoveryMaxWait(interval, defaultDraftMaxWait, recoveryDir)
+}
+
+// InitRecoveryMaxWait 同时配置防抖间隔与最大等待上限（测试注入短值用）。
+func (a *App) InitRecoveryMaxWait(interval, maxWait time.Duration, recoveryDir string) {
 	if interval <= 0 {
 		interval = defaultDraftInterval
 	}
+	if maxWait <= 0 {
+		maxWait = defaultDraftMaxWait
+	}
 	a.draft.interval = interval
+	a.draft.maxWait = maxWait
 	a.recoveryDir = recoveryDir
 	a.ctl.SetBackupFallbackDir(recoveryDir)
 }
@@ -61,10 +79,27 @@ func (a *App) scheduleDraft() {
 	if interval <= 0 {
 		interval = defaultDraftInterval
 	}
+	maxWait := d.maxWait
+	if maxWait <= 0 {
+		maxWait = defaultDraftMaxWait
+	}
+	// 首次变脏的时刻只记一次：防抖到期与"距首次变脏满 maxWait"哪个先到
+	// 就按哪个排下一次写盘（C-201）。
+	now := time.Now()
+	if d.firstDirty.IsZero() {
+		d.firstDirty = now
+	}
+	delay := interval
+	if remaining := maxWait - now.Sub(d.firstDirty); remaining < delay {
+		delay = remaining
+	}
+	if delay < 0 {
+		delay = 0
+	}
 	if d.timer != nil {
 		d.timer.Stop()
 	}
-	d.timer = time.AfterFunc(interval, func() { a.post(a.writeDraftNow) })
+	d.timer = time.AfterFunc(delay, func() { a.post(a.writeDraftNow) })
 	d.mu.Unlock()
 }
 
@@ -80,6 +115,8 @@ func (a *App) writeDraftNow() {
 		return
 	}
 	d.running = true
+	// 这一轮写盘开始：首次变脏时刻归零，下一次编辑重新计时。
+	d.firstDirty = time.Time{}
 	handle := d.handle
 	if handle == nil {
 		path := a.ctl.Path()
@@ -108,6 +145,8 @@ func (a *App) writeDraftNow() {
 			a.postFromBackground(func() { a.notifyErr("自动草稿写入失败：%s", humanError(err)) })
 			return
 		}
+		// 草稿落盘了：刷新工具栏「恢复」角标的计数（C-205）。
+		a.postFromBackground(a.refreshRecoveryCount)
 		if res.Warning != "" {
 			a.draft.mu.Lock()
 			already := a.draft.warned
@@ -156,6 +195,7 @@ func (a *App) discardDraft() {
 	if handle != nil {
 		handle.Discard()
 	}
+	a.refreshRecoveryCount()
 }
 
 // stopDrafts 在窗口关闭时干净地停下调度器（不泄漏计时器/goroutine）。
@@ -180,6 +220,8 @@ func (a *App) recoveryDirPath() string {
 
 // checkRecoveryHint 检测可恢复的草稿/孤儿草稿，给一句温和提示（不弹窗）。
 func (a *App) checkRecoveryHint() {
+	// 计数总是刷新（工具栏角标靠它）；提示语只说一次。
+	a.refreshRecoveryCount()
 	if a.recoveryHinted {
 		return
 	}
@@ -204,6 +246,59 @@ func (a *App) checkRecoveryHint() {
 	if untitled > 0 {
 		a.notify("有 %d 份未保存的自动草稿（上次可能异常退出）：点工具栏「恢复」可找回", untitled)
 	}
+}
+
+// refreshRecoveryCount 重新数一遍"当前可恢复的草稿"（未命名草稿 + 当前文件
+// 更新的同目录/降级草稿），写进工具栏角标用的信号（C-205）。
+func (a *App) refreshRecoveryCount() {
+	n := 0
+	if entries, err := storage.ListRecoveries(a.recoveryDirPath()); err == nil {
+		for _, e := range entries {
+			if e.Untitled || e.Fallback {
+				n++
+			}
+		}
+	}
+	if path := a.ctl.Path(); path != "" {
+		if entry, err := storage.FindRecoveryFor(path, a.recoveryDirPath()); err == nil && entry != nil && !entry.Fallback {
+			n++
+		}
+	}
+	a.recoveryCount.Set(n)
+}
+
+// RecoveryCount 返回当前可恢复的草稿数（工具栏角标用的那个数）。
+func (a *App) RecoveryCount() int { return a.recoveryCount.Get() }
+
+// recoveryButton 是工具栏的「恢复」：有草稿时带持久计数（C-205），
+// 不依赖状态栏的 notify——那会被下一次操作冲掉。
+//
+// 有草稿时用"图标 + 数字"的胶囊（比在 32px 图标按钮里塞角标看得清），
+// 没有时回到普通图标按钮。
+func (a *App) recoveryButton() {
+	ui.Dynamic(func() {
+		n := a.recoveryCount.Get()
+		if n > 0 {
+			ui.ButtonBase().
+				Label(fmt.Sprintf("恢复 (%d)", n)).
+				Tooltip(fmt.Sprintf("有 %d 份可恢复的自动草稿：点开查看", n)).
+				OnClick(a.openRecovery).
+				Style(s.Of(
+					s.Padding(gapTight, gapField), s.MinHeight(28), s.Radius(6),
+					s.Gap(gapTight),
+					s.Background(s.Palette.Selection),
+					s.Hover(s.Background(s.Palette.SurfaceHover)),
+					s.Cursor(s.CursorPointer),
+				)).
+				Children(func() {
+					ui.Icon(iconRecover).Style(iconGlyphStyle)
+					ui.Text(fmt.Sprintf("恢复 %d", n)).
+						Style(s.Of(s.FontSize(fontCaption), s.TextColor(s.Palette.Text)))
+				})
+			return
+		}
+		a.iconButton("恢复", "恢复自动草稿或历史备份（.bak1–.bak3）", iconRecover, a.openRecovery)
+	})
 }
 
 // ── 恢复弹窗 ────────────────────────────────────────────────────────────────
@@ -356,8 +451,7 @@ func (a *App) applyRecoveredDocument(doc *document.Document, message string) {
 	// 恢复出来的内容属于**当前这份文件**：记住原路径，Reset 之后放回去，
 	// 这样 Ctrl+S 是覆盖它，而不是让用户重新选一遍路径。
 	keepPath := a.ctl.Path()
-	// 与"打开另一份文件"同样的未保存保护：当前改动还要不要，由人决定。
-	a.guardUnsaved(confirmOpen, func() {
+	commit := func() {
 		a.openLoadedDocument(doc, "恢复的内容")
 		if keepPath != "" {
 			a.ctl.SetPathForRestore(keepPath)
@@ -366,8 +460,63 @@ func (a *App) applyRecoveredDocument(doc *document.Document, message string) {
 		a.ctl.MarkDirty()
 		a.recoveryOpen.Set(false)
 		a.recoveryErr.Set("")
+		a.refreshRecoveryCount()
 		a.notifyOK("%s；确认无误后按 Ctrl+S 覆盖原文件", message)
+	}
+	if !a.ctl.Dirty() {
+		commit()
+		return
+	}
+	// U-201：有未保存改动时不在恢复弹窗上再叠一个通用确认框，而是**关掉
+	// 恢复弹窗、弹一个恢复专属的确认**——文案说清楚"丢弃当前改动并恢复
+	// 所选草稿"，也不复用"打开另一份文件"。
+	a.recoveryOpen.Set(false)
+	a.pendingRestoreDoc = doc
+	a.pendingRestoreMsg = message
+	a.pendingRestoreKeepPath = keepPath
+	a.pendingRestoreCommit = commit
+	a.recoveryConfirmOpen.Set(true)
+}
+
+// recoveryConfirmDialog 是恢复专属的未保存确认（U-201）。
+func (a *App) recoveryConfirmDialog() {
+	ui.Dialog(a.recoveryConfirmOpen, func(panel ui.Element) {
+		panel.Label("确认恢复草稿").
+			Style(s.Of(s.Padding(gapSection), s.Gap(gapField), s.Direction(s.Vertical), s.Width(480)))
+		ui.Text("确认恢复草稿").Style(dialogTitleSty)
+		ui.Text("当前未保存更改将被丢弃，并恢复所选草稿。恢复后文档会标为未保存，" +
+			"确认无误再按 Ctrl+S 覆盖原文件。").
+			Style(descHintProse)
+		ui.Row().Style(rowSty).Children(func() {
+			ui.PrimaryButton("丢弃并恢复").OnClick(a.confirmRecovery)
+			ui.Button("返回").OnClick(a.cancelRecovery)
+		})
 	})
+}
+
+// confirmRecovery 确认丢弃当前改动并恢复。
+func (a *App) confirmRecovery() {
+	commit := a.pendingRestoreCommit
+	a.recoveryConfirmOpen.Set(false)
+	a.clearPendingRestore()
+	if commit != nil {
+		commit()
+	}
+}
+
+// cancelRecovery 放弃这次恢复，回到恢复列表。
+func (a *App) cancelRecovery() {
+	a.recoveryConfirmOpen.Set(false)
+	a.clearPendingRestore()
+	a.recoveryOpen.Set(true)
+}
+
+// clearPendingRestore 清掉待确认的恢复上下文。
+func (a *App) clearPendingRestore() {
+	a.pendingRestoreDoc = nil
+	a.pendingRestoreMsg = ""
+	a.pendingRestoreKeepPath = ""
+	a.pendingRestoreCommit = nil
 }
 
 // MarkDirty 把文档标成"有未保存改动"（恢复草稿/备份后调用）。

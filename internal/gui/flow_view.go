@@ -14,7 +14,7 @@ import (
 //
 // 数据全部来自 document.BuildFlow（从 props.link_page 纯推导），因此视图
 // 与 `wf flow`、`wishframe_flow` 看到的是同一张图；这里只负责摆放与绘制。
-// 它是**只读视图**：双击卡片切回编辑模式并选中那一页，除此之外不改文档。
+// 它是**只读视图**：单击卡片切回编辑模式并选中那一页，除此之外不改文档。
 
 // navBackLimit 是返回栈的上限：预览跳转的历史不需要很深，超了就丢最旧的。
 const navBackLimit = 32
@@ -72,11 +72,11 @@ func (a *App) clearNavBack() {
 
 // flowButton 是工具栏的「流程」开关：切换只读的页面流视图。
 func (a *App) flowButton() {
-	el := a.iconButton("流程", "页面流视图（看跳转关系，双击卡片回到编辑）", iconFlow, func() {
+	el := a.iconButton("流程", "页面流视图（看跳转关系，单击卡片回到编辑并打开该页）", iconFlow, func() {
 		next := !a.flowMode.Peek()
 		a.flowMode.Set(next)
 		if next {
-			a.notify("已切到页面流视图：点卡片可跳到那一页，再点「流程」回到编辑")
+			a.notify("已切到页面流视图：单击卡片可跳到那一页，再点「流程」回到编辑")
 			return
 		}
 		a.notify("已回到编辑视图")
@@ -327,7 +327,7 @@ func flowBorder(page document.FlowPage, broken int, palette s.Colors) s.Color {
 	return palette.Border
 }
 
-// flowOpenPage 双击/点击卡片：回到编辑模式并切到那一页。
+// flowOpenPage 单击卡片：回到编辑模式并切到那一页。
 func (a *App) flowOpenPage(pageID string) {
 	page, ok := a.ctl.Document().FindPage(pageID)
 	if !ok {

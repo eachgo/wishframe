@@ -8,6 +8,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/eachgo/wishframe/internal/document"
 	"github.com/eachgo/wishframe/internal/render"
 )
 
@@ -94,13 +95,33 @@ func (a *App) exportHTMLTo(path string, force bool) bool {
 			return false
 		}
 	}
-	res := render.DocumentHTML(a.ctl.Document(), render.HTMLOptions{IncludeAnnotations: true})
+	doc := a.ctl.Document()
+	res := render.DocumentHTML(doc, render.HTMLOptions{IncludeAnnotations: true})
 	if err := writeExportFile(path, []byte(res.HTML)); err != nil {
 		a.notifyErr("导出 HTML 失败：%s", humanError(err))
 		return false
 	}
+	// C-206：存在断链时不要给"全绿"成功提示——点着走会撞上"目标页不存在"。
+	if broken := countBrokenLinks(doc); broken > 0 {
+		a.notify("已导出 HTML（含 %d 处断链，建议在诊断面板检查）：%s（%d 页 · %d 个热区）",
+			broken, path, res.PageCount, res.HotspotCount)
+		return true
+	}
 	a.notifyOK("已导出离线演示：%s（%d 页 · %d 个热区）", path, res.PageCount, res.HotspotCount)
 	return true
+}
+
+// countBrokenLinks 数一遍文档里的 broken_link 诊断（与体检同一口径）。
+func countBrokenLinks(doc *document.Document) int {
+	set, err := document.CheckPages(doc, nil)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, page := range set.Pages {
+		n += page.Counts[document.IssueBrokenLink]
+	}
+	return n
 }
 
 // writeExportFile 原子写文件（同目录临时文件 → Sync → Rename）。

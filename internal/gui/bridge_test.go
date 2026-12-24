@@ -225,8 +225,9 @@ func TestLiveBridgeUpdatesToolbarStatus(t *testing.T) {
 	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
 	a.SetBridge(srv.Addr())
 	tt.Frame()
-	if !tt.HasText("agent: live") {
-		t.Fatalf("toolbar did not go live: %v", tt.Texts())
+	// 刚启动还没请求：待命（C-203）。
+	if !tt.HasText("agent: standby") {
+		t.Fatalf("toolbar did not show standby: %v", tt.Texts())
 	}
 
 	cl := bridge.NewClient(srv.Discovery())
@@ -244,6 +245,9 @@ func TestLiveBridgeUpdatesToolbarStatus(t *testing.T) {
 	}
 	if !tt.HasText("次调用") {
 		t.Fatalf("status bar did not show the counter: %v", tt.Texts())
+	}
+	if !tt.HasText("agent: live") {
+		t.Fatalf("after a request the toolbar should be live: %v", tt.Texts())
 	}
 }
 

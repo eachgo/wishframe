@@ -491,8 +491,9 @@ func TestBridgeStatusGoesLive(t *testing.T) {
 
 	a.SetBridge("127.0.0.1:54321")
 	tt.Frame()
-	if !tt.HasText("agent: live 127.0.0.1:54321") {
-		t.Fatalf("status after bridge start = %v", tt.Texts())
+	// 只监听、还没收到请求：是"待命"（standby），不是"已连接/live"（C-203）。
+	if !tt.HasText("agent: standby 127.0.0.1:54321") {
+		t.Fatalf("status after bridge start = %v, want standby", tt.Texts())
 	}
 
 	// 从后台协程记录活动，GUI 必须安全地把它搬回主线程。
@@ -507,6 +508,9 @@ func TestBridgeStatusGoesLive(t *testing.T) {
 
 	if !tt.HasText("次调用") {
 		t.Fatalf("activity counter missing: %v", tt.Texts())
+	}
+	if !tt.HasText("agent: live") {
+		t.Fatalf("after a request the status should be live: %v", tt.Texts())
 	}
 	if got := a.BridgeState(); got.Requests != 1 || got.Addr != "127.0.0.1:54321" {
 		t.Fatalf("bridge state = %+v", got)

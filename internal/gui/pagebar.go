@@ -280,64 +280,74 @@ func (a *App) pageStateButton() {
 			a.pageStateName.Set("")
 			a.pageStateText.Set("")
 			a.pageStateVis.Set("")
+			a.pageStateErr.Set("")
 			a.pageStateOpen.Set(true)
 		})
 }
 
 // commitPageState 新建一个页面级状态并切到预览。
+//
+// 校验失败一律留在弹窗内就地报错（P-101 / C-104）：不清空任何输入字段，
+// 弹窗也不关——把错误甩到遮罩下面的状态栏、还把用户刚打的字清掉，是
+// 上一版最糟的体验。
 func (a *App) commitPageState() {
 	snap := a.snap.Peek()
 	if snap == nil || snap.Page == nil {
-		a.notify("没有可用的页面")
+		a.pageStateErr.Set("没有可用的页面")
 		return
 	}
 	name := strings.TrimSpace(a.pageStateName.Peek())
 	if name == "" {
-		a.pageStateName.Set("")
-		a.notifyErr("请填写状态名")
+		a.pageStateErr.Set("请填写状态名")
 		return
 	}
+	visible, unknown := a.resolvePageVisibleIDs(a.pageStateVis.Peek())
+	if len(unknown) > 0 {
+		// P-102：未知名称不能静默丢弃——用户拼错了却以为生效了。
+		a.pageStateErr.Set("这些可见子节点找不到：" + strings.Join(unknown, "、"))
+		return
+	}
+	a.pageStateErr.Set("")
 	state := document.NodeState{
 		Name:    name,
 		Text:    strings.TrimSpace(a.pageStateText.Peek()),
-		Visible: a.resolvePageVisibleIDs(a.pageStateVis.Peek()),
+		Visible: visible,
 	}
 	if _, err := a.ctl.UpsertState(snap.PageID, "", state, false); err != nil {
-		a.notifyErr("状态未保存：%s", humanError(err))
+		a.pageStateErr.Set(humanError(err))
 		return
 	}
 	a.pageStateOpen.Set(false)
 	if err := a.ctl.SetPreviewPageState(snap.PageID, name); err != nil && err != ErrNoChange {
-		a.notifyErr("切换状态失败：%s", humanError(err))
+		a.pageStateErr.Set("切换状态失败：" + humanError(err))
 		return
 	}
 	a.notifyOK("已新建页面状态「%s」并切换到该预览", name)
 }
 
-// resolvePageVisibleIDs 把"名称或 ID，逗号分隔"解析成根容器的子节点 ID。
-func (a *App) resolvePageVisibleIDs(text string) []string {
+// resolvePageVisibleIDs 把"名称或 ID，逗号分隔"解析成根容器的子节点 ID，
+// 同时返回**没能匹配的输入项**（P-102：未知名称要报出来，不能静默丢）。
+func (a *App) resolvePageVisibleIDs(text string) (ids []string, unknown []string) {
 	page, ok := a.ctl.Page()
 	if !ok || page.Root == nil {
-		return nil
+		return nil, nil
 	}
-	var out []string
 	for _, part := range strings.Split(text, ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			continue
 		}
 		if node, ok := page.FindNode(part); ok {
-			out = append(out, node.ID)
+			ids = append(ids, node.ID)
 			continue
 		}
 		if node, ok := page.FindNodeByName(part); ok {
-			out = append(out, node.ID)
+			ids = append(ids, node.ID)
+			continue
 		}
+		unknown = append(unknown, part)
 	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+	return ids, unknown
 }
 
 // pageStateDialog 是"新建页面状态"的入口（C-301）：没有自定义状态时，
@@ -350,17 +360,31 @@ func (a *App) pageStateDialog() {
 		ui.Text("页面状态描述同一块区域在不同分支下长什么样：可见子节点留空表示全部可见，覆盖文案留空表示沿用默认。").
 			Style(descHintProse)
 		a.field("状态名 name", func() ui.Element {
-			return ui.TextInput(a.pageStateName).
+			in := ui.TextInput(a.pageStateName).
 				Placeholder("例如 empty / loading / error").
 				Label("状态名称").
 				Style(s.Of(s.Width(s.Fill)))
+			in.OnChange(func() { a.pageStateErr.Set("") })
+			return in
 		})
 		a.field("覆盖文案 text（留空则沿用默认）", func() ui.Element {
 			return ui.TextInput(a.pageStateText).Label("状态文案").Style(s.Of(s.Width(s.Fill)))
 		})
 		a.field("可见子节点 visible（名称或 ID，逗号分隔；留空=全部）", func() ui.Element {
-			return ui.TextInput(a.pageStateVis).Label("状态可见子节点").Style(s.Of(s.Width(s.Fill)))
+			in := ui.TextInput(a.pageStateVis).Label("状态可见子节点").Style(s.Of(s.Width(s.Fill)))
+			in.OnChange(func() { a.pageStateErr.Set("") })
+			return in
 		})
+		// 弹窗内就地错误（P-101 / P-102 / C-104）：高对比度、紧贴输入框下方，
+		// 改输入就清掉。
+		ui.Row().
+			Style(s.Of(rowSty, s.Align(s.Start), s.Width(s.Fill))).
+			Hidden(func() bool { return a.pageStateErr.Get() == "" }).
+			Children(func() {
+				ui.Icon(iconError).Style(inlineIconStyle)
+				ui.Text(func() string { return a.pageStateErr.Get() }).
+					Style(s.Of(inlineErrorStyle, s.MaxLines(3)))
+			})
 		ui.Row().Style(s.Of(rowSty, s.Width(s.Fill))).Children(func() {
 			ui.PrimaryButton("创建并预览").OnClick(a.commitPageState)
 			ui.Spacer()

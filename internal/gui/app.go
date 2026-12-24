@@ -226,6 +226,21 @@ type App struct {
 	pageStateText *ui.Signal[string]
 	pageStateVis  *ui.Signal[string]
 
+	// 恢复计数（工具栏角标，C-205）与恢复专属确认（U-201）。
+	recoveryCount          *ui.Signal[int]
+	recoveryConfirmOpen    *ui.Signal[bool]
+	pendingRestoreDoc      *document.Document
+	pendingRestoreMsg      string
+	pendingRestoreKeepPath string
+	pendingRestoreCommit   func()
+
+	// saveError 保存最近一次保存失败的具体原因（C-202）：普通 notify 会被
+	// 下一次操作冲掉，这个留到下次保存成功/换文档为止，供状态栏悬浮查看。
+	saveError *ui.Signal[string]
+	// pinErr / pageStateErr 是模态弹窗里的就地错误（P-100 / P-101 / P-200）。
+	pinErr       *ui.Signal[string]
+	pageStateErr *ui.Signal[string]
+
 	// 离线 HTML 导出弹窗（M6.2，回退路径）。
 	htmlExportOpen    *ui.Signal[bool]
 	htmlExportDraft   *ui.Signal[string]
@@ -449,6 +464,8 @@ type BridgeInfo struct {
 	// AgentAt / AgentSummary 是最近一次智能体事务的时间与摘要。
 	AgentAt      time.Time
 	AgentSummary string
+	// Paused 为真表示人类点了"暂停接收智能体改动"（C-207）。
+	Paused bool
 }
 
 // bridgeState 是 Bridge 的真实状态，用互斥锁保护，允许从 HTTP 协程写入。
@@ -501,11 +518,15 @@ func NewApp(file string) (*App, error) {
 func NewAppWithLoad(file string) *App {
 	a := NewAppWithController(NewDefaultController(storage.NewJSONFileStore()))
 	if file == "" {
+		// 无参启动也要查残留草稿：崩溃后的草稿全靠这里被看见（C-200）。
+		a.checkRecoveryHint()
 		return a
 	}
 	if err := a.ctl.Open(file); err != nil {
 		// Open 失败不改动任何状态，所以这里仍然是一份干净的空白文档。
 		a.notifyErr("打开 %s 失败，已从空白文档启动：%s", file, humanError(err))
+		// 打开失败回退到空白文档时同样查一次草稿（C-200）。
+		a.checkRecoveryHint()
 		return a
 	}
 	// 与 NewApp 一致：命令行带路径启动也算"最近打开"。
@@ -520,89 +541,94 @@ func NewAppWithController(c *Controller) *App {
 		c = NewDefaultController(storage.NewJSONFileStore())
 	}
 	a := &App{
-		ctl:               c,
-		snap:              ui.NewSignalFunc[*WorkspaceSnapshot](nil, nil),
-		renaming:          ui.NewSignal(""),
-		renameDraft:       ui.NewSignal(""),
-		nameDraft:         ui.NewSignal(""),
-		propDrafts:        make(map[string]*ui.Signal[string]),
-		propDisabled:      ui.NewSignal(false),
-		propChecked:       ui.NewSignal(false),
-		annotKind:         ui.NewSignal(string(document.AnnotationIntent)),
-		annotBody:         ui.NewSignal(""),
-		pageChoice:        ui.NewSignal(""),
-		pageStateChoice:   ui.NewSignal(""),
-		pageRenaming:      ui.NewSignal(""),
-		pageDraft:         ui.NewSignal(""),
-		pageStateOpen:     ui.NewSignal(false),
-		pageStateName:     ui.NewSignal(""),
-		pageStateText:     ui.NewSignal(""),
-		pageStateVis:      ui.NewSignal(""),
-		kitTab:            ui.NewSignal(kitTabBasic),
-		kitFilter:         ui.NewSignal(kitAllValue),
-		kitQuery:          ui.NewSignal(""),
-		kitVersion:        ui.NewSignal(0),
-		flowMode:          ui.NewSignal(false),
-		recoveryOpen:      ui.NewSignal(false),
-		htmlExportOpen:    ui.NewSignal(false),
-		htmlExportDraft:   ui.NewSignal(""),
-		htmlExportErr:     ui.NewSignal(""),
-		htmlExportConfirm: ui.NewSignal(""),
-		recoveryVersion:   ui.NewSignal(0),
-		recoveryErr:       ui.NewSignal(""),
-		navDepth:          ui.NewSignal(0),
-		kitErr:            ui.NewSignal(""),
-		kitConfirm:        ui.NewSignal(""),
-		kitSaveOpen:       ui.NewSignal(false),
-		kitSaveName:       ui.NewSignal(""),
-		kitSaveKit:        ui.NewSignal(kit.DefaultKitID),
-		kitSaveKitName:    ui.NewSignal(""),
-		kitSaveDesc:       ui.NewSignal(""),
-		kitSaveTags:       ui.NewSignal(""),
-		kitSaveErr:        ui.NewSignal(""),
-		kitPathOpen:       ui.NewSignal(false),
-		kitPathMode:       ui.NewSignal(kitPathModeImport),
-		kitPathDraft:      ui.NewSignal(""),
-		kitPathErr:        ui.NewSignal(""),
-		checkOpen:         ui.NewSignal(false),
-		bridgePaused:      ui.NewSignal(false),
-		discPath:          ui.NewSignal(""),
-		hoverHandle:       ui.NewSignal(0),
-		checkSet:          ui.NewSignalFunc[*document.CheckSet](nil, nil),
-		placementPosition: ui.NewSignal(document.PlacementFlow),
-		placementWMode:    ui.NewSignal(document.SizeFixed),
-		placementHMode:    ui.NewSignal(document.SizeFixed),
-		placementAnchor:   ui.NewSignal(""),
-		placementDrafts:   make(map[string]*ui.Signal[string]),
-		placementOpen:     ui.NewSignal(false),
-		layoutMode:        ui.NewSignal(string(document.LayoutFree)),
-		layoutGap:         ui.NewSignal("0"),
-		layoutPadding:     ui.NewSignal("0"),
-		layoutColumns:     ui.NewSignal("0"),
-		layoutAlign:       ui.NewSignal(document.AlignStart),
-		layoutJustify:     ui.NewSignal(document.JustifyStart),
-		layoutClip:        ui.NewSignal(false),
-		stateName:         ui.NewSignal(""),
-		stateText:         ui.NewSignal(""),
-		stateVisible:      ui.NewSignal(""),
-		msg:               ui.NewSignal(""),
-		msgLevel:          ui.NewSignal(msgInfo),
-		agentOpen:         ui.NewSignal(false),
-		recentOpen:        ui.NewSignal(false),
-		recentsVersion:    ui.NewSignal(0),
-		recentErr:         ui.NewSignal(""),
-		pathOpen:          ui.NewSignal(false),
-		pathMode:          ui.NewSignal(pathModeOpen),
-		pathDraft:         ui.NewSignal(""),
-		overwriteOK:       ui.NewSignal(false),
-		pathErr:           ui.NewSignal(""),
-		confirmOpen:       ui.NewSignal(false),
-		confirmKind:       ui.NewSignal(""),
-		pinOpen:           ui.NewSignal(false),
-		pinTarget:         ui.NewSignal(""),
-		pinKind:           ui.NewSignal(string(document.AnnotationIntent)),
-		pinBody:           ui.NewSignal(""),
-		bridgeInfo:        ui.NewSignal(BridgeInfo{}),
+		ctl:                 c,
+		snap:                ui.NewSignalFunc[*WorkspaceSnapshot](nil, nil),
+		renaming:            ui.NewSignal(""),
+		renameDraft:         ui.NewSignal(""),
+		nameDraft:           ui.NewSignal(""),
+		propDrafts:          make(map[string]*ui.Signal[string]),
+		propDisabled:        ui.NewSignal(false),
+		propChecked:         ui.NewSignal(false),
+		annotKind:           ui.NewSignal(string(document.AnnotationIntent)),
+		annotBody:           ui.NewSignal(""),
+		pageChoice:          ui.NewSignal(""),
+		pageStateChoice:     ui.NewSignal(""),
+		pageRenaming:        ui.NewSignal(""),
+		pageDraft:           ui.NewSignal(""),
+		pageStateOpen:       ui.NewSignal(false),
+		pageStateName:       ui.NewSignal(""),
+		pageStateText:       ui.NewSignal(""),
+		pageStateVis:        ui.NewSignal(""),
+		kitTab:              ui.NewSignal(kitTabBasic),
+		kitFilter:           ui.NewSignal(kitAllValue),
+		kitQuery:            ui.NewSignal(""),
+		kitVersion:          ui.NewSignal(0),
+		flowMode:            ui.NewSignal(false),
+		recoveryOpen:        ui.NewSignal(false),
+		recoveryCount:       ui.NewSignal(0),
+		recoveryConfirmOpen: ui.NewSignal(false),
+		saveError:           ui.NewSignal(""),
+		pinErr:              ui.NewSignal(""),
+		pageStateErr:        ui.NewSignal(""),
+		htmlExportOpen:      ui.NewSignal(false),
+		htmlExportDraft:     ui.NewSignal(""),
+		htmlExportErr:       ui.NewSignal(""),
+		htmlExportConfirm:   ui.NewSignal(""),
+		recoveryVersion:     ui.NewSignal(0),
+		recoveryErr:         ui.NewSignal(""),
+		navDepth:            ui.NewSignal(0),
+		kitErr:              ui.NewSignal(""),
+		kitConfirm:          ui.NewSignal(""),
+		kitSaveOpen:         ui.NewSignal(false),
+		kitSaveName:         ui.NewSignal(""),
+		kitSaveKit:          ui.NewSignal(kit.DefaultKitID),
+		kitSaveKitName:      ui.NewSignal(""),
+		kitSaveDesc:         ui.NewSignal(""),
+		kitSaveTags:         ui.NewSignal(""),
+		kitSaveErr:          ui.NewSignal(""),
+		kitPathOpen:         ui.NewSignal(false),
+		kitPathMode:         ui.NewSignal(kitPathModeImport),
+		kitPathDraft:        ui.NewSignal(""),
+		kitPathErr:          ui.NewSignal(""),
+		checkOpen:           ui.NewSignal(false),
+		bridgePaused:        ui.NewSignal(false),
+		discPath:            ui.NewSignal(""),
+		hoverHandle:         ui.NewSignal(0),
+		checkSet:            ui.NewSignalFunc[*document.CheckSet](nil, nil),
+		placementPosition:   ui.NewSignal(document.PlacementFlow),
+		placementWMode:      ui.NewSignal(document.SizeFixed),
+		placementHMode:      ui.NewSignal(document.SizeFixed),
+		placementAnchor:     ui.NewSignal(""),
+		placementDrafts:     make(map[string]*ui.Signal[string]),
+		placementOpen:       ui.NewSignal(false),
+		layoutMode:          ui.NewSignal(string(document.LayoutFree)),
+		layoutGap:           ui.NewSignal("0"),
+		layoutPadding:       ui.NewSignal("0"),
+		layoutColumns:       ui.NewSignal("0"),
+		layoutAlign:         ui.NewSignal(document.AlignStart),
+		layoutJustify:       ui.NewSignal(document.JustifyStart),
+		layoutClip:          ui.NewSignal(false),
+		stateName:           ui.NewSignal(""),
+		stateText:           ui.NewSignal(""),
+		stateVisible:        ui.NewSignal(""),
+		msg:                 ui.NewSignal(""),
+		msgLevel:            ui.NewSignal(msgInfo),
+		agentOpen:           ui.NewSignal(false),
+		recentOpen:          ui.NewSignal(false),
+		recentsVersion:      ui.NewSignal(0),
+		recentErr:           ui.NewSignal(""),
+		pathOpen:            ui.NewSignal(false),
+		pathMode:            ui.NewSignal(pathModeOpen),
+		pathDraft:           ui.NewSignal(""),
+		overwriteOK:         ui.NewSignal(false),
+		pathErr:             ui.NewSignal(""),
+		confirmOpen:         ui.NewSignal(false),
+		confirmKind:         ui.NewSignal(""),
+		pinOpen:             ui.NewSignal(false),
+		pinTarget:           ui.NewSignal(""),
+		pinKind:             ui.NewSignal(string(document.AnnotationIntent)),
+		pinBody:             ui.NewSignal(""),
+		bridgeInfo:          ui.NewSignal(BridgeInfo{}),
 	}
 	for _, f := range []string{
 		pfWPct, pfHPct, pfWeight, pfXPct, pfYPct,
@@ -702,6 +728,7 @@ func (a *App) publishBridge() {
 		Requests:     requests,
 		AgentAt:      agentAt,
 		AgentSummary: agentSummary,
+		Paused:       a.ctl.AgentPaused(),
 	})
 }
 
@@ -914,7 +941,7 @@ func (a *App) View() {
 			a.outlinePane()
 			ui.Divider()
 			// 画布区在"编辑"与"页面流"之间切换：编辑态是原来的三栏画布，
-			// Flow 态是只读的页面卡片视图（双击卡片回到编辑并选中该页）。
+			// Flow 态是只读的页面卡片视图（单击卡片回到编辑并选中该页）。
 			ui.Column().Style(s.Of(s.Grow(1), s.Height(s.Fill), s.MinWidth(0))).Children(func() {
 				ui.Dynamic(func() {
 					if a.flowMode.Get() {
@@ -973,7 +1000,7 @@ func (a *App) toolbar() {
 				a.iconButton("保存", "保存当前文档 (Ctrl+S)", iconSave, a.save)
 				a.iconButton("另存为…", "另存为新的路径 (Ctrl+Shift+S)", iconSaveAs, a.chooseSaveAs)
 				a.iconButton("最近打开", "最近打开的原型文件", iconRecent, a.showRecents)
-				a.iconButton("恢复", "恢复自动草稿或历史备份（.bak1–.bak3）", iconRecover, a.openRecovery)
+				a.recoveryButton()
 				a.iconButton("导出 HTML", "导出单文件离线 HTML 演示（双击即可点着走）", iconExport, a.exportHTML)
 			})
 
@@ -1063,7 +1090,15 @@ func (a *App) toolbar() {
 			})
 
 			ui.Spacer()
-			a.agentButton()
+			// 智能体胶囊 + 一键暂停/恢复：同一组（一个 Tab 站点），不把暂停
+			// 藏进弹窗里（C-207）。
+			ui.Row().
+				Style(s.Of(s.Direction(s.Horizontal), s.Gap(gapTight), s.Align(s.Center))).
+				FocusGroup(ui.Horizontal).
+				Children(func() {
+					a.agentButton()
+					a.agentPauseButton()
+				})
 		})
 }
 
@@ -1096,8 +1131,14 @@ func (a *App) migrateDiscovery(path string) {
 // agentStatusText 是面板里的第一行：在线地址，或离线原因（C-203）。
 func (a *App) agentStatusText() string {
 	// 读快照信号：面板开着时状态变化也要跟着刷新（mygo vet 也会检查这一点）。
-	if addr := a.bridgeInfo.Get().Addr; addr != "" {
-		return "状态：已连接 127.0.0.1 随机端口 · " + addr
+	if info := a.bridgeInfo.Get(); info.Addr != "" {
+		switch {
+		case info.Paused:
+			return "状态：已暂停接收智能体改动 · " + info.Addr
+		case info.Requests > 0:
+			return fmt.Sprintf("状态：Bridge 活跃（已收到 %d 次请求）· %s", info.Requests, info.Addr)
+		}
+		return "状态：Bridge 待命（尚未收到请求）· " + info.Addr
 	}
 	if a.bridgeFailure != "" {
 		return "状态：未连接 —— " + a.bridgeFailure
@@ -1139,9 +1180,17 @@ func (a *App) agentButton() {
 		// 在线绿点 / 离线灰点，颜色跟状态一起变。
 		ui.Box().
 			Style(s.Of(s.Width(7), s.Height(7), s.Radius(4), s.Dynamic(func() s.Attr {
+				info := a.bridgeInfo.Get()
 				switch {
-				case a.bridgeInfo.Get().Addr != "":
+				case info.Addr != "" && info.Paused:
+					// 暂停接收：中性灰点，不是故障也不是活跃。
+					return s.Background(s.Palette.TextMuted)
+				case info.Addr != "" && info.Requests > 0:
+					// 真的收到过请求：绿点。
 					return s.Background(s.Palette.Success)
+				case info.Addr != "":
+					// 只监听还没人来：琥珀点（待命，不是"已连接"）。
+					return s.Background(s.Palette.Warning)
 				case a.bridgeFailure != "":
 					// 只有真的失败了才亮红点（端口监听失败、启动报错）。
 					return s.Background(s.Palette.Danger)
@@ -1151,6 +1200,43 @@ func (a *App) agentButton() {
 			})))
 		ui.Text(a.headline).Style(s.Of(descHint, s.SingleLine(true)))
 	})
+}
+
+// agentPauseButton 是智能体胶囊旁的一键暂停/恢复（C-207）。
+//
+// 以前暂停开关只在连接弹窗里，得先点开弹窗才找得到；现在状态栏旁边就能切。
+func (a *App) agentPauseButton() {
+	ui.ButtonBase().
+		Label("暂停/恢复智能体写入").
+		Role(ui.RoleToggleButton).
+		Checked(func() bool { return a.bridgePaused.Get() }).
+		Tooltip(func() string {
+			if a.bridgePaused.Get() {
+				return "当前已暂停接收智能体改动；点一下恢复接收"
+			}
+			return "暂停接收智能体改动（读取与保存照常）"
+		}).
+		OnClick(a.toggleAgentPaused).
+		Style(s.Of(
+			s.Padding(gapTight, gapField), s.MinHeight(28), s.Radius(6),
+			s.Background(s.Palette.Surface),
+			s.Hover(s.Background(s.Palette.SurfaceHover)),
+			s.Pressed(s.Background(s.Palette.SurfacePressed)),
+			s.Cursor(s.CursorPointer),
+			s.Dynamic(func() s.Attr {
+				if a.bridgePaused.Get() {
+					return s.Background(s.Palette.Selection)
+				}
+				return s.Background(s.Palette.Surface)
+			}))).
+		Children(func() {
+			ui.Text(func() string {
+				if a.bridgePaused.Get() {
+					return "恢复接收"
+				}
+				return "暂停接收"
+			}).Style(s.Of(s.FontSize(fontCaption), s.TextColor(s.Palette.Text)))
+		})
 }
 
 // bridgeCommand 是"一键复制"给智能体的命令（C-203）。
@@ -1296,6 +1382,8 @@ func (a *App) checkButton() {
 func (a *App) toggleAgentPaused() {
 	next := !a.ctl.AgentPaused()
 	a.ctl.SetAgentPaused(next)
+	// 胶囊的点色与文案跟着变（C-203/C-207）。
+	a.publishBridge()
 	if next {
 		a.notifyOK("已暂停接收智能体改动（读取仍可用）")
 		return
@@ -1383,14 +1471,20 @@ func (a *App) headline() string {
 	return fmt.Sprintf("rev %d%s · %s", snap.Revision, dirty, agentLabel(info, info.LastActivity))
 }
 
-// agentLabel 生成"agent: live · 最近活动 12:34:56 · 18 次调用"这类状态文案。
+// agentLabel 生成状态文案。
+//
+// 三种在线形态要分清（C-203）：只监听还没人连上来是**待命**（standby），
+// 收到过请求才是**活跃**（live）；暂停接收时一律显示 paused。
 // 时间以绝对时刻呈现，避免为了相对时间不断重绘。
 func agentLabel(info BridgeInfo, last time.Time) string {
 	if info.Addr == "" {
 		return "agent: offline"
 	}
-	if last.IsZero() {
-		return "agent: live " + info.Addr
+	if info.Paused {
+		return "agent: paused " + info.Addr
+	}
+	if info.Requests == 0 || last.IsZero() {
+		return "agent: standby " + info.Addr
 	}
 	return fmt.Sprintf("agent: live · 最近活动 %s · %d 次调用",
 		last.Format("15:04:05"), info.Requests)
@@ -1415,13 +1509,23 @@ func (a *App) statusline() {
 			a.navBackButton()
 			ui.Text(a.statusText).Style(s.Of(descHint, s.SingleLine(true)))
 			// C-112：保存状态要**常驻可见**，不能只靠一条会消失的消息。
-			ui.Text(a.savedLabel).Style(s.Of(s.FontSize(fontCaption), s.SingleLine(true),
-				s.Dynamic(func() s.Attr {
-					if a.savedClean() {
-						return s.TextColor(s.Palette.Success)
+			ui.Text(a.savedLabel).
+				Tooltip(func() string {
+					if msg := a.saveError.Get(); msg != "" {
+						return "上次保存失败：" + msg
 					}
-					return s.TextColor(s.Palette.TextMuted)
-				})))
+					return "保存状态（Ctrl+S 保存）"
+				}).
+				Style(s.Of(s.FontSize(fontCaption), s.SingleLine(true),
+					s.Dynamic(func() s.Attr {
+						switch {
+						case a.snap.Get() != nil && a.snap.Get().SaveFailed:
+							return s.TextColor(s.Palette.Danger)
+						case a.savedClean():
+							return s.TextColor(s.Palette.Success)
+						}
+						return s.TextColor(s.Palette.TextMuted)
+					})))
 			// 暂停接收时也要一直看得见（C-204）。
 			ui.Show(func() bool { return a.bridgePaused.Get() }, func() {
 				ui.Text("⏸ 已暂停接收智能体改动").
@@ -1673,15 +1777,23 @@ func (a *App) save() {
 		a.notifyErr("检查器里有未通过校验的输入，已暂不保存")
 		return
 	}
+	// U-102：文档没改、路径也已经有文件时，Ctrl+S 不该白写一遍——那会无谓
+	// 轮转 .bak1/.bak2/.bak3，还会把"最近保存时间"往后推。
+	if !a.ctl.Dirty() && a.ctl.Path() != "" && !a.ctl.SaveFailed() && fileExists(a.ctl.Path()) {
+		a.notify("没有未保存的更改")
+		return
+	}
 	if err := a.ctl.Save(); err != nil {
 		if err == ErrNoPath {
 			// 还没有路径：走系统"另存为"（没注入 picker 时自动回退手动弹窗）。
 			a.chooseSaveAs()
 			return
 		}
-		a.notifyErr("%s", humanSaveError(err))
+		a.noteSaveError(humanSaveError(err))
+		a.notifyErr("%s", a.LastSaveError())
 		return
 	}
+	a.saveError.Set("")
 	if warn := a.ctl.TakeBackupWarning(); warn != "" {
 		a.notify("%s", warn)
 	}
@@ -1689,6 +1801,12 @@ func (a *App) save() {
 	a.discardDraft()
 	a.notifyOK("已保存到 %s", a.ctl.Path())
 }
+
+// noteSaveError 记下保存失败的具体原因（C-202）。
+func (a *App) noteSaveError(msg string) { a.saveError.Set(msg) }
+
+// LastSaveError 返回最近一次保存失败的原因（保存成功或换文档后清空）。
+func (a *App) LastSaveError() string { return a.saveError.Get() }
 
 // flushInspectorDrafts 提交检查器里挂起的编辑草稿。
 //
@@ -1781,6 +1899,10 @@ func (a *App) commitPathDialog() {
 		return
 	}
 	if err := a.ctl.SaveAs(path); err != nil {
+		// 失败：这次"保存并继续"到此为止，挂起动作必须丢掉（P-301），
+		// 否则下一次普通保存成功会替用户关窗/新建。
+		a.pendingAfterSave = nil
+		a.noteSaveError(humanSaveError(err))
 		a.pathErr.Set(humanSaveError(err))
 		return
 	}
@@ -1790,6 +1912,7 @@ func (a *App) commitPathDialog() {
 	a.runPendingAfterSave()
 	a.pathOpen.Set(false)
 	a.overwriteOK.Set(false)
+	a.saveError.Set("")
 	a.rememberRecent(path)
 	a.discardDraft()
 	a.notifyOK("%s %s", savedPrefix, path)
@@ -1976,6 +2099,28 @@ func (a *App) addAnnotationTo(nodeID string, kind, body string) {
 	}
 	a.annotBody.Set("")
 	a.pinBody.Set("")
+	a.notifyOK("已钉入批注")
+}
+
+// commitPin 是弹窗里「钉入批注」的提交：校验失败留在弹窗内报错（P-100）。
+func (a *App) commitPin() {
+	target := a.pinTarget.Peek()
+	if target == "" {
+		a.pinErr.Set("先选中一个部件再钉批注")
+		return
+	}
+	if strings.TrimSpace(a.pinBody.Peek()) == "" {
+		a.pinErr.Set("请填写批注正文")
+		return
+	}
+	if _, err := a.ctl.AddNodeAnnotation(target, document.AnnotationKind(a.pinKind.Peek()), a.pinBody.Peek()); err != nil {
+		a.pinErr.Set(humanError(err))
+		return
+	}
+	a.pinErr.Set("")
+	a.annotBody.Set("")
+	a.pinBody.Set("")
+	a.pinOpen.Set(false)
 	a.notifyOK("已钉入批注")
 }
 
@@ -2181,6 +2326,7 @@ func (a *App) dialogs() {
 	a.kitSaveDialog()
 	a.kitPathDialog()
 	a.recoveryDialog()
+	a.recoveryConfirmDialog()
 	a.htmlExportDialog()
 
 	ui.Dialog(a.pinOpen, func(panel ui.Element) {
@@ -2191,15 +2337,27 @@ func (a *App) dialogs() {
 			ui.Text("类型").Style(descHint)
 			ui.Select(a.pinKind, annotationKindValues()).Label("批注类型")
 		})
-		ui.TextArea(a.pinBody).
+		bodyInput := ui.TextArea(a.pinBody).
 			Placeholder("这条部件要表达什么意图、约束或疑问？").
 			Label("批注正文").
 			Style(s.Of(s.Height(96), s.LineHeight(1.5)))
-		ui.Row().Style(rowSty).Children(func() {
-			ui.PrimaryButton("钉入批注").OnClick(func() {
-				a.addAnnotationTo(a.pinTarget.Peek(), a.pinKind.Peek(), a.pinBody.Peek())
-				a.pinOpen.Set(false)
+		bodyInput.OnChange(func() {
+			if a.pinErr.Peek() != "" {
+				a.pinErr.Set("")
+			}
+		})
+		var pinErrText ui.Element
+		ui.Row().
+			Style(s.Of(rowSty, s.Align(s.Start), s.Width(s.Fill))).
+			Hidden(func() bool { return a.pinErr.Get() == "" }).
+			Children(func() {
+				ui.Icon(iconError).Style(inlineIconStyle)
+				pinErrText = ui.Text(func() string { return a.pinErr.Get() }).
+					Style(s.Of(inlineErrorStyle, s.MaxLines(2)))
 			})
+		bodyInput.Invalid(func() bool { return a.pinErr.Get() != "" }).ErrorMessage(pinErrText)
+		ui.Row().Style(rowSty).Children(func() {
+			ui.PrimaryButton("钉入批注").OnClick(a.commitPin)
 			ui.Button("取消").OnClick(func() { a.pinOpen.Set(false) })
 		})
 	})
@@ -2234,6 +2392,7 @@ func (a *App) openPinDialog(nodeID string) {
 	a.ctl.Select(nodeID)
 	a.pinTarget.Set(nodeID)
 	a.pinBody.Set("")
+	a.pinErr.Set("")
 	a.pinOpen.Set(true)
 }
 
@@ -2731,13 +2890,22 @@ func (a *App) saveAsDialog() {
 // 系统对话框自己会问"是否覆盖"，所以这里不再二次确认（手动路径弹窗仍有 U-201 的确认）。
 func (a *App) saveAsPicked(path string) {
 	path = normalizeDocPath(path)
+	// P-300：原生另存为同样要先提交检查器草稿——不然属性栏里刚敲的字
+	// 会被"已保存"顺手丢掉（Dirty 还被清成 false）。
+	if !a.flushInspectorDrafts() {
+		a.pendingAfterSave = nil
+		a.notifyErr("检查器里有未通过校验的输入，已暂不保存")
+		return
+	}
 	if err := a.ctl.SaveAs(path); err != nil {
 		// 写盘失败：这次"保存并继续"到此为止，挂起动作必须丢掉，
 		// 否则下一次正常保存会替用户关窗/新建（U-102 / U-205）。
 		a.pendingAfterSave = nil
-		a.notifyErr("%s", humanSaveError(err))
+		a.noteSaveError(humanSaveError(err))
+		a.notifyErr("%s", a.LastSaveError())
 		return
 	}
+	a.saveError.Set("")
 	a.rememberRecent(path)
 	a.discardDraft()
 	a.notifyOK("%s %s", savedPrefix, path)

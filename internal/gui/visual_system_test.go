@@ -200,6 +200,7 @@ func TestGuardDialogsAreNamed(t *testing.T) {
 		{"kit-save", func() { a.openKitSave() }, "存为自定义控件"},
 		{"kit-path", func() { a.openKitPathDialog(kitPathModeImport) }, "导入控件集"},
 		{"recovery", func() { a.openRecovery() }, "恢复备份与草稿"},
+		{"recovery-confirm", func() { a.recoveryConfirmOpen.Set(true) }, "确认恢复草稿"},
 		{"html-export", func() { a.exportHTML() }, "导出离线 HTML 演示"},
 	}
 	for _, d := range open {
@@ -229,6 +230,7 @@ func TestGuardDialogsAreNamed(t *testing.T) {
 		a.kitSaveOpen.Set(false)
 		a.kitPathOpen.Set(false)
 		a.recoveryOpen.Set(false)
+		a.recoveryConfirmOpen.Set(false)
 		a.htmlExportOpen.Set(false)
 		tt.Frame()
 	}
