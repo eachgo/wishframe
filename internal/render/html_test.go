@@ -68,7 +68,7 @@ func TestDocumentHTMLStructure(t *testing.T) {
 	if strings.Count(out, `class="wf-page"`) != 2 {
 		t.Fatalf("sections = %d", strings.Count(out, `class="wf-page"`))
 	}
-	if !strings.Contains(out, `id="page-p_b" data-page="p_b" data-name="详情页" data-w="320" data-h="200" hidden`) {
+	if !strings.Contains(out, `id="page-p_b" data-page="p_b" data-name="详情页" data-w="320" data-h="200" tabindex="-1" hidden`) {
 		t.Fatal("the second page is not hidden initially")
 	}
 }
@@ -243,4 +243,23 @@ func snippetAt(s string, i int) string {
 		hi = len(s)
 	}
 	return s[lo:hi]
+}
+
+// TestDocumentHTMLAccessibility A11y 细节（N-302）：切页后能移焦、提示可被读屏播报。
+func TestDocumentHTMLAccessibility(t *testing.T) {
+	out := DocumentHTML(htmlDoc(), HTMLOptions{IncludeAnnotations: true}).HTML
+	for _, want := range []string{
+		`tabindex="-1"`,
+		"focus(",
+		`role="status"`,
+		`aria-live="polite"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("exported HTML lacks %q", want)
+		}
+	}
+	// tabindex 必须落在每页的 section 上（不只是某个随机元素）。
+	if strings.Count(out, `tabindex="-1"`) < 2 {
+		t.Fatalf("not every page section is focusable: %s", out)
+	}
 }

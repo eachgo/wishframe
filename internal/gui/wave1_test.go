@@ -292,7 +292,31 @@ func BenchmarkBuildSnapshot(b *testing.B) {
 	}
 }
 
-// BenchmarkFrameAfterSelect 是常驻基准：选中一个部件后重绘一帧的成本。
+// BenchmarkFrameRenderAfterSelect 是"真实整帧"基准（C-301）：选中一个部件后
+// 连 **Image() 光栅化** 一起算，才能捕捉绘制回归（布局基准只看几何）。
+func BenchmarkFrameRenderAfterSelect(b *testing.B) {
+	c := NewDefaultController(storage.NewJSONFileStore())
+	a := NewAppWithController(c)
+	a.needFit = false
+	c.SetViewport(IdentityTransform())
+	for i := 0; i < 20; i++ {
+		if _, err := c.AddWidget(document.KindButton); err != nil {
+			b.Fatal(err)
+		}
+	}
+	id := c.SelectedNodeID()
+	tt := ui.NewTester(a.View, AppWindowWidth, AppWindowHeight)
+	tt.Frame()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		c.Select(id)
+		tt.Frame()
+		_ = tt.Image() // 真正的光栅化：把绘制成本算进来
+	}
+}
+
+// BenchmarkFrameAfterSelect 是常驻基准：选中一个部件后重绘一帧的成本
+// （只含布局与场景重建，不含 Image() 光栅化，便于与整帧基准对比）。
 func BenchmarkFrameAfterSelect(b *testing.B) {
 	c := NewDefaultController(storage.NewJSONFileStore())
 	a := NewAppWithController(c)

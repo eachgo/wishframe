@@ -1,6 +1,8 @@
 package gui
 
 import (
+	"math"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -111,6 +113,31 @@ func DarkTheme() *ui.Theme {
 	// 焦点环同样换成不透明色：合成后的浅蓝在深底上只剩 3.0 上下。
 	t.Focus = s.RGB(0x60, 0xa5, 0xfa)
 	return t
+}
+
+// AccentInk 是"用强调色当**文字**"时的颜色（N-301）。
+//
+// 强调色本身要同时当按钮底色用：白字压在上面需要它够深，而深色主题的深蓝
+// 拿来当文字压在深底上只有 2.88:1。一个颜色满足不了两件事，所以文字用单独
+// 的一档：深色主题用亮蓝 #60A5FA（对深底 ≥ 4.5:1），浅色主题用深蓝 #1D4ED8。
+func AccentInk(background s.Color) s.Color {
+	// 相对亮度判断深浅：0.5 是黑白的中点附近，足够区分两套主题。
+	if luminance(background) < 0.5 {
+		return s.RGB(0x60, 0xa5, 0xfa)
+	}
+	return s.RGB(0x1d, 0x4e, 0xd8)
+}
+
+// luminance 是 sRGB 的相对亮度（WCAG 的 0.2126/0.7152/0.0722 加权）。
+func luminance(c s.Color) float64 {
+	ch := func(v uint8) float64 {
+		f := float64(v) / 255
+		if f <= 0.03928 {
+			return f / 12.92
+		}
+		return math.Pow((f+0.055)/1.055, 2.4)
+	}
+	return 0.2126*ch(c.R) + 0.7152*ch(c.G) + 0.0722*ch(c.B)
 }
 
 // tuneFocusRing 统一焦点环的粗与偏移：键盘用户在任何可聚焦控件上都能看清。

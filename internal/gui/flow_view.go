@@ -212,18 +212,28 @@ func (a *App) flowView() {
 			})
 			ui.ScrollView().Style(s.Of(s.Width(s.Fill), s.Grow(1))).Children(func() {
 				cols := flowColumns(graph)
-				ui.Row().
-					Style(s.Of(s.Direction(s.Horizontal), s.Gap(gapSection*2), s.Align(s.Start))).
+				// N-300：所有卡片是**一个** Tab 站点——Tab 进流程画布只占 1 站，
+				// 组内用方向键在卡片间移动、Enter/Space 打开。早先 70 多张卡片
+				// 各占一站，键盘用户要按七十多次才能离开这块。
+				ui.Column().
+					Style(s.Of(s.Direction(s.Vertical), s.Padding(gapTight))).
+					Role(ui.RoleGroup).
+					Label("页面流卡片").
+					FocusGroup(ui.Horizontal | ui.Vertical).
 					Children(func() {
-						for _, col := range cols {
-							ui.Column().
-								Style(s.Of(s.Direction(s.Vertical), s.Gap(gapField), s.Width(216))).
-								Children(func() {
-									for _, id := range col {
-										a.flowCard(graph, id)
-									}
-								})
-						}
+						ui.Row().
+							Style(s.Of(s.Direction(s.Horizontal), s.Gap(gapSection*2), s.Align(s.Start))).
+							Children(func() {
+								for _, col := range cols {
+									ui.Column().
+										Style(s.Of(s.Direction(s.Vertical), s.Gap(gapField), s.Width(216))).
+										Children(func() {
+											for _, id := range col {
+												a.flowCard(graph, id)
+											}
+										})
+								}
+							})
 					})
 			})
 		})
@@ -261,7 +271,7 @@ func (a *App) flowCard(graph document.FlowGraph, pageID string) {
 			ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(gapTight))).Children(func() {
 				ui.Text(page.Name).Style(s.Of(descBody, s.SingleLine(true)))
 				if page.IsFirst {
-					ui.Text("首屏").Style(s.Of(s.FontSize(fontMicro), s.TextColor(s.Palette.Accent)))
+					ui.Text("首屏").Style(s.Of(s.FontSize(fontMicro), s.TextColor(AccentInk(s.Palette.Background))))
 				}
 			})
 			meta := fmt.Sprintf("%d 个部件 · 入 %d / 出 %d", page.WidgetCount, page.InDegree, page.OutDegree)
@@ -280,7 +290,7 @@ func (a *App) flowCard(graph document.FlowGraph, pageID string) {
 					OnClick(func() { a.flowOpenPage(target) })
 				row.Children(func() {
 					ui.Text(fmt.Sprintf("→ %s（%s）", edge.ToPageName, edge.Trigger)).
-						Style(s.Of(s.FontSize(fontMicro), s.TextColor(s.Palette.Accent), s.SingleLine(true)))
+						Style(s.Of(s.FontSize(fontMicro), s.TextColor(AccentInk(s.Palette.Background)), s.SingleLine(true)))
 				})
 			}
 			if more := len(distinctEdges(graph, page.ID)) - 4; more > 0 {

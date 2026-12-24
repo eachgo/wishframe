@@ -9,6 +9,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/eachgo/wishframe/internal/document"
 	"github.com/eachgo/wishframe/internal/kit"
 )
 
@@ -32,6 +33,8 @@ const (
 func (a *App) widgetPicker() {
 	ui.Column().
 		Style(s.Of(s.Direction(s.Vertical), s.Gap(sectionGap()), s.Width(s.Fill), s.Grow(2), s.MinHeight(120))).
+		Role(ui.RoleToolbar).
+		Label("控件托盘").
 		FocusGroup(ui.Horizontal | ui.Vertical).
 		Children(func() {
 			ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(gapTight), s.Width(s.Fill))).Children(func() {
@@ -60,10 +63,22 @@ func (a *App) widgetPicker() {
 					a.kitPanel()
 					return
 				}
-				ui.Text("点击插入到选中容器（或页面根）").Style(paneMutedSty)
-				ui.ScrollView().Style(s.Of(s.Width(s.Fill), s.Grow(1), s.MinHeight(96))).Children(func() {
-					a.widgetTray()
+				// V-208：计数提示放在滚动容器**上面**——放在下面时，窗口一矮
+				// 它自己就被裁掉了。托盘用有名字的滚动容器，滚轮与方向键都能滚。
+				ui.Row().
+					Style(s.Of(s.Direction(s.Horizontal), s.Width(s.Fill))).Children(func() {
+					ui.Text(fmt.Sprintf("共 %d 种控件", len(document.AllNodeKinds))).
+						Style(s.Of(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted)))
+					ui.Spacer()
+					ui.Text("⇅ 滚动查看全部").
+						Style(s.Of(s.FontSize(fontMicro), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)))
 				})
+				ui.ScrollView().
+					Style(s.Of(s.Width(s.Fill), s.Grow(1), s.MinHeight(96))).
+					Label("控件托盘滚动区").
+					Children(func() {
+						a.widgetTray()
+					})
 			})
 		})
 }
@@ -144,7 +159,7 @@ func (a *App) kitPanel() {
 				return
 			}
 			ui.Column().
-				Style(s.Of(s.Direction(s.Vertical), s.Gap(gapTight), s.Width(s.Fill))).
+				Style(s.Of(s.Direction(s.Vertical), s.Gap(gapTight), s.Width(s.Fill), s.Padding(gapTight))).
 				Role(ui.RoleListBox).
 				Label("自定义控件列表").
 				Children(func() {

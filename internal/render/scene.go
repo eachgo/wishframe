@@ -299,16 +299,23 @@ func drawKindOps(sb *sceneBuilder, n *document.Node, r document.Rect) {
 		sb.rect(r, ColorFillSoft, ColorInk, 1, 0, false)
 		// 有子节点的纯布局容器不画内部名字（那 9px 小字会和内容抢空间）；
 		// 空容器留一个淡灰占位名，方便在画布上认出它。
-		if len(document.VisibleChildren(n)) == 0 {
+		// 状态覆盖文案优先：它说的就是"这个容器此刻该显示什么"。
+		if override != "" {
+			nameTag(sb, override, r)
+		} else if len(document.VisibleChildren(n)) == 0 {
 			nameTag(sb, name, r)
 		}
 
 	case document.KindSplitPane:
 		sb.rect(r, ColorFillSoft, ColorInk, 1, 0, false)
 		splitPaneOps(sb, props, r)
+		// 分栏本身没有文字：状态覆盖文案落在左上角的分栏标签上。
+		if override != "" {
+			nameTag(sb, override, r)
+		}
 
 	case document.KindTabs:
-		tabsOps(sb, props, name, r)
+		tabsOps(sb, props, name, r, override)
 
 	case document.KindModal:
 		sb.rect(r, ColorPaper, ColorInkStrong, 2, 0, false)
@@ -385,26 +392,26 @@ func drawKindOps(sb *sceneBuilder, n *document.Node, r document.Rect) {
 
 	case document.KindToolbar:
 		sb.rect(r, ColorFill, ColorInk, 1, 0, false)
-		toolbarOps(sb, props, r)
+		toolbarOps(sb, props, r, override)
 
 	case document.KindStatusbar:
 		sb.rect(r, ColorFill, ColorInk, 1, 0, false)
-		statusbarOps(sb, props, r)
+		statusbarOps(sb, props, r, override)
 
 	case document.KindBreadcrumb:
-		breadcrumbOps(sb, props, r)
+		breadcrumbOps(sb, props, r, override)
 
 	case document.KindList:
 		sb.rect(r, ColorPaper, ColorInk, 1, 0, false)
-		listOps(sb, props, r)
+		listOps(sb, props, r, override)
 
 	case document.KindTable:
 		sb.rect(r, ColorPaper, ColorInk, 1, 0, false)
-		tableOps(sb, props, r)
+		tableOps(sb, props, r, override)
 
 	case document.KindTree:
 		sb.rect(r, ColorPaper, ColorInk, 1, 0, false)
-		treeOps(sb, props, r)
+		treeOps(sb, props, r, override)
 
 	case document.KindSegmented:
 		segmentedOps(sb, props, r, override)
@@ -424,6 +431,16 @@ func drawKindOps(sb *sceneBuilder, n *document.Node, r document.Rect) {
 		sb.text(firstNonEmpty(override, props.Label, name),
 			document.Rect{X: r.X + 6, Y: r.Y, W: r.W - 12, H: r.H}, 11, 400, ColorMuted, AlignLeft)
 	}
+}
+
+// withFirstOverride 把覆盖文案换进列表的第一项（不修改调用方切片）。
+func withFirstOverride(items []string, override string) []string {
+	if override == "" || len(items) == 0 {
+		return items
+	}
+	out := append([]string(nil), items...)
+	out[0] = override
+	return out
 }
 
 // ── 各控件的细节 ────────────────────────────────────────────────────────────
@@ -462,7 +479,7 @@ func splitPaneOps(sb *sceneBuilder, props *document.NodeProps, r document.Rect) 
 	}
 }
 
-func tabsOps(sb *sceneBuilder, props *document.NodeProps, name string, r document.Rect) {
+func tabsOps(sb *sceneBuilder, props *document.NodeProps, name string, r document.Rect, override string) {
 	tabs := props.Items
 	if len(tabs) == 0 {
 		tabs = []string{firstNonEmpty(props.ActiveTab, "Tab 1"), "Tab 2"}
@@ -476,12 +493,16 @@ func tabsOps(sb *sceneBuilder, props *document.NodeProps, name string, r documen
 	x := r.X + 1
 	drew := false
 	for _, label := range tabs {
+		on := label == active
+		// 覆盖文案落在**激活**的那个标签上（状态切换时人看到的是当前页签）。
+		if on && override != "" {
+			label = override
+		}
 		w := document.TextWidthPx(label, 11) + 20
 		if x+w > r.X+r.W-1 {
 			break
 		}
 		tabRect := document.Rect{X: x, Y: r.Y + 1, W: w, H: barH - 1}
-		on := label == active
 		if on {
 			sb.rect(tabRect, ColorPaper, ColorInk, 1, 0, false)
 			// 抹掉激活标签的下边框，让它与内容区连通。
@@ -566,11 +587,13 @@ func buttonWeight(props *document.NodeProps) int {
 	return 500
 }
 
-func toolbarOps(sb *sceneBuilder, props *document.NodeProps, r document.Rect) {
+func toolbarOps(sb *sceneBuilder, props *document.NodeProps, r document.Rect, override string) {
 	items := props.Items
 	if len(items) == 0 {
 		items = []string{"Action"}
 	}
+	// 覆盖文案落在第一个按钮上（工具栏的"第一个动作"是它的语义主位）。
+	items = withFirstOverride(items, override)
 	x := r.X + 6
 	h := math.Max(10, r.H-10)
 	y := r.Y + (r.H-h)/2
@@ -586,11 +609,13 @@ func toolbarOps(sb *sceneBuilder, props *document.NodeProps, r document.Rect) {
 	}
 }
 
-func statusbarOps(sb *sceneBuilder, props *document.NodeProps, r document.Rect) {
+func statusbarOps(sb *sceneBuilder, props *document.NodeProps, r document.Rect, override string) {
 	items := props.Items
 	if len(items) == 0 {
 		items = []string{"Ready"}
 	}
+	// 覆盖文案替换左侧的主状态文本（右侧是计数等次要信息）。
+	items = withFirstOverride(items, override)
 	right := r.X + r.W - 8
 	for i := len(items) - 1; i >= 1; i-- {
 		w := document.TextWidthPx(items[i], 10)
@@ -603,10 +628,15 @@ func statusbarOps(sb *sceneBuilder, props *document.NodeProps, r document.Rect) 
 	sb.text(items[0], document.Rect{X: r.X + 8, Y: r.Y, W: right - r.X - 8, H: r.H}, 10, 400, ColorText, AlignLeft)
 }
 
-func breadcrumbOps(sb *sceneBuilder, props *document.NodeProps, r document.Rect) {
+func breadcrumbOps(sb *sceneBuilder, props *document.NodeProps, r document.Rect, override string) {
 	items := props.Items
 	if len(items) == 0 {
 		items = []string{"Home", "Section"}
+	}
+	// 覆盖文案替换最后一节（当前位置）——它的语义主位就是"当前页"。
+	if override != "" && len(items) > 0 {
+		items = append([]string(nil), items...)
+		items[len(items)-1] = override
 	}
 	x := r.X
 	for i, item := range items {
@@ -631,11 +661,13 @@ func breadcrumbOps(sb *sceneBuilder, props *document.NodeProps, r document.Rect)
 	}
 }
 
-func listOps(sb *sceneBuilder, props *document.NodeProps, r document.Rect) {
+func listOps(sb *sceneBuilder, props *document.NodeProps, r document.Rect, override string) {
 	items := props.Items
 	if len(items) == 0 {
 		items = []string{"Item 1", "Item 2", "Item 3"}
 	}
+	// 覆盖文案替换第一行。
+	items = withFirstOverride(items, override)
 	y := r.Y
 	for i, item := range items {
 		if y+rowH > r.Y+r.H {
@@ -652,10 +684,17 @@ func listOps(sb *sceneBuilder, props *document.NodeProps, r document.Rect) {
 	}
 }
 
-func tableOps(sb *sceneBuilder, props *document.NodeProps, r document.Rect) {
+func tableOps(sb *sceneBuilder, props *document.NodeProps, r document.Rect, override string) {
 	cols := props.Columns
 	if len(cols) == 0 {
 		cols = []string{"Column A", "Column B", "Column C"}
+	}
+	// 覆盖文案落在第一行第一格；没有数据行时落到第一列表头。
+	rowOverride := override
+	if override != "" && len(props.Items) == 0 {
+		cols = append([]string(nil), cols...)
+		cols[0] = override
+		rowOverride = ""
 	}
 	widths := document.TableColumnWidths(r.W, len(cols), props.ColumnWidths)
 	headH := math.Min(tableHeadH, r.H)
@@ -698,6 +737,9 @@ func tableOps(sb *sceneBuilder, props *document.NodeProps, r document.Rect) {
 		}
 		// "|" 分隔单元格；没有分隔符时整行只画在第一列（旧写法兼容）。
 		for i, text := range document.TableRowCells(item, len(cols)) {
+			if row == 0 && i == 0 && rowOverride != "" {
+				text = rowOverride
+			}
 			sb.text(text, document.Rect{X: colX(i) + 6, Y: y, W: widths[i] - 12, H: rowH},
 				11, weight, ColorText, aligns[i])
 		}
@@ -709,11 +751,13 @@ func tableOps(sb *sceneBuilder, props *document.NodeProps, r document.Rect) {
 	}
 }
 
-func treeOps(sb *sceneBuilder, props *document.NodeProps, r document.Rect) {
+func treeOps(sb *sceneBuilder, props *document.NodeProps, r document.Rect, override string) {
 	items := props.Items
 	if len(items) == 0 {
 		items = []string{"Root", "Child", "Leaf"}
 	}
+	// 覆盖文案替换树根那一行。
+	items = withFirstOverride(items, override)
 	y := r.Y + 2
 	for i, item := range items {
 		if y+rowH > r.Y+r.H {

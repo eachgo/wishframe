@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -234,6 +235,15 @@ type App struct {
 	pendingRestoreKeepPath string
 	pendingRestoreCommit   func()
 
+	// refreshCalls 记录完整 refresh() 的次数（V-305 的性能护栏用它断言
+	// "鼠标悬停不得触发整树刷新"）。只在主线程读写。
+	refreshCalls int
+	// pageScrollY 是页面列表的滚动偏移（N-101），供测试与调试查看。
+	pageScrollY float64
+	// lastScrolledPage 记住"上次为哪一页调整过滚动"，避免每次 refresh 都把
+	// 用户手动滚动的位置拽回去。
+	lastScrolledPage string
+
 	// saveError 保存最近一次保存失败的具体原因（C-202）：普通 notify 会被
 	// 下一次操作冲掉，这个留到下次保存成功/换文档为止，供状态栏悬浮查看。
 	saveError *ui.Signal[string]
@@ -324,9 +334,9 @@ type App struct {
 	annotBody *ui.Signal[string]
 
 	// 顶部与底部状态
-	// msgEl 是状态栏那条实时区域（U-302）：角色随级别在 refresh() 里改写，
-	// 节点本身不重建，读屏因此把"报错 → 成功"当成同一条区域的内容变化。
-	msgEl           ui.Element
+	// 状态栏的两条常驻实时区域（U-301）：一条固定 RoleStatus、一条固定
+	// RoleAlert，运行时只改文本、永不改 Role——动态换 Role 会让读屏把
+	// "报错之后的下一条成功"当成陌生区域而漏读。
 	pageChoice      *ui.Signal[string]
 	pageStateChoice *ui.Signal[string]
 	msg             *ui.Signal[string]
@@ -675,6 +685,12 @@ func (a *App) Controller() *Controller { return a.ctl }
 // mygo 的信号不是协程安全的，只有主线程才能写。
 func (a *App) requestRefresh() { a.post(a.refresh) }
 
+// RefreshCount 返回本次会话调用完整 refresh() 的次数（V-305 护栏用）。
+func (a *App) RefreshCount() int { return a.refreshCalls }
+
+// PageScrollOffset 返回页面列表当前的滚动偏移（N-101 护栏用）。
+func (a *App) PageScrollOffset() float64 { return a.pageScrollY }
+
 // post 把 fn 排到主线程执行；视图还没建好（启动阶段、纯逻辑测试）时直接执行。
 func (a *App) post(fn func()) {
 	if ctx := a.viewCtx.Load(); ctx != nil {
@@ -758,14 +774,13 @@ func (a *App) Title() string {
 // refresh 重建快照并同步检查器草稿。它在状态机通知时运行（不在响应式作用域内），
 // 因此可以安全地写信号。
 func (a *App) refresh() {
+	a.refreshCalls++
 	snap := buildSnapshot(a.ctl)
 	// 标尺的指针指示线读的是快照里的这三个字段（V-301）：它们属于视图状态，
 	// 由 App 维护，必须在发布快照之前填好，否则指示线在真实 app 里永不出现。
 	snap.PointerCanvasX, snap.PointerCanvasY = a.pointerX, a.pointerY
 	snap.PointerInCanvas = a.pointerIn
 	a.snap.Set(snap)
-	// 状态栏实时区域的角色跟着级别走（U-302）：同一条 Text，不重建节点。
-	a.applyMsgRole()
 	// 文档脏了就（重新）启动自动草稿的防抖计时器（M6.1）。
 	a.scheduleDraft()
 
@@ -800,7 +815,11 @@ func (a *App) refresh() {
 	a.discPath.Set(a.bridgeDiscAt)
 	a.publishBridge()
 	if snap.Selected != a.lastChosen {
-		// 换选中部件时不该继续显示上一个部件的报错。
+		// U-101：换选中部件时不该继续显示上一个部件的报错，但也不能静默
+		// 丢掉"刚刚那条非法输入"——先说一句它被放弃了。
+		if msg := a.droppedDraftWarning(); msg != "" {
+			a.notify("%s", msg)
+		}
 		a.clearFieldErrors()
 		a.lastChosen = snap.Selected
 		// N-101：画布上选中一个部件时，大纲跟着滚到它那一行（展开由
@@ -907,23 +926,26 @@ func (a *App) notifyErr(format string, args ...any) { a.say(msgError, format, ar
 func (a *App) say(level, format string, args ...any) {
 	a.msgLevel.Set(level)
 	a.msg.Set(fmt.Sprintf(format, args...))
-	// 角色跟着级别改写（U-302）：同一条实时区域，不重建节点。
-	a.post(a.applyMsgRole)
 }
 
-// applyMsgRole 把状态栏实时区域的角色对齐到当前级别。
+// statusLiveText 是 RoleStatus 那条区域当前该念的内容（错误时为空）。
 //
-// 它只改角色、不动文本：读屏于是把"报错 → 下一条成功"当成同一条区域的
-// 内容变化（RoleAlert 打断、RoleStatus 排队），而不是一个陌生区域的出现。
-func (a *App) applyMsgRole() {
-	if a.msgEl == (ui.Element{}) {
-		return
+// 两条常驻节点各念一半（U-301）：普通/成功走 polite 的 status，错误走
+// assertive 的 alert。两者都不重建、不改 Role，所以"报错 → 成功"是两次
+// 内容变化，读屏不会漏掉后一条。
+func (a *App) statusLiveText() string {
+	if a.msgLevel.Get() == msgError {
+		return ""
 	}
-	if a.msgLevel.Peek() == msgError {
-		a.msgEl.Role(ui.RoleAlert)
-		return
+	return a.message()
+}
+
+// alertLiveText 是 RoleAlert 那条区域当前该念的内容（非错误时为空）。
+func (a *App) alertLiveText() string {
+	if a.msgLevel.Get() != msgError {
+		return ""
 	}
-	a.msgEl.Role(ui.RoleStatus)
+	return a.message()
 }
 
 // ── 视图 ────────────────────────────────────────────────────────────────────
@@ -1503,6 +1525,7 @@ func (a *App) statusline() {
 	// 会让读屏软件在每次缩放时都念一遍路径。
 	ui.Row().
 		Style(s.Of(s.Width(s.Fill), s.Padding(gapField, gapTight), s.Gap(gapSection), s.Background(s.Palette.Surface))).
+		Role(ui.RoleRegion).
 		Label(a11yStatus).
 		Children(func() {
 			// 返回上一页（Alt+← 的鼠标对应物）：只在栈非空时可用。
@@ -1534,17 +1557,17 @@ func (a *App) statusline() {
 			ui.Spacer()
 			ui.Text(a.agentSummary).Style(s.Of(descHint, s.SingleLine(true)))
 
-			// 只有反馈消息本身是实时区域：普通/成功走 RoleStatus（aria-live
-			// polite），失败走 RoleAlert（assertive，读屏会打断当前朗读）。
-			//
-			// **一个** Text 节点承担两种级别（U-302）：早先用两条 ui.Show 分支
-			// 互斥显示，切级别时节点被拆掉重建，读屏软件把新节点当作"新出现的
-			// 区域"，于是报错之后的下一条成功消息不会被念出来——它在那个位置
-			// 上是"已经存在、只是内容变了"。角色在 refresh() 里按级别改写，
-			// 不重建节点。
-			a.msgEl = ui.Text(a.message).
-				Label(a.message).
+			// 两条**常驻**的独立实时区域（U-301）：一个固定 RoleStatus（普通/
+			// 成功，polite），一个固定 RoleAlert（错误，assertive）。运行时只
+			// 更新文本、另一条置空，永不改 Role、也不重建节点——这样"报错之后
+			// 的下一条成功"是两条不同区域各自的内容变化，读屏不会漏读。
+			ui.Text(a.statusLiveText).
+				Label(a.statusLiveText).
 				Role(ui.RoleStatus).
+				Style(a.statusMessageStyle())
+			ui.Text(a.alertLiveText).
+				Label(a.alertLiveText).
+				Role(ui.RoleAlert).
 				Style(a.statusMessageStyle())
 		})
 }
@@ -1807,6 +1830,55 @@ func (a *App) noteSaveError(msg string) { a.saveError.Set(msg) }
 
 // LastSaveError 返回最近一次保存失败的原因（保存成功或换文档后清空）。
 func (a *App) LastSaveError() string { return a.saveError.Get() }
+
+// droppedDraftWarning 汇总"切走时会被放弃的未通过校验的修改"（U-101）。
+func (a *App) droppedDraftWarning() string {
+	var bad []string
+	for key, sig := range a.fieldErrs {
+		if sig.Peek() != "" {
+			bad = append(bad, fieldLabelForErrorKey(key))
+		}
+	}
+	if len(bad) == 0 {
+		return ""
+	}
+	sort.Strings(bad)
+	return "已放弃未通过校验的属性修改：" + strings.Join(bad, "、")
+}
+
+// fieldLabelForErrorKey 把内部错误键翻成给人看的字段名。
+func fieldLabelForErrorKey(key string) string {
+	if strings.HasPrefix(key, "prop:") {
+		return fieldLabel(strings.TrimPrefix(key, "prop:"))
+	}
+	switch key {
+	case errName, errRename:
+		return "图层名"
+	case errX:
+		return "x"
+	case errY:
+		return "y"
+	case errW:
+		return "宽"
+	case errH:
+		return "高"
+	case errGap:
+		return "间距"
+	case errPadding:
+		return "内边距"
+	case errLayout:
+		return "布局"
+	case errState:
+		return "状态名"
+	case kitErrName:
+		return "控件名称"
+	case kitErrKit:
+		return "控件集名称"
+	case errPage:
+		return "页面"
+	}
+	return key
+}
 
 // flushInspectorDrafts 提交检查器里挂起的编辑草稿。
 //

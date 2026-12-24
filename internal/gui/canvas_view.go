@@ -65,7 +65,13 @@ func (a *App) canvasPane() {
 		if !in {
 			a.pointerIn = false
 			a.setHoverHandle(HandleNone)
-			a.requestRefresh()
+			// 指针离开画布同样只做轻量更新：清掉标尺指示线并重绘。
+			if snap := a.snap.Peek(); snap != nil {
+				snap.PointerInCanvas = false
+			}
+			if a.canvas.Valid() {
+				a.canvas.Repaint()
+			}
 		}
 	})
 	box.OnScroll(a.onCanvasScroll)
@@ -317,8 +323,17 @@ func (a *App) trackPointer(sx, sy float32, cx, cy, zoom float64) {
 	changed := !a.pointerIn ||
 		math.Abs(a.pointerX-cx) >= 0.5 || math.Abs(a.pointerY-cy) >= 0.5
 	a.pointerX, a.pointerY, a.pointerIn = cx, cy, true
-	if changed && a.ctl.RulersEnabled() {
-		a.requestRefresh()
+	if changed {
+		// V-305：悬停只更新快照里的指针字段并重绘画布，**不跑完整 refresh()**。
+		// 完整刷新会 clone 文档、重算整页布局（1601 个节点约 10ms），鼠标每
+		// 动一格都付这个代价就卡了。标尺指示线只读这三个字段，重绘足够。
+		if snap := a.snap.Peek(); snap != nil {
+			snap.PointerCanvasX, snap.PointerCanvasY = cx, cy
+			snap.PointerInCanvas = true
+		}
+		if a.ctl.RulersEnabled() && a.canvas.Valid() {
+			a.canvas.Repaint()
+		}
 	}
 	snap := a.snap.Peek()
 	if snap == nil || snap.SelectedNode == nil {

@@ -36,13 +36,22 @@ func (a *App) pageBar(snap *WorkspaceSnapshot, renaming string) {
 				}
 				// 页面行组成一个 Tab 站点，组内上下键漫游。
 				ui.Column().
-					Style(s.Of(s.Direction(s.Vertical), s.Gap(gapTight), s.Width(s.Fill))).
+					Style(s.Of(s.Direction(s.Vertical), s.Gap(gapTight), s.Width(s.Fill), s.Padding(gapTight))).
 					Role(ui.RoleListBox).
 					Label("页面列表").
 					FocusGroup(ui.Vertical).
 					Children(func() {
-						for _, p := range pages {
+						for i, p := range pages {
 							a.pageRow(p, renaming)
+							// N-101：页数超过可视高度时，当前页/被聚焦的页必须
+							// 滚进视口——否则 10 页文档里"选中了第 9 页"是隐形的。
+							if p.Current {
+								a.ensurePageVisible(i, len(pages))
+							}
+							if a.pageReveal == p.ID {
+								a.pageReveal = ""
+								a.scrollPageIntoView(i)
+							}
 						}
 					})
 			})
@@ -50,6 +59,8 @@ func (a *App) pageBar(snap *WorkspaceSnapshot, renaming string) {
 		// 避免与工具栏的"新建"重名。
 		ui.Row().
 			Style(s.Of(s.Direction(s.Horizontal), s.Gap(gapTight), s.Width(s.Fill))).
+			Role(ui.RoleGroup).
+			Label("页面操作").
 			FocusGroup(ui.Horizontal).
 			Children(func() {
 				ui.Button("新建页面").Style(compactButtonSty).
@@ -123,10 +134,6 @@ func (a *App) pageRow(p PageInfo, renaming string) {
 			a.requestRefresh()
 		}
 	})
-	if a.pageReveal == p.ID {
-		a.pageReveal = ""
-		row.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Center})
-	}
 	row.OnKey(func(ev ui.KeyEvent) bool {
 		switch ev.Key {
 		case ui.KeyEnter:
@@ -166,6 +173,41 @@ func (a *App) pageRow(p PageInfo, renaming string) {
 		}
 		ui.Text(fmt.Sprintf("%g×%g", p.Width, p.Height)).Style(s.Of(s.FontSize(fontMicro), s.TextColor(metaTint)))
 	})
+}
+
+// pageRowH 是页面行的高度估算（padding 4×2 + 13px 文字 + 行距），
+// 用来把"第 N 页"换算成滚动偏移。
+const pageRowH = 28.0
+
+// pageListViewH 是页面列表滚动容器的固定高度（与 pageBar 里的 Style 一致）。
+const pageListViewH = 96.0
+
+// ensurePageVisible 让当前页只在**换页**时滚一次：否则每次 refresh 都会把
+// 用户手动滚动的位置拽回去。
+func (a *App) ensurePageVisible(index, total int) {
+	if a.lastScrolledPage == a.ctl.PageID() {
+		return
+	}
+	a.lastScrolledPage = a.ctl.PageID()
+	a.scrollPageIntoView(index)
+}
+
+// scrollPageIntoView 把第 index 页滚进页面列表的视口（N-101）。
+func (a *App) scrollPageIntoView(index int) {
+	if index < 0 {
+		index = 0
+	}
+	target := float64(index) * pageRowH
+	if target+pageRowH > pageListViewH {
+		target = target + pageRowH - pageListViewH
+	}
+	if target < 0 {
+		target = 0
+	}
+	a.pageScrollY = target
+	if a.pageScroll.Valid() {
+		a.pageScroll.ScrollTo(0, float32(target))
+	}
 }
 
 // ── 页面操作 ────────────────────────────────────────────────────────────────

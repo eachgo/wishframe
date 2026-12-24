@@ -100,7 +100,7 @@ func DocumentHTML(doc *document.Document, opts HTMLOptions) HTMLResult {
 		hotspots := collectHotspots(page, doc.Annotations, known)
 		res.HotspotCount += len(hotspots)
 
-		fmt.Fprintf(&sections, `<section class="wf-page" id="page-%s" data-page="%s" data-name="%s" data-w="%s" data-h="%s"%s>`+"\n",
+		fmt.Fprintf(&sections, `<section class="wf-page" id="page-%s" data-page="%s" data-name="%s" data-w="%s" data-h="%s" tabindex="-1"%s>`+"\n",
 			html.EscapeString(page.ID), html.EscapeString(page.ID),
 			html.EscapeString(page.Name), num(page.Viewport.W), num(page.Viewport.H),
 			hiddenAttr(i != 0))
@@ -363,6 +363,8 @@ html, body { margin: 0; padding: 0; height: 100%; background: #e9e9ee; color: #1
 #wf-main { position: relative; height: calc(100% - 45px); overflow: auto; padding: 16px; }
 .wf-page { position: relative; margin: 0 auto; }
 .wf-page[hidden] { display: none; }
+.wf-page:focus { outline: none; }
+.wf-page:focus-visible { outline: 2px solid #2f6cf0; outline-offset: 2px; }
 .wf-stage { position: relative; display: inline-block; line-height: 0; box-shadow: 0 1px 6px rgba(0,0,0,.18); }
 .wf-stage svg { display: block; }
 .wf-hotspot { position: absolute; display: block; cursor: pointer; border-radius: 3px;
@@ -478,6 +480,10 @@ const demoJS = `(function () {
     applyZoom();
     var main = document.getElementById('wf-main');
     if (main) { main.scrollTop = 0; }
+    // N-302：切页后把焦点移到目标页（section 有 tabindex="-1"），读屏与
+    // 键盘用户不会还停在上一页的元素上。
+    var landed = pageEl(id);
+    if (landed && typeof landed.focus === 'function') { landed.focus({ preventScroll: true }); }
   }
 
   function goBack() {

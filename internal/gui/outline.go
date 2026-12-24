@@ -52,7 +52,8 @@ func (a *App) outlineRows(snap *WorkspaceSnapshot) {
 	// FocusGroup（U-303 的 Tab 顺序）：整棵大纲是**一个** Tab 站点，进去以后
 	// 用方向键在行间移动（行自己已经处理 Up/Down/Home/End，因此仍然按树走）。
 	ui.Column().
-		Style(s.Of(s.Direction(s.Vertical), s.Gap(gapTight), s.Width(s.Fill))).
+		// V-304：滚动容器内留出 4px 内边距，可聚焦行的焦点环不会被裁掉。
+		Style(s.Of(s.Direction(s.Vertical), s.Gap(gapTight), s.Width(s.Fill), s.Padding(gapTight))).
 		Role(ui.RoleTree).
 		Label("语义节点").
 		FocusGroup(ui.Vertical).
@@ -171,16 +172,21 @@ func (a *App) outlineRow(n *document.Node, depth int, snap *WorkspaceSnapshot, r
 // 回车插入。之前 21 个格子各占一个 Tab 站点，键盘用户要按二十多次才能
 // 走到检查器（U-303）。
 func (a *App) widgetTray() {
-	ui.Column().Style(sectionSty).FocusGroup(ui.Horizontal | ui.Vertical).Children(func() {
-		kinds := document.AllNodeKinds
-		for i := 0; i < len(kinds); i += 3 {
-			ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Gap(gapTight))).Children(func() {
-				for j := i; j < i+3 && j < len(kinds); j++ {
-					a.trayButton(kinds[j])
-				}
-			})
-		}
-	})
+	// 内边距留出焦点环的空间（V-304）：可聚焦格子在滚动容器边缘时，环会被
+	// 父容器裁掉半圈。gapTight=4px 刚好够 2px 环 + 2px 偏移。
+	ui.Column().
+		Style(s.Of(sectionSty, s.Padding(gapTight))).
+		FocusGroup(ui.Horizontal | ui.Vertical).
+		Children(func() {
+			kinds := document.AllNodeKinds
+			for i := 0; i < len(kinds); i += 3 {
+				ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Gap(gapTight))).Children(func() {
+					for j := i; j < i+3 && j < len(kinds); j++ {
+						a.trayButton(kinds[j])
+					}
+				})
+			}
+		})
 }
 
 // trayButton 是控件托盘里的一格：矢量图标 + 中文名，点击插入。

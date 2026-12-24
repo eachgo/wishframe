@@ -89,6 +89,14 @@ func TestGuardThemeContrast(t *testing.T) {
 				t.Errorf("%s: Focus on %s = %.2f:1, want ≥ 3", tc.name, bg.name, r)
 			}
 		}
+		// 强调色当**文字**用（N-301）：深色主题的 Accent 是按钮底色，
+		// 压在深底上只有 2.88:1，因此文字走单独的 AccentInk 档。
+		if r := contrastRatio(AccentInk(th.Background), th.Background); r < 4.5 {
+			t.Errorf("%s: AccentInk on Background = %.2f:1, want ≥ 4.5", tc.name, r)
+		}
+		if r := contrastRatio(AccentInk(th.Background), th.Surface); r < 4.5 {
+			t.Errorf("%s: AccentInk on Surface = %.2f:1, want ≥ 4.5", tc.name, r)
+		}
 		// 强调色作为**填充**（主按钮底色、选中态）也要从底色里跳出来，
 		// 否则按钮的边界就只剩文字本身（WCAG 1.4.11 的 3:1）。
 		if r := contrastRatio(th.Accent, th.Background); r < 3 {
