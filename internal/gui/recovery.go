@@ -183,15 +183,7 @@ func (a *App) discardDraft() {
 	d.warned = false
 	d.mu.Unlock()
 	// 等在飞的那次写盘结束：否则它会在这行之后把刚删掉的草稿又写回来。
-	for i := 0; i < 400; i++ {
-		d.mu.Lock()
-		running := d.running
-		d.mu.Unlock()
-		if !running {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	a.waitDraftIdle(2 * time.Second)
 	if handle != nil {
 		handle.Discard()
 	}
@@ -208,6 +200,25 @@ func (a *App) stopDrafts() {
 		d.timer = nil
 	}
 	d.mu.Unlock()
+	// 等在飞的草稿写盘收尾：关闭路径与测试清理都会删恢复目录，后台协程若还在
+	// 写文件，就会出现 RemoveAll "directory not empty" 或退出后残留文件。
+	a.waitDraftIdle(2 * time.Second)
+}
+
+// waitDraftIdle 轮询等待后台草稿写盘结束（最多 limit），避免调用方在文件
+// 写了一半时删目录/删草稿。
+func (a *App) waitDraftIdle(limit time.Duration) {
+	d := &a.draft
+	deadline := time.Now().Add(limit)
+	for {
+		d.mu.Lock()
+		running := d.running
+		d.mu.Unlock()
+		if !running || time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 // recoveryDirPath 返回托管恢复目录（测试注入优先）。
