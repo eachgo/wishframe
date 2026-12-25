@@ -248,6 +248,9 @@ type SnapshotParams struct {
 	Format string `json:"format,omitempty"`
 	// Scale 是 png 的像素倍率（1 表示 1:1），限制在 0.5–3.0。
 	Scale float64 `json:"scale,omitempty"`
+	// State 指定用哪个页面状态来渲染这张快照（只读、不改文档）；
+	// 空串表示页面当前的 active_state。仅支持 format=svg。
+	State string `json:"state,omitempty"`
 }
 
 // KitListParams / KitGetParams / KitSaveParams / KitStampParams / KitDeleteParams
@@ -364,6 +367,8 @@ type SnapshotResult struct {
 	HeightPx int `json:"height_px,omitempty"`
 	// Scale 回显实际使用的倍率（png 模式）。
 	Scale float64 `json:"scale,omitempty"`
+	// State 回显本次快照使用的页面状态（指定了 --state 时才出现）。
+	State string `json:"state,omitempty"`
 	// PNGBase64 是 base64 编码的 PNG 字节（png 模式）。
 	PNGBase64 string `json:"png_base64,omitempty"`
 }

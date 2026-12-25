@@ -414,7 +414,31 @@ func applySetState(doc *document.Document, op Op) error {
 		return nil
 	}
 	if idx >= 0 {
-		(*states)[idx] = state
+		// P2-2：对已有状态做"按字段合并"——没写的字段保留原值（只传 name
+		// 就是"只激活/引用"，不会把白名单清空）；显式给了（含空列表/空串）
+		// 才覆盖。
+		existing := (*states)[idx]
+		merged := state.Clone()
+		if !state.SpecifiesText() {
+			merged.Text = existing.Text
+		}
+		if !state.SpecifiesVisible() {
+			merged.Visible = append([]string(nil), existing.Visible...)
+		}
+		if !state.SpecifiesHidden() {
+			merged.Hidden = append([]string(nil), existing.Hidden...)
+		}
+		if len(merged.Visible) > 0 && len(merged.Hidden) > 0 {
+			return errors.New("set_state: state.visible and state.hidden cannot both be set " +
+				"(visible is a whitelist, hidden is a blacklist; pick one)")
+		}
+		if err := checkStateIDs(host, "visible", merged.Visible); err != nil {
+			return err
+		}
+		if err := checkStateIDs(host, "hidden", merged.Hidden); err != nil {
+			return err
+		}
+		(*states)[idx] = merged
 	} else {
 		*states = append(*states, state)
 	}

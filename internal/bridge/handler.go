@@ -618,6 +618,20 @@ func (h *Handler) snapshot(raw json.RawMessage) (any, *RPCError) {
 		return nil, rerr
 	}
 
+	stateName := strings.TrimSpace(p.State)
+	if stateName != "" {
+		// 只读预览某个页面状态（P2-3）：在克隆页上改 ActiveState，不动文档。
+		if format == SnapshotFormatPNG {
+			return nil, invalidParams("page.snapshot format=png does not support \"state\"; use format=svg or set the state in the document")
+		}
+		withState, ok := pageWithState(page, stateName)
+		if !ok {
+			return nil, invalidParams("unknown state %q on page %q (available: %s)",
+				stateName, page.Name, strings.Join(pageStateNames(page), ", "))
+		}
+		page = withState
+	}
+
 	if format == SnapshotFormatPNG {
 		return h.snapshotPNG(page.ID, scale)
 	}
@@ -631,11 +645,61 @@ func (h *Handler) snapshot(raw json.RawMessage) (any, *RPCError) {
 		Height: page.Viewport.H + opts.Margin*2,
 		Bytes:  len(svg),
 		Format: SnapshotFormatSVG,
+		State:  stateName,
 	}
 	if p.Inline {
 		out.SVG = svg
 	}
 	return out, nil
+}
+
+// pageWithState 返回一份把页面状态临时切到 name 的页面副本。
+//
+// 页面级状态在 page.States 里；也接受写在根容器上的状态（兼容旧文档）。
+// 找不到时返回 false，调用方给出"可用状态"清单。
+func pageWithState(page *document.Page, name string) (*document.Page, bool) {
+	if page == nil {
+		return nil, false
+	}
+	for _, st := range page.States {
+		if st.Name == name {
+			cp := *page
+			cp.ActiveState = name
+			return &cp, true
+		}
+	}
+	if page.Root != nil {
+		for _, st := range page.Root.States {
+			if st.Name == name {
+				cp := *page
+				root := *page.Root
+				root.ActiveState = name
+				cp.Root = &root
+				return &cp, true
+			}
+		}
+	}
+	return nil, false
+}
+
+// pageStateNames 列出某页可选的页面状态名（错误提示用）。
+func pageStateNames(page *document.Page) []string {
+	var out []string
+	if page == nil {
+		return out
+	}
+	for _, st := range page.States {
+		out = append(out, st.Name)
+	}
+	if page.Root != nil {
+		for _, st := range page.Root.States {
+			out = append(out, st.Name)
+		}
+	}
+	if len(out) == 0 {
+		return []string{"（没有定义状态）"}
+	}
+	return out
 }
 
 // snapshotFormat 归一化并校验 format/scale。

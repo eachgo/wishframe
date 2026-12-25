@@ -246,11 +246,13 @@ layout 语义、批注分类、placement 字段、全部事务原语与字段形
 `,
 	"snapshot": `wf snapshot — 渲染线框快照（SVG 纯 Go 可用；PNG 需要运行中的 GUI）
 
-用法: wf snapshot [--page <id|name>] [--format svg|png] [--scale <n>] [--out <path>] [--annotations]
+用法: wf snapshot [--page <id|name>] [--state <name>] [--format svg|png] [--scale <n>] [--out <path>] [--annotations]
 
 --format   svg（默认）或 png。SVG 是纯 Go 生成的矢量文本；PNG 走 GUI 进程的离屏
            栅格化（同一份 Scene IR），无头/离线模式下会明确报错并要求改用 svg。
 --scale    PNG 的像素倍率，0.5–3，默认 1。页面 400×300、scale 2 得 800×600。
+--state    按指定的页面状态出图（只读：不改磁盘上的文档）；状态不存在会报错并
+           列出可用状态。仅支持 SVG（PNG 不支持 --state）。
 --out      输出路径。SVG 省略时把文本打到 stdout（方便管道）；PNG 省略时只回
            base64 与元数据——二进制倒进终端会毁掉终端，也让 JSON 契约失真。
 --annotations 额外画未解决批注角标（仅 SVG）。

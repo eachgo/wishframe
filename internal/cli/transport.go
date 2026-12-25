@@ -63,7 +63,8 @@ func takesValue(arg string) bool {
 		"title", "viewport", "layout", "name",
 		"depth", "kind", "status", "out", "query", "section", "format",
 		// kit 子命令的参数
-		"nodes", "kit", "kit-name", "desc", "tags", "stencil", "x", "y", "parent":
+		"nodes", "kit", "kit-name", "desc", "tags", "stencil", "x", "y", "parent",
+		"state":
 		return true
 	}
 	return false

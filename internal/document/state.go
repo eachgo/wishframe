@@ -68,6 +68,31 @@ func ActivePageState(p *Page) (NodeState, bool) {
 	return findState(p.States, p.ActiveState)
 }
 
+// EffectivePageRoot 返回"应用了页面级 active_state 之后"的页面根节点。
+//
+// 页面级状态（page.States / page.ActiveState）语义上就是根容器的状态——
+// 可见子节点白名单/黑名单与覆盖文案都作用在根的直接子节点上。但状态定义
+// 存在 Page 上而不是根节点上，渲染层（Scene / SVG / HTML）、体检与 GUI 预览
+// 必须走同一个入口把它们"搬"到根上，否则 headless 渲染会看不见页面状态。
+//
+// 没有页面级 active_state（或它指向不存在的状态）时原样返回 page.Root。
+// 返回的根可能是浅拷贝：调用方只读。
+func EffectivePageRoot(p *Page) *Node {
+	if p == nil || p.Root == nil {
+		return nil
+	}
+	if p.ActiveState == "" {
+		return p.Root
+	}
+	if _, ok := findState(p.States, p.ActiveState); !ok {
+		return p.Root
+	}
+	root := *p.Root
+	root.States = p.States
+	root.ActiveState = p.ActiveState
+	return &root
+}
+
 // ActiveNodeState 返回节点当前激活的状态定义。
 func ActiveNodeState(n *Node) (NodeState, bool) {
 	if n == nil {

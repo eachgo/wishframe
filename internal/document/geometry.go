@@ -316,7 +316,9 @@ func checkPage(page *Page, knownPages map[string]struct{}) CheckReport {
 			walk(c, n)
 		}
 	}
-	walk(page.Root, nil)
+	// P1-2：从"应用了页面级 active_state"的根出发——被当前状态隐藏的变体
+	// 子节点不参与当前态的 overlaps（它们看不见，重叠只是状态定义的常态）。
+	walk(EffectivePageRoot(page), nil)
 	return report
 }
 

@@ -133,19 +133,15 @@ func previewPage(page *document.Page, pv previewState) *document.Page {
 		return page
 	}
 	cp := *page
-	root := *page.Root
+	// 页面级状态统一走 document.EffectivePageRoot（与渲染、体检同一处逻辑）：
+	// 把预览分支写进副本的 ActiveState，让共享求值函数把它搬到根节点上。
+	work := *page
 	if pv.Page != "" {
-		// 页面级状态只影响根容器：把定义搬到根上，让 VisibleChildren /
-		// EffectiveText 这些既有求值函数直接可用。
-		root.States = page.States
-		root.ActiveState = pv.Page
+		work.ActiveState = pv.Page
 	}
+	root := *document.EffectivePageRoot(&work)
 	if len(pv.Nodes) > 0 {
-		deep := *page.Root.Clone()
-		if pv.Page != "" {
-			deep.States = page.States
-			deep.ActiveState = pv.Page
-		}
+		deep := *root.Clone()
 		for id, name := range pv.Nodes {
 			document.WalkNodes(&deep, func(n *document.Node) bool {
 				if n.ID != id {

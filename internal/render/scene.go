@@ -221,7 +221,9 @@ func BuildPageScene(page *document.Page, opts BuildOptions) *Scene {
 			Rect: document.Rect{W: page.Viewport.W, H: page.Viewport.H},
 			Fill: ColorPaper, Stroke: ColorInk, StrokeWidth: 1})
 	}
-	buildNode(sb, page.Root, rects)
+	// 页面级 active_state 语义上作用在根容器上：统一经 EffectivePageRoot 求值，
+	// 与 GUI 预览、体检共用同一套可见性 / 文本覆盖规则（P1-1）。
+	buildNode(sb, document.EffectivePageRoot(page), rects)
 	return &Scene{Width: page.Viewport.W, Height: page.Viewport.H, Ops: sb.ops}
 }
 
@@ -1053,7 +1055,10 @@ func (b *sceneBuilder) textOp(s string, r document.Rect, size float64, weight in
 	}
 	lines := document.WrapLines(s, size, r.W)
 	lineH := size * document.LineHeightFactor
-	maxLines := int(r.H / lineH)
+	// P2-1：与体检同一口径（容差 +0.5px）。18px 文字的行高是 24.3px，放进
+	// 24px 的框里时 int(24/24.3) == 0 会把整段文字静默丢掉，而体检按
+	// `need > r.H+0.5` 判为通过——两边不一致就是"check 说没问题、图里没字"。
+	maxLines := int((r.H + 0.5) / lineH)
 	if maxLines < 1 {
 		return
 	}

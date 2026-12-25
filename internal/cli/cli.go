@@ -680,6 +680,7 @@ func (a *app) runSnapshot(sess *session) error {
 	annotations := fs.Bool("annotations", false, "绘制未解决批注角标")
 	format := fs.String("format", "svg", "输出格式：svg 或 png")
 	scale := fs.Float64("scale", 1, "PNG 像素倍率（0.5–3，默认 1）")
+	state := fs.String("state", "", "按指定页面状态出图（只读，不改文档；仅 svg）")
 	if err := parseFlags(fs, a.opts.rest); err != nil {
 		return usagef("snapshot: %v", err)
 	}
@@ -692,7 +693,7 @@ func (a *app) runSnapshot(sess *session) error {
 	var res bridge.SnapshotResult
 	if err := sess.call(bridge.MethodSnapshot, bridge.SnapshotParams{
 		Page: *page, Annotations: *annotations, Inline: true,
-		Format: want, Scale: *scale,
+		Format: want, Scale: *scale, State: strings.TrimSpace(*state),
 	}, &res); err != nil {
 		return err
 	}
@@ -737,14 +738,18 @@ func (a *app) runSnapshot(sess *session) error {
 	if err := writeFileAtomic(*outPath, []byte(res.SVG)); err != nil {
 		return err
 	}
-	return a.printJSON(map[string]any{
+	meta := map[string]any{
 		"path":    *outPath,
 		"format":  bridge.SnapshotFormatSVG,
 		"page_id": res.PageID,
 		"width":   res.Width,
 		"height":  res.Height,
 		"bytes":   len(res.SVG),
-	})
+	}
+	if res.State != "" {
+		meta["state"] = res.State
+	}
+	return a.printJSON(meta)
 }
 
 func (a *app) runInspect(sess *session) error {

@@ -152,39 +152,50 @@ func collectHotspots(page *document.Page, anns []document.Annotation, known map[
 		}
 	}
 	var out []htmlHotspot
-	document.WalkNodes(page.Root, func(n *document.Node) bool {
-		if n.Props == nil {
-			return true
+	// 页面级 active_state 与节点级状态都用 VisibleChildren 求值：被当前状态
+	// 隐藏的节点不会画出来，它的热区也不该点得到（与画面一致）。
+	var walk func(n *document.Node)
+	walk = func(n *document.Node) {
+		if n == nil {
+			return
 		}
-		target := strings.TrimSpace(n.Props.LinkPage)
-		if target == "" {
-			return true
+		if n.Props != nil {
+			if target := strings.TrimSpace(n.Props.LinkPage); target != "" {
+				out = appendHotspot(out, n, target, rects, known, openCount)
+			}
 		}
-		r, ok := rects[n.ID]
-		if !ok {
-			r = n.Rect
+		for _, c := range document.VisibleChildren(n) {
+			walk(c)
 		}
-		if r.W <= 0 || r.H <= 0 {
-			return true
-		}
-		_, exists := known[target]
-		label := hotspotLabel(n)
-		tip := "前往：" + target
-		if exists {
-			tip = "跳转到 " + target
-		} else {
-			tip = "目标页不存在（" + target + "）"
-		}
-		if n2 := openCount[n.ID]; n2 > 0 {
-			tip += fmt.Sprintf(" · %d 条未解决批注", n2)
-		}
-		out = append(out, htmlHotspot{
-			Left: r.X, Top: r.Y, Width: r.W, Height: r.H,
-			Target: target, Broken: !exists, Label: label, Tooltip: tip, NodeID: n.ID,
-		})
-		return true
-	})
+	}
+	walk(document.EffectivePageRoot(page))
 	return out
+}
+
+// appendHotspot 把单个带 link_page 的节点变成一条热区记录。
+func appendHotspot(out []htmlHotspot, n *document.Node, target string, rects map[string]document.Rect, known map[string]struct{}, openCount map[string]int) []htmlHotspot {
+	r, ok := rects[n.ID]
+	if !ok {
+		r = n.Rect
+	}
+	if r.W <= 0 || r.H <= 0 {
+		return out
+	}
+	_, exists := known[target]
+	label := hotspotLabel(n)
+	tip := "前往：" + target
+	if exists {
+		tip = "跳转到 " + target
+	} else {
+		tip = "目标页不存在（" + target + "）"
+	}
+	if n2 := openCount[n.ID]; n2 > 0 {
+		tip += fmt.Sprintf(" · %d 条未解决批注", n2)
+	}
+	return append(out, htmlHotspot{
+		Left: r.X, Top: r.Y, Width: r.W, Height: r.H,
+		Target: target, Broken: !exists, Label: label, Tooltip: tip, NodeID: n.ID,
+	})
 }
 
 // hotspotLabel 给热区挑一个读屏能念的名字：优先画布上的文案，其次语义名。

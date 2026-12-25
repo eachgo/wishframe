@@ -690,7 +690,7 @@ GUI 面板里的 info 用提示色（不是警告橙），摘要按级别列出�
 | `wf undo` / `wf redo` | 共享撤销栈 | 作者记为 `agent`；无头模式没有历史，会明确报错 |
 | `wf annotations [--page] [--kind] [--status]` | 批注列表 | 完整批注与总数，可按页/分类/状态过滤 |
 | `wf check [--page] [--all] [--pages a,b] [--strict]` | 几何与文本体检 | 恒返回按页分组的 `CheckSet`（8 类诊断）；`--strict` 有任何诊断即退出码 1 |
-| `wf snapshot [--page] [--format svg\|png] [--scale n] [--out f] [--annotations]` | 视觉快照 | `svg` 默认、省略 `--out` 打 stdout；`png` 需在线 GUI，`--scale` 0.5–3 |
+| `wf snapshot [--page] [--state <name>] [--format svg\|png] [--scale n] [--out f] [--annotations]` | 视觉快照 | `svg` 默认、省略 `--out` 打 stdout；`png` 需在线 GUI，`--scale` 0.5–3；`--state <name>` 只读按指定页面状态出图（仅 svg，状态不存在会列出可用项） |
 | `wf schema [--section s]` | 离线自描述 | `overview` / `kinds` / `ops` / `rules` / `examples`；省略为全量 |
 | `wf new <path>` | 离线新建 | `--title`、`--page`、`--viewport WxH`、`--layout`；按后缀写 JSON 或 `.wfp` |
 | `wf pack [--force] <src.json> <dst.wfp>` / `wf unpack [--force] <src.wfp> <dst.json>` | 存储互转 | 单文件 JSON ↔ ZIP 多页归档，无损；目标已存在默认拒绝，`--force` / `-f` 覆盖 |

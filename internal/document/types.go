@@ -448,6 +448,13 @@ type NodeState struct {
 	// 与 Visible 互斥——同时非空时命令层直接拒绝，免得"到底谁说了算"要靠猜。
 	// Visible 与 Hidden 都为空 = 全部按默认显示。
 	Hidden []string `json:"hidden,omitempty"`
+
+	// 解码时记录"这个字段是否显式出现过"（P2-2）。set_state 只传 name 时
+	// 表示"只激活/引用已有状态定义"，不能把已有的 visible/hidden/text 清空；
+	// 显式写 `"visible":[]` 才是"清空白名单"。
+	textSet    bool
+	visibleSet bool
+	hiddenSet  bool
 }
 
 // Clone 深拷贝状态。
